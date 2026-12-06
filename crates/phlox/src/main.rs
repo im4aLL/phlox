@@ -5,13 +5,14 @@ use std::process::ExitCode;
 use eframe::egui;
 use phlox::app::PhloxApp;
 use phlox::sidecar::SidecarDaemon;
+use phlox::theme;
 use phlox_core::paths::resolve_socket_path;
 
 /// Default initial window dimensions for the Phlox desktop window.
-const WINDOW_SIZE: [f32; 2] = [780.0, 560.0];
+const WINDOW_SIZE: [f32; 2] = [1040.0, 680.0];
 
-/// Minimum window dimensions so the project list and modals remain readable.
-const MIN_WINDOW_SIZE: [f32; 2] = [600.0, 420.0];
+/// Minimum window dimensions so the sidebar, project list, and modals remain readable.
+const MIN_WINDOW_SIZE: [f32; 2] = [760.0, 500.0];
 
 /// Starts the `phloxd` sidecar and runs the native `eframe` window.
 fn run() -> Result<(), String> {
@@ -33,7 +34,8 @@ fn run() -> Result<(), String> {
         "Phlox",
         native_options,
         Box::new(move |cc| {
-            app.init_tray(&cc.egui_ctx);
+            theme::configure_theme(&cc.egui_ctx);
+            app.init_native_chrome(&cc.egui_ctx);
             Ok(Box::new(app))
         }),
     )

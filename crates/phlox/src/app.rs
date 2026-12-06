@@ -10,6 +10,7 @@ use crate::db_webui_actions::DbWebUiController;
 use crate::doctor_panel::{DoctorPanel, DoctorPanelAction};
 use crate::hosts_panel::HostsController;
 use crate::logs_panel::LogsPanel;
+use crate::menu_bar::{NativeMenuAction, NativeMenuBar};
 use crate::onboarding_wizard::OnboardingWizard;
 use crate::php_ini::PhpIniController;
 use crate::project_actions::ProjectLifecycleController;
@@ -18,6 +19,7 @@ use crate::runtime_downloads::RuntimeDownloadController;
 use crate::runtimes_panel::RuntimesPanel;
 use crate::setup_panel::SetupController;
 use crate::sidecar::SidecarDaemon;
+use crate::theme::{self, StatusTone};
 use crate::tray::{
     render_quit_confirmation_dialog, ActiveProjectSummary, QuitDialogChoice, SystemTray,
     TrayQuitStateMachine, WindowLifecycleEffect,
@@ -72,6 +74,7 @@ pub struct PhloxApp {
     onboarding: OnboardingWizard,
     uninstall: UninstallModal,
     tray: Option<SystemTray>,
+    menu_bar: Option<NativeMenuBar>,
     tray_state: TrayQuitStateMachine,
     last_poll: Instant,
 }
@@ -110,6 +113,7 @@ impl PhloxApp {
             onboarding: OnboardingWizard::open_default(),
             uninstall: UninstallModal::open_default(),
             tray: None,
+            menu_bar: None,
             tray_state: TrayQuitStateMachine::new(false),
             last_poll: Instant::now(),
         }
@@ -136,18 +140,21 @@ impl PhloxApp {
             onboarding: OnboardingWizard::open_default(),
             uninstall: UninstallModal::open_default(),
             tray: None,
+            menu_bar: None,
             tray_state: TrayQuitStateMachine::new(false),
             last_poll: Instant::now(),
         }
     }
 
-    /// Attempts to initialize the native OS system tray icon on the active `eframe` UI thread.
+    /// Initializes the native OS menu bar and system tray icon on the active `eframe` UI thread.
     ///
     /// Falls back cleanly to standard window close behavior when tray initialization fails.
-    pub fn init_tray(&mut self, ctx: &egui::Context) {
-        let tray = SystemTray::try_init(ctx, self.lifecycle.running_count());
-        self.tray_state.set_tray_active(tray.is_some());
+    pub fn init_native_chrome(&mut self, ctx: &egui::Context) {
+        let tray = SystemTray::try_init(self.lifecycle.running_count());
+        let tray_active = tray.is_some();
+        self.tray_state.set_tray_active(tray_active);
         self.tray = tray;
+        self.menu_bar = Some(NativeMenuBar::init(ctx, tray_active));
     }
 
     /// Returns a cloned [`DnsResponderStatus`] snapshot when the sidecar daemon is connected.
@@ -271,25 +278,93 @@ impl PhloxApp {
         }
     }
 
-    /// Polls system tray menu events, syncs tray status text, and intercepts window close events.
+    /// Switches to the requested [`ActiveTab`] and marks lazy panels dirty when entering them.
+    fn select_tab(&mut self, tab: ActiveTab) {
+        self.active_tab = tab;
+        match tab {
+            ActiveTab::Projects => {}
+            ActiveTab::Runtimes => self.runtimes.mark_dirty(),
+            ActiveTab::Logs => self.logs.mark_dirty(),
+            ActiveTab::Doctor => self.doctor.mark_dirty(),
+        }
+    }
+
+    /// Refreshes daemon status, projects, hosts, runtimes, logs, and diagnostics in one pass.
+    fn refresh_all(&mut self) {
+        self.refresh_status();
+        self.setup.refresh_status();
+        self.projects.reload();
+        self.hosts.refresh(self.projects.projects());
+        self.runtimes.mark_dirty();
+        self.logs.mark_dirty();
+        self.doctor.mark_dirty();
+    }
+
+    /// Dispatches a [`NativeMenuAction`] emitted by the OS menu bar, system tray, or shortcut.
+    fn handle_menu_action(&mut self, ctx: &egui::Context, action: NativeMenuAction) {
+        let running = self.active_project_summaries();
+
+        match action {
+            NativeMenuAction::NewProject => {
+                self.select_tab(ActiveTab::Projects);
+                self.projects.open_add_project_modal();
+            }
+            NativeMenuAction::RefreshAll => {
+                self.refresh_all();
+            }
+            NativeMenuAction::SwitchTab(tab) => {
+                self.select_tab(tab);
+            }
+            NativeMenuAction::OpenSetupWizard => {
+                self.setup.refresh_status();
+                self.onboarding.open();
+            }
+            NativeMenuAction::OpenCleanUninstall => {
+                self.uninstall.open();
+            }
+            NativeMenuAction::MinimizeToTray => {
+                let effects = self.tray_state.on_minimize_to_tray();
+                self.apply_lifecycle_effects(ctx, effects);
+            }
+            NativeMenuAction::ShowWindow => {
+                let effects = self.tray_state.on_tray_show();
+                self.apply_lifecycle_effects(ctx, effects);
+            }
+            NativeMenuAction::Quit => {
+                let effects = self.tray_state.on_quit_requested(&running);
+                self.apply_lifecycle_effects(ctx, effects);
+            }
+        }
+    }
+
+    /// Polls native menu/tray events, syncs tray status text, and intercepts window close events.
     fn poll_tray_and_window_lifecycle(&mut self, ctx: &egui::Context) {
         let running = self.active_project_summaries();
 
         if let Some(tray) = &mut self.tray {
             tray.update_status(running.len());
         }
+        if let Some(menu_bar) = &self.menu_bar {
+            menu_bar.set_tray_active(self.tray_state.is_tray_active());
+        }
 
         self.tray_state.sync_confirmation_projects(&running);
 
-        let tray_actions = self
-            .tray
+        let menu_actions = self
+            .menu_bar
             .as_ref()
-            .map(SystemTray::poll_actions)
+            .map(NativeMenuBar::poll_actions)
             .unwrap_or_default();
 
-        for action in tray_actions {
-            let effects = self.tray_state.handle_tray_action(action, &running);
-            self.apply_lifecycle_effects(ctx, effects);
+        for action in menu_actions {
+            self.handle_menu_action(ctx, action);
+        }
+
+        #[cfg(not(target_os = "macos"))]
+        {
+            if let Some(shortcut_action) = poll_fallback_shortcuts(ctx) {
+                self.handle_menu_action(ctx, shortcut_action);
+            }
         }
 
         if ctx.input(|input| input.viewport().close_requested()) {
@@ -325,101 +400,202 @@ impl PhloxApp {
         }
     }
 
-    /// Renders the top status bar with daemon health summary and window actions.
-    fn render_top_bar(&mut self, ctx: &egui::Context) {
-        egui::TopBottomPanel::top("phlox_top_bar").show(ctx, |ui| {
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.heading("Phlox");
-                ui.separator();
+    /// Renders the left navigation sidebar with brand emblem, view tabs, and daemon status card.
+    fn render_sidebar(&mut self, ctx: &egui::Context) {
+        let p = theme::palette_for_ctx(ctx);
+        let running_count = self.lifecycle.running_count();
+        let total_projects = self.projects.projects().len();
 
-                ui.selectable_value(&mut self.active_tab, ActiveTab::Projects, "Projects");
-                if ui
-                    .selectable_value(&mut self.active_tab, ActiveTab::Runtimes, "Runtimes")
-                    .clicked()
-                {
-                    self.runtimes.mark_dirty();
-                }
-                if ui
-                    .selectable_value(&mut self.active_tab, ActiveTab::Logs, "Logs")
-                    .clicked()
-                {
-                    self.logs.mark_dirty();
-                }
-                if ui
-                    .selectable_value(&mut self.active_tab, ActiveTab::Doctor, "Doctor")
-                    .clicked()
-                {
-                    self.doctor.mark_dirty();
-                }
+        let sidebar_frame = egui::Frame::new()
+            .fill(p.sidebar_bg)
+            .stroke(egui::Stroke::NONE)
+            .inner_margin(egui::Margin::symmetric(12, 16));
 
-                ui.separator();
+        egui::SidePanel::left("phlox_sidebar")
+            .resizable(false)
+            .exact_width(214.0)
+            .frame(sidebar_frame)
+            .show(ctx, |ui| {
+                // Draw subtle right divider line separating sidebar from main canvas.
+                let panel_rect = ui.max_rect();
+                ui.painter().line_segment(
+                    [
+                        egui::pos2(panel_rect.right() + 12.0, panel_rect.top() - 16.0),
+                        egui::pos2(panel_rect.right() + 12.0, panel_rect.bottom() + 16.0),
+                    ],
+                    egui::Stroke::new(1.0, p.border),
+                );
 
-                match &self.state {
-                    DaemonState::Running {
-                        status,
-                        last_error: None,
-                        ..
-                    } => {
-                        ui.colored_label(egui::Color32::from_rgb(46, 160, 67), "Daemon Connected");
-                        ui.small(format!(
-                            "PID {} | Uptime {} | v{}",
-                            status.pid,
-                            format_uptime(status.uptime_secs),
-                            status.version
-                        ));
-                    }
-                    DaemonState::Running {
-                        last_error: Some(_),
-                        ..
-                    } => {
-                        ui.colored_label(
-                            egui::Color32::from_rgb(218, 54, 51),
-                            "Daemon Disconnected",
+                // Brand header
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    theme::draw_brand_emblem(ui, 30.0);
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        ui.label(
+                            egui::RichText::new("Phlox")
+                                .size(16.0)
+                                .strong()
+                                .color(p.text_primary),
                         );
-                    }
-                    DaemonState::StartupFailed { .. } => {
-                        ui.colored_label(
-                            egui::Color32::from_rgb(218, 54, 51),
-                            "Daemon Failed to Start",
+                        let version_text = match &self.state {
+                            DaemonState::Running { status, .. } => format!("v{}", status.version),
+                            DaemonState::StartupFailed { .. } => {
+                                format!("v{}", env!("CARGO_PKG_VERSION"))
+                            }
+                        };
+                        ui.label(
+                            egui::RichText::new(version_text)
+                                .size(11.0)
+                                .color(p.text_muted),
                         );
-                    }
+                    });
+                });
+
+                ui.add_space(20.0);
+
+                // Primary navigation
+                ui.label(
+                    egui::RichText::new("WORKSPACE")
+                        .size(10.5)
+                        .strong()
+                        .color(p.text_muted),
+                );
+                ui.add_space(6.0);
+
+                let project_badge_text = if running_count > 0 {
+                    Some(format!("{running_count} on"))
+                } else if total_projects > 0 {
+                    Some(total_projects.to_string())
+                } else {
+                    None
+                };
+                let project_badge_tone = if running_count > 0 {
+                    StatusTone::Success
+                } else {
+                    StatusTone::Neutral
+                };
+
+                if theme::sidebar_nav_button(
+                    ui,
+                    "Projects",
+                    self.active_tab == ActiveTab::Projects,
+                    project_badge_text
+                        .as_deref()
+                        .map(|text| (text, project_badge_tone)),
+                )
+                .clicked()
+                {
+                    self.select_tab(ActiveTab::Projects);
                 }
 
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Quit").clicked() {
-                        let running = self.active_project_summaries();
-                        let effects = self.tray_state.on_quit_requested(&running);
-                        self.apply_lifecycle_effects(ctx, effects);
-                    }
+                if theme::sidebar_nav_button(
+                    ui,
+                    "Runtimes",
+                    self.active_tab == ActiveTab::Runtimes,
+                    None,
+                )
+                .clicked()
+                {
+                    self.select_tab(ActiveTab::Runtimes);
+                }
 
-                    if self.tray_state.is_tray_active() && ui.button("Minimize to Tray").clicked() {
-                        let effects = self.tray_state.on_minimize_to_tray();
-                        self.apply_lifecycle_effects(ctx, effects);
-                    }
+                if theme::sidebar_nav_button(
+                    ui,
+                    "Logs",
+                    self.active_tab == ActiveTab::Logs,
+                    None,
+                )
+                .clicked()
+                {
+                    self.select_tab(ActiveTab::Logs);
+                }
 
-                    if ui.button("Refresh").clicked() {
-                        self.refresh_status();
-                        self.setup.refresh_status();
-                        self.projects.reload();
-                        self.hosts.refresh(self.projects.projects());
-                        self.runtimes.mark_dirty();
-                        self.logs.mark_dirty();
-                        self.doctor.mark_dirty();
-                    }
+                if theme::sidebar_nav_button(
+                    ui,
+                    "Doctor",
+                    self.active_tab == ActiveTab::Doctor,
+                    None,
+                )
+                .clicked()
+                {
+                    self.select_tab(ActiveTab::Doctor);
+                }
 
-                    if ui.button("Setup Wizard").clicked() {
-                        self.setup.refresh_status();
-                        self.onboarding.open();
-                    }
+                // Bottom-anchored daemon status & quick actions
+                ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
+                    ui.spacing_mut().item_spacing.y = 8.0;
 
-                    if ui.button("Uninstall").clicked() {
-                        self.uninstall.open();
-                    }
+                    ui.horizontal(|ui| {
+                        let refresh_btn = egui::Button::new(
+                            egui::RichText::new("Refresh")
+                                .size(12.0)
+                                .color(p.text_secondary),
+                        )
+                        .fill(p.card_bg)
+                        .stroke(egui::Stroke::new(1.0, p.border))
+                        .corner_radius(egui::CornerRadius::same(6));
+
+                        if ui.add_sized([ui.available_width(), 28.0], refresh_btn).clicked() {
+                            self.refresh_all();
+                        }
+                    });
+
+                    // Compact daemon health card
+                    theme::card_frame(p)
+                        .inner_margin(egui::Margin::symmetric(10, 9))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.spacing_mut().item_spacing.y = 4.0;
+
+                            match &self.state {
+                                DaemonState::Running {
+                                    status,
+                                    last_error: None,
+                                    ..
+                                } => {
+                                    theme::status_badge(ui, "Daemon Active", StatusTone::Success);
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "PID {} | {}",
+                                            status.pid,
+                                            format_uptime(status.uptime_secs),
+                                        ))
+                                        .size(11.0)
+                                        .color(p.text_muted),
+                                    );
+                                }
+                                DaemonState::Running {
+                                    last_error: Some(_),
+                                    ..
+                                } => {
+                                    theme::status_badge(
+                                        ui,
+                                        "Disconnected",
+                                        StatusTone::Danger,
+                                    );
+                                    ui.label(
+                                        egui::RichText::new("phloxd unreachable")
+                                            .size(11.0)
+                                            .color(p.text_muted),
+                                    );
+                                }
+                                DaemonState::StartupFailed { .. } => {
+                                    theme::status_badge(
+                                        ui,
+                                        "Startup Failed",
+                                        StatusTone::Danger,
+                                    );
+                                    ui.label(
+                                        egui::RichText::new("Check daemon error")
+                                            .size(11.0)
+                                            .color(p.text_muted),
+                                    );
+                                }
+                            }
+                        });
                 });
             });
-            ui.add_space(4.0);
-        });
     }
 }
 
@@ -462,39 +638,47 @@ impl eframe::App for PhloxApp {
         let dns_status = self.dns_status();
         let port_conflicts = self.port_conflicts();
 
-        self.render_top_bar(ctx);
+        self.render_sidebar(ctx);
 
-        egui::CentralPanel::default().show(ctx, |ui| {
-            match &self.state {
-                DaemonState::Running {
-                    last_error: Some(err),
-                    ..
-                } => {
-                    ui.colored_label(
-                        egui::Color32::from_rgb(218, 54, 51),
-                        format!("Daemon connection error: {err}"),
-                    );
-                    ui.add_space(8.0);
-                }
-                DaemonState::StartupFailed { socket_path, error } => {
-                    ui.colored_label(
-                        egui::Color32::from_rgb(218, 54, 51),
-                        format!(
-                            "Daemon failed to start on {}: {error}",
-                            socket_path.display()
-                        ),
-                    );
-                    ui.add_space(8.0);
-                }
-                DaemonState::Running {
-                    last_error: None, ..
-                } => {}
-            }
+        let p = theme::palette_for_ctx(ctx);
+        let central_frame = egui::Frame::new()
+            .fill(p.canvas_bg)
+            .inner_margin(egui::Margin::symmetric(24, 20));
 
-            render_port_conflicts_banner(ui, &port_conflicts);
+        egui::CentralPanel::default()
+            .frame(central_frame)
+            .show(ctx, |ui| {
+                match &self.state {
+                    DaemonState::Running {
+                        last_error: Some(err),
+                        ..
+                    } => {
+                        theme::alert_banner(
+                            ui,
+                            StatusTone::Danger,
+                            &format!("Daemon connection error: {err}"),
+                        );
+                    }
+                    DaemonState::StartupFailed { socket_path, error } => {
+                        theme::alert_banner(
+                            ui,
+                            StatusTone::Danger,
+                            &format!(
+                                "Daemon failed to start on {}: {error}",
+                                socket_path.display()
+                            ),
+                        );
+                    }
+                    DaemonState::Running {
+                        last_error: None, ..
+                    } => {}
+                }
+
+                render_port_conflicts_banner(ui, &port_conflicts);
 
             match self.active_tab {
                 ActiveTab::Projects => {
+                    self.projects.render_header(ui);
                     self.setup.render_section(ui, dns_status.as_ref());
                     self.hosts.render_section(ui, self.projects.projects());
                     self.runtime_downloads.render_section(ui);
@@ -606,26 +790,62 @@ fn render_port_conflicts_banner(ui: &mut egui::Ui, conflicts: &[PortConflict]) {
         return;
     }
 
-    egui::Frame::group(ui.style()).show(ui, |ui| {
+    let p = theme::palette(ui);
+    theme::banner_frame(p, StatusTone::Danger).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.colored_label(
-            egui::Color32::from_rgb(218, 54, 51),
-            format!(
+        ui.label(
+            egui::RichText::new(format!(
                 "Port Conflict Detected ({} port{} occupied by another service):",
                 conflicts.len(),
                 if conflicts.len() == 1 { "" } else { "s" }
-            ),
+            ))
+            .size(13.0)
+            .strong()
+            .color(p.danger),
         );
 
         for conflict in conflicts {
             ui.add_space(2.0);
-            ui.colored_label(
-                egui::Color32::from_rgb(218, 54, 51),
-                format!("- {}", conflict.summary()),
+            ui.label(
+                egui::RichText::new(format!("- {}", conflict.summary()))
+                    .size(12.0)
+                    .color(p.danger),
             );
         }
     });
-    ui.add_space(8.0);
+    ui.add_space(10.0);
+}
+
+/// Fallback keyboard shortcut polling for platforms where `muda` does not attach a global menu bar.
+#[cfg(not(target_os = "macos"))]
+fn poll_fallback_shortcuts(ctx: &egui::Context) -> Option<NativeMenuAction> {
+    ctx.input(|input| {
+        if !input.modifiers.command {
+            return None;
+        }
+        if input.key_pressed(egui::Key::N) {
+            return Some(NativeMenuAction::NewProject);
+        }
+        if input.key_pressed(egui::Key::R) {
+            return Some(NativeMenuAction::RefreshAll);
+        }
+        if input.key_pressed(egui::Key::Num1) {
+            return Some(NativeMenuAction::SwitchTab(ActiveTab::Projects));
+        }
+        if input.key_pressed(egui::Key::Num2) {
+            return Some(NativeMenuAction::SwitchTab(ActiveTab::Runtimes));
+        }
+        if input.key_pressed(egui::Key::Num3) {
+            return Some(NativeMenuAction::SwitchTab(ActiveTab::Logs));
+        }
+        if input.key_pressed(egui::Key::Num4) {
+            return Some(NativeMenuAction::SwitchTab(ActiveTab::Doctor));
+        }
+        if input.key_pressed(egui::Key::Comma) {
+            return Some(NativeMenuAction::OpenSetupWizard);
+        }
+        None
+    })
 }
 
 /// Formats an elapsed duration in seconds into a compact human-readable string.

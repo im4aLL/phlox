@@ -1,6 +1,6 @@
 //! Project management UI state, form logic, and `egui` rendering for Phlox.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use eframe::egui;
@@ -19,6 +19,7 @@ use crate::hosts_panel::HostsController;
 use crate::php_ini::PhpIniController;
 use crate::project_actions::{ProjectActionKind, ProjectLifecycleController};
 use crate::runtime_downloads::RuntimeDownloadController;
+use crate::theme::{self, StatusTone};
 
 /// Whether the project editor modal is creating a new project or editing an existing one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -221,6 +222,7 @@ pub struct ProjectsPanel {
     pending_db_switch_warning: bool,
     pending_remove: Option<PendingRemoveState>,
     banner_message: Option<String>,
+    expanded_projects: BTreeSet<i64>,
 }
 
 impl ProjectsPanel {
@@ -261,6 +263,7 @@ impl ProjectsPanel {
             pending_db_switch_warning: false,
             pending_remove: None,
             banner_message: None,
+            expanded_projects: BTreeSet::new(),
         }
     }
 
@@ -281,6 +284,7 @@ impl ProjectsPanel {
             pending_db_switch_warning: false,
             pending_remove: None,
             banner_message: None,
+            expanded_projects: BTreeSet::new(),
         }
     }
 
@@ -361,6 +365,47 @@ impl ProjectsPanel {
         }
     }
 
+    /// Opens the Add Project modal when the registry and PHP catalog are ready.
+    pub fn open_add_project_modal(&mut self) {
+        if self.registry.is_none() || self.available_php_versions.is_empty() {
+            return;
+        }
+
+        let default_php = self
+            .available_php_versions
+            .first()
+            .cloned()
+            .unwrap_or_default();
+
+        self.form = Some(ProjectFormState::new_add(default_php));
+        self.banner_message = None;
+    }
+
+    /// Renders the Projects page header with primary **+ New Project** CTA.
+    pub fn render_header(&mut self, ui: &mut egui::Ui) {
+        let can_add = self.registry.is_some() && !self.available_php_versions.is_empty();
+        let mut add_clicked = false;
+
+        theme::page_header(
+            ui,
+            "Projects",
+            "Manage local PHP sites, runtimes, and databases",
+            |ui| {
+                if ui
+                    .add_enabled_ui(can_add, |ui| theme::primary_button(ui, "+ New Project"))
+                    .inner
+                    .clicked()
+                {
+                    add_clicked = true;
+                }
+            },
+        );
+
+        if add_clicked {
+            self.open_add_project_modal();
+        }
+    }
+
     /// Renders the project list, Add/Edit dialog, and Remove confirmation dialog.
     #[allow(clippy::too_many_arguments)]
     pub fn show(
@@ -374,65 +419,30 @@ impl ProjectsPanel {
         hosts: &mut HostsController,
         ipc_client: Option<&IpcClient>,
     ) {
-        ui.horizontal(|ui| {
-            ui.heading("Projects");
-
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let can_add = self.registry.is_some() && !self.available_php_versions.is_empty();
-
-                if ui
-                    .add_enabled(can_add, egui::Button::new("+ Add Project"))
-                    .clicked()
-                {
-                    let default_php = self
-                        .available_php_versions
-                        .first()
-                        .cloned()
-                        .unwrap_or_default();
-
-                    self.form = Some(ProjectFormState::new_add(default_php));
-                    self.banner_message = None;
-                }
-            });
-        });
-
-        ui.add_space(6.0);
-
         if let Some(err) = &self.registry_error {
-            ui.colored_label(
-                egui::Color32::from_rgb(218, 54, 51),
-                format!("Registry error: {err}"),
-            );
-            ui.add_space(6.0);
+            theme::alert_banner(ui, StatusTone::Danger, &format!("Registry error: {err}"));
         }
 
         if let Some(err) = lifecycle.last_error() {
-            ui.colored_label(egui::Color32::from_rgb(218, 54, 51), err);
-            ui.add_space(6.0);
+            theme::alert_banner(ui, StatusTone::Danger, err);
         } else if let Some(notice) = lifecycle.last_notice() {
-            ui.colored_label(egui::Color32::from_rgb(46, 160, 67), notice);
-            ui.add_space(6.0);
+            theme::alert_banner(ui, StatusTone::Success, notice);
         }
 
         if let Some(err) = db_webui.last_error() {
-            ui.colored_label(egui::Color32::from_rgb(218, 54, 51), err);
-            ui.add_space(6.0);
+            theme::alert_banner(ui, StatusTone::Danger, err);
         } else if let Some(notice) = db_webui.last_notice() {
-            ui.colored_label(egui::Color32::from_rgb(46, 160, 67), notice);
-            ui.add_space(6.0);
+            theme::alert_banner(ui, StatusTone::Success, notice);
         }
 
         if let Some(err) = php_ini.last_error() {
-            ui.colored_label(egui::Color32::from_rgb(218, 54, 51), err);
-            ui.add_space(6.0);
+            theme::alert_banner(ui, StatusTone::Danger, err);
         } else if let Some(notice) = php_ini.last_notice() {
-            ui.colored_label(egui::Color32::from_rgb(46, 160, 67), notice);
-            ui.add_space(6.0);
+            theme::alert_banner(ui, StatusTone::Success, notice);
         }
 
         if let Some(message) = &self.banner_message {
-            ui.colored_label(egui::Color32::from_rgb(46, 160, 67), message);
-            ui.add_space(6.0);
+            theme::alert_banner(ui, StatusTone::Success, message);
         }
 
         self.render_project_list(
@@ -456,17 +466,25 @@ impl ProjectsPanel {
         hosts: &HostsController,
         ipc_client: Option<&IpcClient>,
     ) {
+        let p = theme::palette(ui);
+
         if self.projects.is_empty() {
-            egui::Frame::group(ui.style()).show(ui, |ui| {
+            theme::card_frame(p).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.vertical_centered(|ui| {
-                    ui.add_space(16.0);
-                    ui.strong("No PHP projects registered yet");
-                    ui.add_space(4.0);
+                    ui.add_space(28.0);
                     ui.label(
-                        "Click \"+ Add Project\" to point Phlox at any local project directory.",
+                        egui::RichText::new("No PHP projects registered yet")
+                            .size(15.0)
+                            .strong()
+                            .color(p.text_primary),
                     );
-                    ui.add_space(16.0);
+                    ui.add_space(6.0);
+                    theme::muted_label(
+                        ui,
+                        "Click \"+ New Project\" (or press Cmd+N) to point Phlox at any local project directory.",
+                    );
+                    ui.add_space(28.0);
                 });
             });
             return;
@@ -482,6 +500,7 @@ impl ProjectsPanel {
         let mut reload_php_version: Option<String> = None;
         let mut copy_clipboard_request: Option<(String, String)> = None;
         let mut open_db_webui_request: Option<(DbWebUiTool, i64)> = None;
+        let mut toggle_expand_id: Option<i64> = None;
 
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -489,157 +508,74 @@ impl ProjectsPanel {
                 for project in &self.projects {
                     let is_running = lifecycle.is_running(project.id);
                     let pending_action = lifecycle.pending_action(project.id);
+                    let is_expanded = self.expanded_projects.contains(&project.id);
                     let path_health = self
                         .path_health
                         .get(&project.id)
                         .cloned()
                         .unwrap_or_else(|| project.check_path_health());
 
-                    egui::Frame::group(ui.style()).show(ui, |ui| {
+                    theme::card_frame(p).show(ui, |ui| {
                         ui.set_width(ui.available_width());
 
+                        // Tier 1: Status dot, project name, live domain link, and primary controls
                         ui.horizontal(|ui| {
-                            if let Some(action) = pending_action {
-                                ui.colored_label(
-                                    egui::Color32::from_rgb(56, 139, 253),
-                                    action.in_progress_label(),
-                                );
+                            let status_tone = if pending_action.is_some() {
+                                StatusTone::Info
                             } else if is_running {
-                                ui.colored_label(
-                                    egui::Color32::from_rgb(46, 160, 67),
-                                    "Running",
-                                );
+                                StatusTone::Success
                             } else {
-                                ui.colored_label(
-                                    egui::Color32::from_rgb(139, 148, 158),
-                                    "Stopped",
-                                );
-                            }
-
-                            ui.strong(&project.name);
-                            ui.label(format!("({})", project.domain));
-
-                            let protocol_button = if project.is_https() {
-                                egui::Button::new(
-                                    egui::RichText::new("HTTPS")
-                                        .color(egui::Color32::from_rgb(46, 160, 67))
-                                        .strong(),
-                                )
-                                .small()
-                            } else {
-                                egui::Button::new(egui::RichText::new("HTTP")).small()
+                                StatusTone::Neutral
                             };
-                            let protocol_tooltip = if project.is_https() {
-                                "Serving over HTTPS (local CA). Click to switch to HTTP."
+                            let status_tip = if let Some(action) = pending_action {
+                                action.in_progress_label()
+                            } else if is_running {
+                                "Running"
                             } else {
-                                "Serving over HTTP. Click to switch to HTTPS (local CA)."
+                                "Stopped"
                             };
+                            theme::status_dot(ui, status_tone, 4.5).on_hover_text(status_tip);
 
-                            if ui
-                                .add_enabled(pending_action.is_none(), protocol_button)
-                                .on_hover_text(protocol_tooltip)
-                                .clicked()
-                            {
-                                toggle_protocol_id = Some(project.id);
-                            }
+                            ui.label(
+                                egui::RichText::new(&project.name)
+                                    .size(15.0)
+                                    .strong()
+                                    .color(p.text_primary),
+                            );
 
-                            if requires_hosts_fallback(&project.domain) {
-                                if hosts.is_domain_synced(&project.domain) {
-                                    ui.colored_label(
-                                        egui::Color32::from_rgb(46, 160, 67),
-                                        "/etc/hosts",
-                                    );
-                                } else {
-                                    ui.colored_label(
-                                        egui::Color32::from_rgb(210, 153, 34),
-                                        "Needs /etc/hosts sync",
-                                    );
-                                }
-                            }
-
-                            ui.label(format!("PHP {}", project.php_version));
-
-                            if downloads.is_installed(RuntimeKind::Php, &project.php_version) {
-                                ui.colored_label(
-                                    egui::Color32::from_rgb(46, 160, 67),
-                                    "Installed",
+                            if let Some(runtime_state) = lifecycle.runtime_state(project.id) {
+                                ui.hyperlink_to(
+                                    egui::RichText::new(&runtime_state.url)
+                                        .size(12.5)
+                                        .color(p.accent),
+                                    &runtime_state.url,
                                 );
-                            } else if downloads
-                                .is_downloading(RuntimeKind::Php, &project.php_version)
-                            {
-                                let phase_text = downloads
-                                    .progress(RuntimeKind::Php, &project.php_version)
-                                    .map(|p| p.phase.label())
-                                    .unwrap_or("Downloading");
-                                ui.colored_label(
-                                    egui::Color32::from_rgb(56, 139, 253),
-                                    phase_text,
-                                );
-                            } else if ui.small_button("Install PHP").clicked() {
-                                install_runtime_request =
-                                    Some((RuntimeKind::Php, project.php_version.clone()));
-                            }
-
-                            ui.separator();
-
-                            if let (Some(db_engine), Some(db_version)) =
-                                (project.parsed_db_engine(), project.db_version.as_deref())
-                            {
-                                let db_kind = db_engine.runtime_kind();
-                                ui.label(format!("{} {db_version}", db_engine.display_name()));
-
-                                if downloads.is_installed(db_kind, db_version) {
-                                    ui.colored_label(
-                                        egui::Color32::from_rgb(46, 160, 67),
-                                        "Installed",
-                                    );
-                                } else if downloads.is_downloading(db_kind, db_version) {
-                                    let phase_text = downloads
-                                        .progress(db_kind, db_version)
-                                        .map(|p| p.phase.label())
-                                        .unwrap_or("Downloading");
-                                    ui.colored_label(
-                                        egui::Color32::from_rgb(56, 139, 253),
-                                        phase_text,
-                                    );
-                                } else if ui
-                                    .small_button(format!("Install {}", db_engine.display_name()))
-                                    .clicked()
-                                {
-                                    install_runtime_request =
-                                        Some((db_kind, db_version.to_string()));
-                                }
                             } else {
-                                ui.colored_label(
-                                    egui::Color32::from_rgb(139, 148, 158),
-                                    "SQLite",
+                                ui.label(
+                                    egui::RichText::new(&project.domain)
+                                        .size(12.5)
+                                        .color(p.text_muted),
                                 );
                             }
 
-                            if let Some(badge) = path_health.short_badge() {
-                                let badge_color = match &path_health {
-                                    ProjectPathHealth::RootMissing { .. } => {
-                                        egui::Color32::from_rgb(218, 54, 51)
-                                    }
-                                    ProjectPathHealth::PublicSubfolderMissing { .. } => {
-                                        egui::Color32::from_rgb(210, 153, 34)
-                                    }
-                                    ProjectPathHealth::Available => {
-                                        egui::Color32::from_rgb(46, 160, 67)
-                                    }
-                                };
-                                ui.colored_label(badge_color, badge);
+                            if let Some(action) = pending_action {
+                                theme::status_badge(ui, action.in_progress_label(), StatusTone::Info);
                             }
 
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    if ui.button("Remove").clicked() {
+                                    if theme::ghost_danger_button(ui, "Remove").clicked() {
                                         remove_target = Some(project.clone());
                                     }
 
-                                    if ui.button("Edit").clicked() {
+                                    if theme::ghost_button(ui, "Edit").clicked() {
                                         edit_target = Some(project.clone());
+                                    }
+
+                                    let details_label = if is_expanded { "Hide" } else { "Details" };
+                                    if theme::ghost_button(ui, details_label).clicked() {
+                                        toggle_expand_id = Some(project.id);
                                     }
 
                                     let can_control =
@@ -648,10 +584,11 @@ impl ProjectsPanel {
                                     if is_running {
                                         let can_restart =
                                             can_control && path_health.is_available();
-                                        let mut restart_resp = ui.add_enabled(
-                                            can_restart,
-                                            egui::Button::new("Restart"),
-                                        );
+                                        let mut restart_resp = ui
+                                            .add_enabled_ui(can_restart, |ui| {
+                                                theme::compact_button(ui, "Restart")
+                                            })
+                                            .inner;
 
                                         if let Some(detail) = path_health.detail_message() {
                                             restart_resp = restart_resp.on_disabled_hover_text(detail);
@@ -666,7 +603,10 @@ impl ProjectsPanel {
                                         }
 
                                         if ui
-                                            .add_enabled(can_control, egui::Button::new("Stop"))
+                                            .add_enabled_ui(can_control, |ui| {
+                                                theme::tonal_button(ui, "Stop", StatusTone::Danger)
+                                            })
+                                            .inner
                                             .clicked()
                                         {
                                             lifecycle_request = Some((
@@ -678,8 +618,11 @@ impl ProjectsPanel {
                                     } else {
                                         let can_start =
                                             can_control && path_health.is_available();
-                                        let mut start_resp =
-                                            ui.add_enabled(can_start, egui::Button::new("Start"));
+                                        let mut start_resp = ui
+                                            .add_enabled_ui(can_start, |ui| {
+                                                theme::tonal_button(ui, "Start", StatusTone::Success)
+                                            })
+                                            .inner;
 
                                         if let Some(detail) = path_health.detail_message() {
                                             start_resp = start_resp.on_disabled_hover_text(detail);
@@ -697,161 +640,314 @@ impl ProjectsPanel {
                             );
                         });
 
-                        ui.add_space(2.0);
-                        ui.small(format!("Root: {}", project.root_path.display()));
+                        ui.add_space(6.0);
 
-                        let doc_root_label = match &project.public_subfolder {
-                            Some(sub) => format!("Document Root: /{sub}"),
-                            None => "Document Root: (project root)".to_string(),
-                        };
+                        // Tier 2: Quiet inline metadata (Protocol toggle, PHP, DB, path)
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
 
-                        if let Some(runtime_state) = lifecycle.runtime_state(project.id) {
-                            ui.small(format!("{doc_root_label} | URL: {}", runtime_state.url));
-                        } else {
-                            ui.small(doc_root_label);
-                        }
+                            let protocol_label = if project.is_https() { "HTTPS" } else { "HTTP" };
+                            let protocol_tooltip = if project.is_https() {
+                                "Serving over HTTPS (local CA). Click to switch to HTTP."
+                            } else {
+                                "Serving over HTTP. Click to switch to HTTPS (local CA)."
+                            };
+                            let protocol_resp = ui
+                                .add_enabled_ui(pending_action.is_none(), |ui| {
+                                    if project.is_https() {
+                                        theme::tonal_button(ui, protocol_label, StatusTone::Success)
+                                    } else {
+                                        theme::compact_button(ui, protocol_label)
+                                    }
+                                })
+                                .inner
+                                .on_hover_text(protocol_tooltip);
+                            if protocol_resp.clicked() {
+                                toggle_protocol_id = Some(project.id);
+                            }
+
+                            theme::meta_separator(ui);
+                            theme::tag_pill(ui, &format!("PHP {}", project.php_version));
+
+                            if downloads.is_downloading(RuntimeKind::Php, &project.php_version) {
+                                let phase_text = downloads
+                                    .progress(RuntimeKind::Php, &project.php_version)
+                                    .map(|p| p.phase.label())
+                                    .unwrap_or("Downloading");
+                                theme::status_badge(ui, phase_text, StatusTone::Info);
+                            } else if !downloads.is_installed(RuntimeKind::Php, &project.php_version)
+                                && theme::tonal_button(ui, "Install PHP", StatusTone::Accent)
+                                    .clicked()
+                            {
+                                install_runtime_request =
+                                    Some((RuntimeKind::Php, project.php_version.clone()));
+                            }
+
+                            theme::meta_separator(ui);
+
+                            if let (Some(db_engine), Some(db_version)) =
+                                (project.parsed_db_engine(), project.db_version.as_deref())
+                            {
+                                let db_kind = db_engine.runtime_kind();
+                                theme::tag_pill(
+                                    ui,
+                                    &format!("{} {db_version}", db_engine.display_name()),
+                                );
+
+                                if downloads.is_downloading(db_kind, db_version) {
+                                    let phase_text = downloads
+                                        .progress(db_kind, db_version)
+                                        .map(|p| p.phase.label())
+                                        .unwrap_or("Downloading");
+                                    theme::status_badge(ui, phase_text, StatusTone::Info);
+                                } else if !downloads.is_installed(db_kind, db_version)
+                                    && theme::tonal_button(
+                                        ui,
+                                        &format!("Install {}", db_engine.display_name()),
+                                        StatusTone::Accent,
+                                    )
+                                    .clicked()
+                                {
+                                    install_runtime_request =
+                                        Some((db_kind, db_version.to_string()));
+                                }
+                            } else {
+                                theme::tag_pill(ui, "SQLite");
+                            }
+
+                            if requires_hosts_fallback(&project.domain) {
+                                theme::meta_separator(ui);
+                                if hosts.is_domain_synced(&project.domain) {
+                                    theme::status_badge(ui, "/etc/hosts", StatusTone::Success);
+                                } else {
+                                    theme::status_badge(
+                                        ui,
+                                        "Needs /etc/hosts sync",
+                                        StatusTone::Warning,
+                                    );
+                                }
+                            }
+
+                            if let Some(badge) = path_health.short_badge() {
+                                theme::meta_separator(ui);
+                                let badge_tone = match &path_health {
+                                    ProjectPathHealth::RootMissing { .. } => StatusTone::Danger,
+                                    ProjectPathHealth::PublicSubfolderMissing { .. } => {
+                                        StatusTone::Warning
+                                    }
+                                    ProjectPathHealth::Available => StatusTone::Success,
+                                };
+                                theme::status_badge(ui, badge, badge_tone);
+                            }
+
+                            theme::meta_separator(ui);
+                            let path_summary = match &project.public_subfolder {
+                                Some(sub) => format!("{} (/{sub})", project.root_path.display()),
+                                None => project.root_path.display().to_string(),
+                            };
+                            theme::muted_label(ui, path_summary);
+                        });
 
                         if let Some(detail) = path_health.detail_message() {
-                            let (warn_color, hint) = match &path_health {
+                            let (warn_tone, hint) = match &path_health {
                                 ProjectPathHealth::RootMissing { .. } => (
-                                    egui::Color32::from_rgb(218, 54, 51),
+                                    StatusTone::Danger,
                                     "Reconnect the drive or click Edit to relink the project path.",
                                 ),
                                 ProjectPathHealth::PublicSubfolderMissing { .. } => (
-                                    egui::Color32::from_rgb(210, 153, 34),
+                                    StatusTone::Warning,
                                     "Restore the folder or click Edit to update the public subfolder.",
                                 ),
-                                ProjectPathHealth::Available => {
-                                    (egui::Color32::from_rgb(46, 160, 67), "")
-                                }
+                                ProjectPathHealth::Available => (StatusTone::Success, ""),
                             };
-                            ui.add_space(2.0);
-                            ui.colored_label(warn_color, format!("{detail} {hint}"));
+                            ui.add_space(6.0);
+                            theme::alert_banner(ui, warn_tone, &format!("{detail} {hint}"));
                         }
 
-                        if let Some(ini_path) = php_ini.ini_path(&project.php_version) {
-                            ui.add_space(2.0);
-                            ui.horizontal_wrapped(|ui| {
-                                ui.small("php.ini:");
-                                ui.label(
-                                    egui::RichText::new(ini_path.display().to_string())
-                                        .monospace()
-                                        .small(),
-                                );
+                        // Tier 3: Expandable Details drawer (php.ini & database connection/tools)
+                        if is_expanded {
+                            let ini_path = php_ini.ini_path(&project.php_version);
+                            let conn = self.project_db_connection_details(project);
 
-                                if ui.small_button("Copy Path").clicked() {
-                                    copy_ini_version = Some(project.php_version.clone());
-                                }
+                            if ini_path.is_some() || conn.is_some() {
+                                ui.add_space(8.0);
+                                theme::subtle_frame(p).show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
 
-                                if ui.small_button("Reveal").clicked() {
-                                    reveal_ini_version = Some(project.php_version.clone());
-                                }
+                                    if let Some(ref ini_path) = ini_path {
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.label(
+                                                egui::RichText::new("php.ini")
+                                                    .size(12.0)
+                                                    .strong()
+                                                    .color(p.text_secondary),
+                                            );
+                                            ui.label(
+                                                egui::RichText::new(ini_path.display().to_string())
+                                                    .monospace()
+                                                    .size(11.5)
+                                                    .color(p.text_muted),
+                                            );
+                                        });
+                                        ui.add_space(4.0);
+                                        ui.horizontal_wrapped(|ui| {
+                                            if theme::compact_button(ui, "Copy Path").clicked() {
+                                                copy_ini_version =
+                                                    Some(project.php_version.clone());
+                                            }
+                                            if theme::compact_button(ui, "Reveal").clicked() {
+                                                reveal_ini_version =
+                                                    Some(project.php_version.clone());
+                                            }
 
-                                let is_reloading = php_ini.is_reloading(&project.php_version);
-                                let reload_label = if is_reloading {
-                                    "Reloading..."
-                                } else {
-                                    "Reload PHP"
-                                };
-                                let can_reload = ipc_client.is_some() && !is_reloading;
+                                            let is_reloading =
+                                                php_ini.is_reloading(&project.php_version);
+                                            let reload_label = if is_reloading {
+                                                "Reloading..."
+                                            } else {
+                                                "Reload PHP"
+                                            };
+                                            let can_reload =
+                                                ipc_client.is_some() && !is_reloading;
 
-                                if ui
-                                    .add_enabled(can_reload, egui::Button::new(reload_label).small())
-                                    .clicked()
-                                {
-                                    reload_php_version = Some(project.php_version.clone());
-                                }
-                            });
-                        }
-
-                        if let Some(conn) = self.project_db_connection_details(project) {
-                            ui.add_space(3.0);
-                            ui.horizontal_wrapped(|ui| {
-                                ui.small(format!(
-                                    "DB: {} | Host: {} | Port: {} | {}",
-                                    conn.db_name,
-                                    conn.host_display(),
-                                    conn.port,
-                                    conn.credentials_display(),
-                                ));
-
-                                if ui.small_button("Copy Host:Port").clicked() {
-                                    copy_clipboard_request = Some((
-                                        conn.host_port(),
-                                        format!("Copied {} to clipboard.", conn.host_port()),
-                                    ));
-                                }
-
-                                if ui.small_button("Copy DB Name").clicked() {
-                                    copy_clipboard_request = Some((
-                                        conn.db_name.clone(),
-                                        format!(
-                                            "Copied database name `{}` to clipboard.",
-                                            conn.db_name
-                                        ),
-                                    ));
-                                }
-
-                                if ui.small_button("Copy .env").clicked() {
-                                    copy_clipboard_request = Some((
-                                        conn.env_snippet(),
-                                        format!(
-                                            "Copied {} .env connection snippet to clipboard.",
-                                            conn.engine.display_name()
-                                        ),
-                                    ));
-                                }
-                            });
-                            ui.horizontal_wrapped(|ui| {
-                                ui.small("Socket:");
-                                ui.label(
-                                    egui::RichText::new(conn.socket_display())
-                                        .monospace()
-                                        .small(),
-                                );
-
-                                if ui.small_button("Copy Socket").clicked() {
-                                    copy_clipboard_request = Some((
-                                        conn.socket_display(),
-                                        format!(
-                                            "Copied {} socket path to clipboard.",
-                                            conn.engine.display_name()
-                                        ),
-                                    ));
-                                }
-
-                                ui.separator();
-
-                                for &tool in available_db_web_ui_tools(conn.engine) {
-                                    let is_tool_busy = db_webui.is_busy(tool);
-                                    let label = if is_tool_busy {
-                                        format!("Opening {}...", tool.display_name())
-                                    } else {
-                                        tool.display_name().to_string()
-                                    };
-                                    let tooltip = format!(
-                                        "Open {} ({}) for `{}` (auto-downloads tool or compatible PHP 7.4-8.4 if needed)",
-                                        tool.display_name(),
-                                        tool.domain(),
-                                        conn.db_name
-                                    );
-                                    let can_open = ipc_client.is_some() && !is_tool_busy;
-
-                                    if ui
-                                        .add_enabled(can_open, egui::Button::new(label).small())
-                                        .on_hover_text(tooltip)
-                                        .clicked()
-                                    {
-                                        open_db_webui_request = Some((tool, project.id));
+                                            if ui
+                                                .add_enabled_ui(can_reload, |ui| {
+                                                    theme::compact_button(ui, reload_label)
+                                                })
+                                                .inner
+                                                .clicked()
+                                            {
+                                                reload_php_version =
+                                                    Some(project.php_version.clone());
+                                            }
+                                        });
                                     }
-                                }
-                            });
+
+                                    if let Some(conn) = conn {
+                                        if ini_path.is_some() {
+                                            ui.add_space(8.0);
+                                            ui.separator();
+                                            ui.add_space(6.0);
+                                        }
+
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.label(
+                                                egui::RichText::new("Database")
+                                                    .size(12.0)
+                                                    .strong()
+                                                    .color(p.text_secondary),
+                                            );
+                                            theme::muted_label(
+                                                ui,
+                                                format!(
+                                                    "{}  |  {}:{}  |  {}",
+                                                    conn.db_name,
+                                                    conn.host_display(),
+                                                    conn.port,
+                                                    conn.credentials_display(),
+                                                ),
+                                            );
+                                        });
+                                        ui.add_space(2.0);
+                                        ui.horizontal_wrapped(|ui| {
+                                            theme::muted_label(ui, "Socket:");
+                                            ui.label(
+                                                egui::RichText::new(conn.socket_display())
+                                                    .monospace()
+                                                    .size(11.5)
+                                                    .color(p.text_muted),
+                                            );
+                                        });
+                                        ui.add_space(6.0);
+                                        ui.horizontal_wrapped(|ui| {
+                                            if theme::compact_button(ui, "Copy .env").clicked() {
+                                                copy_clipboard_request = Some((
+                                                    conn.env_snippet(),
+                                                    format!(
+                                                        "Copied {} .env connection snippet to clipboard.",
+                                                        conn.engine.display_name()
+                                                    ),
+                                                ));
+                                            }
+                                            if theme::compact_button(ui, "Copy Host:Port").clicked()
+                                            {
+                                                copy_clipboard_request = Some((
+                                                    conn.host_port(),
+                                                    format!(
+                                                        "Copied {} to clipboard.",
+                                                        conn.host_port()
+                                                    ),
+                                                ));
+                                            }
+                                            if theme::compact_button(ui, "Copy DB Name").clicked() {
+                                                copy_clipboard_request = Some((
+                                                    conn.db_name.clone(),
+                                                    format!(
+                                                        "Copied database name `{}` to clipboard.",
+                                                        conn.db_name
+                                                    ),
+                                                ));
+                                            }
+                                            if theme::compact_button(ui, "Copy Socket").clicked() {
+                                                copy_clipboard_request = Some((
+                                                    conn.socket_display(),
+                                                    format!(
+                                                        "Copied {} socket path to clipboard.",
+                                                        conn.engine.display_name()
+                                                    ),
+                                                ));
+                                            }
+
+                                            theme::meta_separator(ui);
+
+                                            for &tool in available_db_web_ui_tools(conn.engine) {
+                                                let is_tool_busy = db_webui.is_busy(tool);
+                                                let label = if is_tool_busy {
+                                                    format!("Opening {}...", tool.display_name())
+                                                } else {
+                                                    tool.display_name().to_string()
+                                                };
+                                                let tooltip = format!(
+                                                    "Open {} ({}) for `{}` (auto-downloads tool or compatible PHP 7.4-8.4 if needed)",
+                                                    tool.display_name(),
+                                                    tool.domain(),
+                                                    conn.db_name
+                                                );
+                                                let can_open =
+                                                    ipc_client.is_some() && !is_tool_busy;
+
+                                                if ui
+                                                    .add_enabled_ui(can_open, |ui| {
+                                                        theme::tonal_button(
+                                                            ui,
+                                                            &label,
+                                                            StatusTone::Accent,
+                                                        )
+                                                    })
+                                                    .inner
+                                                    .on_hover_text(tooltip)
+                                                    .clicked()
+                                                {
+                                                    open_db_webui_request =
+                                                        Some((tool, project.id));
+                                                }
+                                            }
+                                        });
+                                    }
+                                });
+                            }
                         }
                     });
 
                     ui.add_space(6.0);
                 }
             });
+
+        if let Some(project_id) = toggle_expand_id {
+            if !self.expanded_projects.remove(&project_id) {
+                self.expanded_projects.insert(project_id);
+            }
+        }
 
         if let Some(project_id) = toggle_protocol_id {
             self.toggle_project_protocol(project_id, lifecycle, ipc_client);
@@ -1189,7 +1285,7 @@ impl ProjectsPanel {
                         FormMode::Edit { .. } => "Save Changes",
                     };
 
-                    if ui.button(submit_label).clicked() {
+                    if theme::primary_button(ui, submit_label).clicked() {
                         should_submit = true;
                     }
 
@@ -1327,7 +1423,7 @@ impl ProjectsPanel {
                 ui.add_space(10.0);
 
                 ui.horizontal(|ui| {
-                    if ui.button("Remove from Phlox").clicked() {
+                    if theme::danger_button(ui, "Remove from Phlox").clicked() {
                         confirm_remove = true;
                     }
 

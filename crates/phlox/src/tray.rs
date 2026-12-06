@@ -1,22 +1,22 @@
 //! System tray integration, embedded monochrome icon generation, and close/tray/quit state machine.
 
-use std::sync::{mpsc, Arc, Mutex};
-
 use eframe::egui;
-use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+use tray_icon::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tray_icon::{BadIcon, Icon, TrayIcon, TrayIconBuilder};
+
+use crate::theme;
 
 /// Width and height in pixels of the embedded RGBA system tray icon.
 pub const TRAY_ICON_SIZE: u32 = 32;
 
 /// Menu item identifier for restoring and focusing the main Phlox window.
-const MENU_ID_SHOW: &str = "phlox.tray.show";
+pub const MENU_ID_SHOW: &str = "phlox.tray.show";
 
 /// Menu item identifier for the non-interactive running-services status line.
 const MENU_ID_STATUS: &str = "phlox.tray.status";
 
 /// Menu item identifier for requesting a clean Phlox application quit.
-const MENU_ID_QUIT: &str = "phlox.tray.quit";
+pub const MENU_ID_QUIT: &str = "phlox.tray.quit";
 
 /// Summary of an actively running project displayed in the quit confirmation dialog.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -306,12 +306,14 @@ pub fn build_embedded_tray_icon() -> Result<Icon, BadIcon> {
     Icon::from_rgba(rgba, width, height)
 }
 
-/// Owns the native OS system tray icon, dynamic status menu item, and menu event channel.
+/// Owns the native OS system tray icon and dynamic status menu item.
+///
+/// Menu click events are dispatched through the unified `muda::MenuEvent` handler owned by
+/// [`crate::menu_bar::NativeMenuBar`].
 pub struct SystemTray {
     _tray_icon: TrayIcon,
     status_item: MenuItem,
     last_status_text: String,
-    action_rx: mpsc::Receiver<TrayMenuAction>,
 }
 
 impl SystemTray {
@@ -320,7 +322,7 @@ impl SystemTray {
     /// Returns `None` and logs a warning to `stderr` if tray initialization fails (for example in
     /// headless CI or Linux environments without an AppIndicator host), allowing the application
     /// to fall back cleanly to standard window behavior.
-    pub fn try_init(ctx: &egui::Context, initial_running_count: usize) -> Option<Self> {
+    pub fn try_init(initial_running_count: usize) -> Option<Self> {
         let icon = match build_embedded_tray_icon() {
             Ok(icon) => icon,
             Err(err) => {
@@ -343,25 +345,6 @@ impl SystemTray {
             return None;
         }
 
-        let (action_tx, action_rx) = mpsc::channel();
-        let sender = Arc::new(Mutex::new(action_tx));
-        let repaint_ctx = ctx.clone();
-
-        MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
-            let action = match event.id().as_ref() {
-                MENU_ID_SHOW => Some(TrayMenuAction::ShowWindow),
-                MENU_ID_QUIT => Some(TrayMenuAction::Quit),
-                _ => None,
-            };
-
-            if let Some(action) = action {
-                if let Ok(tx) = sender.lock() {
-                    let _ = tx.send(action);
-                }
-                repaint_ctx.request_repaint();
-            }
-        })));
-
         let builder = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
             .with_tooltip("Phlox");
@@ -377,27 +360,14 @@ impl SystemTray {
                 _tray_icon: tray_icon,
                 status_item,
                 last_status_text: initial_status_text,
-                action_rx,
             }),
             Err(err) => {
-                MenuEvent::set_event_handler(None);
                 eprintln!(
                     "phlox: system tray unavailable, falling back to standard window behavior: {err}"
                 );
                 None
             }
         }
-    }
-
-    /// Drains all pending [`TrayMenuAction`] events received from the native tray menu.
-    pub fn poll_actions(&self) -> Vec<TrayMenuAction> {
-        let mut actions = Vec::new();
-
-        while let Ok(action) = self.action_rx.try_recv() {
-            actions.push(action);
-        }
-
-        actions
     }
 
     /// Updates the tray menu status summary line whenever the running project count changes.
@@ -408,12 +378,6 @@ impl SystemTray {
             self.status_item.set_text(&next_text);
             self.last_status_text = next_text;
         }
-    }
-}
-
-impl Drop for SystemTray {
-    fn drop(&mut self) {
-        MenuEvent::set_event_handler(None);
     }
 }
 
@@ -444,20 +408,23 @@ pub fn render_quit_confirmation_dialog(
             ui.strong(heading);
             ui.add_space(6.0);
 
+            let p = theme::palette(ui);
+
             if !confirmation.running_projects.is_empty() {
-                egui::Frame::group(ui.style()).show(ui, |ui| {
+                theme::subtle_frame(p).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     for project in &confirmation.running_projects {
                         ui.label(format!("- {} ({})", project.name, project.domain));
                     }
                 });
-                ui.add_space(8.0);
+                ui.add_space(10.0);
             }
 
-            ui.label(
+            theme::muted_label(
+                ui,
                 "Quitting Phlox will cleanly stop phloxd and all active PHP, web server, and database services.",
             );
-            ui.add_space(12.0);
+            ui.add_space(14.0);
 
             ui.horizontal(|ui| {
                 if ui.button("Cancel").clicked() {
@@ -469,14 +436,7 @@ pub fn render_quit_confirmation_dialog(
                 }
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let quit_button = egui::Button::new(
-                        egui::RichText::new("Stop Services & Quit")
-                            .color(egui::Color32::WHITE)
-                            .strong(),
-                    )
-                    .fill(egui::Color32::from_rgb(200, 48, 48));
-
-                    if ui.add(quit_button).clicked() {
+                    if theme::danger_button(ui, "Stop Services & Quit").clicked() {
                         choice = Some(QuitDialogChoice::ConfirmShutdown);
                     }
                 });

@@ -8,7 +8,7 @@ Tracks all v1 work derived from [product.md](../product.md), sequenced in observ
 | --- | --- |
 | Done | 24 |
 | In Progress | 0 |
-| Todo | 0 |
+| Todo | 1 |
 | Blocked | 0 |
 
 ## Milestone 0 - Product & Technical Foundation
@@ -69,3 +69,9 @@ Tracks all v1 work derived from [product.md](../product.md), sequenced in observ
 | [PHX-022](./PHX-022-clean-uninstall-action-and-guide.md) | Clean Uninstall Action & Guide | `Done` |
 | [PHX-023](./PHX-023-automated-test-suite.md) | Automated Test Suite | `Done` |
 | [PHX-024](./PHX-024-cross-platform-packaging-and-release-pipeline.md) | Cross-Platform Packaging & Release Pipeline | `Done` |
+
+## Milestone 7 - Desktop UI Modernization
+
+| Ticket | Title | Status |
+| --- | --- | --- |
+| [PHX-025](./PHX-025-migrate-desktop-gui-to-gpui.md) | Migrate Desktop GUI to GPUI (`gpui` / `gpui-kit`) | `Todo` |

@@ -2849,6 +2849,7 @@ name = "phlox"
 version = "0.1.0"
 dependencies = [
  "eframe",
+ "muda",
  "phlox-core",
  "rfd",
  "thiserror 2.0.21",

@@ -5,6 +5,7 @@ use phlox_core::{CustomPhpRuntime, Project, RuntimeKind, RuntimeProjectRef, Runt
 
 use crate::project_actions::ProjectLifecycleController;
 use crate::runtime_downloads::{format_bytes, RuntimeDownloadController};
+use crate::theme::{self, StatusTone};
 
 /// Visual grouping of managed runtime kinds inside the Runtime Manager view.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -250,9 +251,10 @@ impl RuntimesPanel {
         lifecycle: &ProjectLifecycleController,
     ) {
         if let Some(err) = downloads.init_error() {
-            ui.colored_label(
-                egui::Color32::from_rgb(218, 54, 51),
-                format!("Runtime manager unavailable: {err}"),
+            theme::alert_banner(
+                ui,
+                StatusTone::Danger,
+                &format!("Runtime manager unavailable: {err}"),
             );
             return;
         }
@@ -270,52 +272,46 @@ impl RuntimesPanel {
         let mut remove_custom_php_request: Option<String> = None;
         let mut submit_custom_php: Option<bool> = None;
 
-        ui.horizontal(|ui| {
-            ui.heading("Runtimes");
-            ui.separator();
-            ui.small(format!(
-                "{} installed | {} on disk",
+        let subtitle = match downloads.target() {
+            Some(target) => format!(
+                "{} installed  |  {} on disk  |  {target}",
                 self.installed_count(),
                 format_bytes(self.total_disk_usage_bytes())
-            ));
+            ),
+            None => format!(
+                "{} installed  |  {} on disk",
+                self.installed_count(),
+                format_bytes(self.total_disk_usage_bytes())
+            ),
+        };
 
-            if let Some(target) = downloads.target() {
-                ui.separator();
-                ui.small(format!("Target: {target}"));
+        theme::page_header(ui, "Runtimes", &subtitle, |ui| {
+            if ui.button("Refresh").clicked() {
+                refresh_requested = true;
             }
 
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Refresh Disk Usage").clicked() {
-                    refresh_requested = true;
-                }
+            let toggle_label = if self.custom_php_form.open {
+                "Close Custom PHP"
+            } else {
+                "+ Custom PHP URL"
+            };
 
-                let toggle_label = if self.custom_php_form.open {
-                    "Close Custom PHP"
-                } else {
-                    "+ Add Custom PHP URL"
-                };
-
-                if ui.button(toggle_label).clicked() {
-                    self.custom_php_form.open = !self.custom_php_form.open;
-                }
-            });
+            if theme::primary_button(ui, toggle_label).clicked() {
+                self.custom_php_form.open = !self.custom_php_form.open;
+            }
         });
-
-        ui.add_space(6.0);
 
         if self.custom_php_form.open {
             render_custom_php_form(ui, &mut self.custom_php_form, &mut submit_custom_php);
-            ui.add_space(6.0);
+            ui.add_space(10.0);
         }
 
         if let Some(notice) = &self.last_notice {
-            ui.colored_label(egui::Color32::from_rgb(46, 160, 67), notice);
-            ui.add_space(4.0);
+            theme::alert_banner(ui, StatusTone::Success, notice);
         }
 
         if let Some(err) = &self.last_error {
-            ui.colored_label(egui::Color32::from_rgb(218, 54, 51), err);
-            ui.add_space(4.0);
+            theme::alert_banner(ui, StatusTone::Danger, err);
         }
 
         downloads.render_active_jobs(ui);
@@ -419,17 +415,20 @@ fn render_custom_php_form(
     form: &mut CustomPhpFormState,
     submit_custom_php: &mut Option<bool>,
 ) {
-    egui::Frame::group(ui.style()).show(ui, |ui| {
+    let p = theme::palette(ui);
+
+    theme::card_frame(p).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.strong("Add Custom PHP Runtime by URL (e.g. PHP 7.4, 7.3, 5.6)");
-        ui.small(
+        theme::section_heading(ui, "Add Custom PHP Runtime by URL (e.g. PHP 7.4, 7.3, 5.6)");
+        theme::muted_label(
+            ui,
             "Provide a .tar.gz, .tar.xz, or .zip archive containing `php` and `php-fpm`. Leave the PHP-FPM URL blank if the CLI archive contains both binaries.",
         );
-        ui.add_space(4.0);
+        ui.add_space(8.0);
 
         egui::Grid::new("phlox_custom_php_form_grid")
             .num_columns(2)
-            .spacing([8.0, 4.0])
+            .spacing([10.0, 6.0])
             .show(ui, |ui| {
                 ui.label("Version:");
                 ui.add(
@@ -443,7 +442,7 @@ fn render_custom_php_form(
                 ui.add(
                     egui::TextEdit::singleline(&mut form.cli_url)
                         .hint_text("https://example.com/php-7.4.33-cli.tar.gz")
-                        .desired_width(460.0),
+                        .desired_width(440.0),
                 );
                 ui.end_row();
 
@@ -451,7 +450,7 @@ fn render_custom_php_form(
                 ui.add(
                     egui::TextEdit::singleline(&mut form.fpm_url)
                         .hint_text("Leave blank if CLI archive includes both php and php-fpm")
-                        .desired_width(460.0),
+                        .desired_width(440.0),
                 );
                 ui.end_row();
 
@@ -459,7 +458,7 @@ fn render_custom_php_form(
                 ui.add(
                     egui::TextEdit::singleline(&mut form.cli_sha256)
                         .hint_text("64-char hex digest (optional)")
-                        .desired_width(460.0),
+                        .desired_width(440.0),
                 );
                 ui.end_row();
 
@@ -467,14 +466,14 @@ fn render_custom_php_form(
                 ui.add(
                     egui::TextEdit::singleline(&mut form.fpm_sha256)
                         .hint_text("64-char hex digest (optional)")
-                        .desired_width(460.0),
+                        .desired_width(440.0),
                 );
                 ui.end_row();
             });
 
-        ui.add_space(6.0);
+        ui.add_space(10.0);
         ui.horizontal(|ui| {
-            if ui.button("Add & Install").clicked() {
+            if theme::primary_button(ui, "Add & Install").clicked() {
                 *submit_custom_php = Some(true);
             }
             if ui.button("Add to List").clicked() {
@@ -499,10 +498,12 @@ fn render_section_group(
     uninstall_request: &mut Option<(RuntimeKind, String)>,
     remove_custom_php_request: &mut Option<String>,
 ) {
-    egui::Frame::group(ui.style()).show(ui, |ui| {
+    let p = theme::palette(ui);
+
+    theme::card_frame(p).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.strong(section.title());
-        ui.add_space(4.0);
+        theme::section_heading(ui, section.title());
+        ui.add_space(6.0);
 
         for &kind in section.kinds() {
             let matching: Vec<&RuntimeVersionInfo> = entries
@@ -513,7 +514,7 @@ fn render_section_group(
             if matching.is_empty() {
                 ui.horizontal(|ui| {
                     ui.label(kind.display_name());
-                    ui.small("No upstream builds available for this platform.");
+                    theme::muted_label(ui, "No upstream builds available for this platform.");
                 });
                 continue;
             }
@@ -528,6 +529,7 @@ fn render_section_group(
                     uninstall_request,
                     remove_custom_php_request,
                 );
+                ui.add_space(2.0);
             }
         }
     });
@@ -543,6 +545,7 @@ fn render_runtime_row(
     uninstall_request: &mut Option<(RuntimeKind, String)>,
     remove_custom_php_request: &mut Option<String>,
 ) {
+    let p = theme::palette(ui);
     let is_downloading = downloads.is_downloading(entry.runtime, &entry.version);
     let is_custom_php = entry.runtime == RuntimeKind::Php
         && downloads.is_custom_php_version(&entry.version);
@@ -550,47 +553,56 @@ fn render_runtime_row(
         RuntimesPanel::uninstall_block_reason(entry, is_downloading, has_running_projects);
 
     ui.horizontal(|ui| {
-        ui.label(format!(
-            "{} {}",
-            entry.runtime.display_name(),
-            entry.version
-        ));
+        let dot_tone = if is_downloading {
+            StatusTone::Info
+        } else if entry.installed {
+            StatusTone::Success
+        } else {
+            StatusTone::Neutral
+        };
+        theme::status_dot(ui, dot_tone, 3.5);
+
+        let name_color = if entry.installed {
+            p.text_primary
+        } else {
+            p.text_secondary
+        };
+        ui.label(
+            egui::RichText::new(format!(
+                "{} {}",
+                entry.runtime.display_name(),
+                entry.version
+            ))
+            .size(13.0)
+            .strong()
+            .color(name_color),
+        );
+
         if is_custom_php {
-            ui.colored_label(egui::Color32::from_rgb(137, 87, 229), "[Custom URL]");
+            theme::tag_pill(ui, "Custom URL");
         }
-        ui.separator();
 
         if is_downloading {
             let phase_label = downloads
                 .progress(entry.runtime, &entry.version)
                 .map(|progress| progress.phase.label())
                 .unwrap_or("Downloading");
-            ui.colored_label(egui::Color32::from_rgb(56, 139, 253), phase_label);
+            theme::status_badge(ui, phase_label, StatusTone::Info);
         } else if entry.installed {
-            ui.colored_label(egui::Color32::from_rgb(46, 160, 67), "Installed");
-        } else {
-            ui.small("Not Installed");
+            theme::meta_separator(ui);
+            theme::muted_label(ui, format_bytes(entry.disk_usage_bytes));
         }
-
-        ui.separator();
-
-        if entry.installed {
-            ui.small(format_bytes(entry.disk_usage_bytes));
-        } else {
-            ui.small("-");
-        }
-
-        ui.separator();
 
         render_in_use_badge(ui, entry, has_running_projects);
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if is_downloading {
-                ui.add_enabled(false, egui::Button::new("Installing...").small());
+                ui.add_enabled_ui(false, |ui| theme::compact_button(ui, "Installing..."));
             } else if entry.installed {
                 let can_uninstall = block_reason.is_none();
-                let mut button =
-                    ui.add_enabled(can_uninstall, egui::Button::new("Uninstall").small());
+                let mut button = ui
+                    .add_enabled_ui(can_uninstall, |ui| theme::compact_button(ui, "Uninstall"))
+                    .inner;
 
                 if let Some(reason) = &block_reason {
                     button = button.on_disabled_hover_text(reason);
@@ -609,14 +621,15 @@ fn render_runtime_row(
                     "Install"
                 };
 
-                if ui.small_button(label).clicked() {
+                if theme::tonal_button(ui, label, StatusTone::Accent).clicked() {
                     *install_request = Some((entry.runtime, entry.version.clone()));
                 }
 
-                if is_custom_php && entry.referencing_projects.is_empty() {
-                    if ui.small_button("Remove URL").clicked() {
-                        *remove_custom_php_request = Some(entry.version.clone());
-                    }
+                if is_custom_php
+                    && entry.referencing_projects.is_empty()
+                    && theme::ghost_danger_button(ui, "Remove URL").clicked()
+                {
+                    *remove_custom_php_request = Some(entry.version.clone());
                 }
             }
         });
@@ -632,7 +645,7 @@ fn render_in_use_badge(ui: &mut egui::Ui, entry: &RuntimeVersionInfo, has_runnin
             "In use by {count} project{}",
             if count == 1 { "" } else { "s" }
         );
-        let response = ui.colored_label(egui::Color32::from_rgb(210, 153, 34), label);
+        let response = theme::status_badge(ui, &label, StatusTone::Warning);
         response.on_hover_text(format_project_ref_list(&entry.referencing_projects));
         return;
     }
@@ -641,15 +654,12 @@ fn render_in_use_badge(ui: &mut egui::Ui, entry: &RuntimeVersionInfo, has_runnin
         && has_running_projects
         && entry.installed
     {
-        ui.colored_label(
-            egui::Color32::from_rgb(210, 153, 34),
-            "In use by running sites",
-        );
+        theme::status_badge(ui, "In use by running sites", StatusTone::Warning);
         return;
     }
 
     if entry.installed {
-        ui.small("Unused");
+        theme::muted_label(ui, "Unused");
     }
 }
 

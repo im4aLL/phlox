@@ -14,6 +14,8 @@ use phlox_core::{
     UninstallConfig, UninstallPlan, UninstallReport, PROJECT_FILES_PRESERVED_NOTICE,
 };
 
+use crate::theme::{self, StatusTone};
+
 /// Color used for positive/safe reassurance and completed steps.
 const COLOR_OK: egui::Color32 = egui::Color32::from_rgb(46, 160, 67);
 
@@ -242,15 +244,14 @@ impl UninstallModal {
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .open(&mut keep_open)
             .show(ctx, |ui| {
-                ui.colored_label(COLOR_OK, PROJECT_FILES_PRESERVED_NOTICE);
-                ui.add_space(6.0);
+                theme::alert_banner(ui, StatusTone::Success, PROJECT_FILES_PRESERVED_NOTICE);
 
                 if let Some(err) = &self.plan_error {
-                    ui.colored_label(
-                        COLOR_DANGER,
-                        format!("Could not inspect uninstall targets: {err}"),
+                    theme::alert_banner(
+                        ui,
+                        StatusTone::Danger,
+                        &format!("Could not inspect uninstall targets: {err}"),
                     );
-                    ui.add_space(6.0);
                 }
 
                 if let Some(report) = &self.report {
@@ -293,8 +294,13 @@ impl UninstallModal {
                         }
 
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let run_btn = egui::Button::new("Run Clean Uninstall");
-                            if ui.add_enabled(self.can_execute(), run_btn).clicked() {
+                            if ui
+                                .add_enabled_ui(self.can_execute(), |ui| {
+                                    theme::danger_button(ui, "Run Clean Uninstall")
+                                })
+                                .inner
+                                .clicked()
+                            {
                                 action = Some(UninstallModalAction::ExecuteRequested);
                             }
                         });
@@ -314,7 +320,7 @@ impl UninstallModal {
         ui.strong("What will be removed:");
         ui.add_space(4.0);
 
-        egui::Frame::group(ui.style()).show(ui, |ui| {
+        theme::subtle_frame(theme::palette(ui)).show(ui, |ui| {
             ui.set_width(ui.available_width());
 
             for item in plan.checklist_items() {
@@ -392,7 +398,7 @@ impl UninstallModal {
         ui.colored_label(COLOR_OK, "Clean Uninstall completed.");
         ui.add_space(6.0);
 
-        egui::Frame::group(ui.style()).show(ui, |ui| {
+        theme::subtle_frame(theme::palette(ui)).show(ui, |ui| {
             ui.set_width(ui.available_width());
 
             for step in &report.steps {

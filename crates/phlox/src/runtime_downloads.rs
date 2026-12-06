@@ -14,6 +14,8 @@ use phlox_core::{
     PhpSelection, RuntimeCatalog, RuntimeKind, RuntimeManager,
 };
 
+use crate::theme::{self, StatusTone};
+
 /// State of a single runtime download job tracked by [`RuntimeDownloadController`].
 struct DownloadJob {
     latest: DownloadProgress,
@@ -380,11 +382,11 @@ impl RuntimeDownloadController {
     /// Renders core runtime status (Caddy, Apache `httpd`) and any active/recent download progress bars.
     pub fn render_section(&mut self, ui: &mut egui::Ui) {
         if let Some(err) = &self.init_error {
-            ui.colored_label(
-                egui::Color32::from_rgb(218, 54, 51),
-                format!("Runtime manager unavailable: {err}"),
+            theme::alert_banner(
+                ui,
+                StatusTone::Danger,
+                &format!("Runtime manager unavailable: {err}"),
             );
-            ui.add_space(6.0);
             return;
         }
 
@@ -392,47 +394,65 @@ impl RuntimeDownloadController {
         self.render_active_jobs(ui);
     }
 
-    /// Renders compact install status and one-click install buttons for Caddy and Apache `httpd`.
+    /// Renders compact install status and one-click install buttons for Caddy and Apache `httpd`
+    /// only when a required core runtime is missing or currently downloading.
     fn render_core_runtimes_bar(&mut self, ui: &mut egui::Ui) {
-        let mut install_request: Option<(RuntimeKind, String)> = None;
+        let all_core_ready = [RuntimeKind::Caddy, RuntimeKind::Httpd].iter().all(|&kind| {
+            self.latest_available_version(kind)
+                .map(|v| self.is_installed(kind, &v))
+                .unwrap_or(true)
+        });
 
-        egui::Frame::group(ui.style()).show(ui, |ui| {
+        if all_core_ready {
+            return;
+        }
+
+        let mut install_request: Option<(RuntimeKind, String)> = None;
+        let p = theme::palette(ui);
+
+        theme::card_frame(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
-                ui.strong("Core Runtimes:");
+                ui.label(
+                    egui::RichText::new("Core Web Runtimes")
+                        .size(13.0)
+                        .strong()
+                        .color(p.text_primary),
+                );
 
                 for kind in [RuntimeKind::Caddy, RuntimeKind::Httpd] {
-                    ui.separator();
+                    theme::meta_separator(ui);
 
                     let Some(version) = self.latest_available_version(kind) else {
-                        ui.small(format!(
-                            "{}: unavailable on this target",
-                            kind.display_name()
-                        ));
+                        theme::muted_label(
+                            ui,
+                            format!("{}: unavailable on this target", kind.display_name()),
+                        );
                         continue;
                     };
 
-                    ui.label(format!("{} {}", kind.display_name(), version));
+                    ui.label(
+                        egui::RichText::new(format!("{} {}", kind.display_name(), version))
+                            .size(12.5)
+                            .color(p.text_secondary),
+                    );
 
                     if self.is_installed(kind, &version) {
-                        ui.colored_label(egui::Color32::from_rgb(46, 160, 67), "Installed");
+                        theme::status_badge(ui, "Installed", StatusTone::Success);
                     } else if let Some(progress) = self.progress(kind, &version) {
                         if self.is_downloading(kind, &version) {
-                            ui.colored_label(
-                                egui::Color32::from_rgb(56, 139, 253),
-                                progress.phase.label(),
-                            );
-                        } else if ui.small_button("Retry").clicked() {
+                            theme::status_badge(ui, progress.phase.label(), StatusTone::Info);
+                        } else if theme::compact_button(ui, "Retry").clicked() {
                             install_request = Some((kind, version));
                         }
-                    } else if ui.small_button("Install").clicked() {
+                    } else if theme::tonal_button(ui, "Install", StatusTone::Accent).clicked() {
                         install_request = Some((kind, version));
                     }
                 }
             });
         });
 
-        ui.add_space(6.0);
+        ui.add_space(10.0);
 
         if let Some((kind, version)) = install_request {
             self.start_install(kind, version);
@@ -445,53 +465,64 @@ impl RuntimeDownloadController {
             return;
         }
 
+        let p = theme::palette(ui);
         let mut dismiss_keys: Vec<(RuntimeKind, String)> = Vec::new();
         let mut retry_keys: Vec<(RuntimeKind, String)> = Vec::new();
 
         for (key, job) in &self.jobs {
             let progress = &job.latest;
 
-            egui::Frame::group(ui.style()).show(ui, |ui| {
+            theme::card_frame(p).show(ui, |ui| {
                 ui.set_width(ui.available_width());
 
                 ui.horizontal(|ui| {
-                    ui.strong(format!(
-                        "{} {}",
-                        progress.runtime.display_name(),
-                        progress.version
-                    ));
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{} {}",
+                            progress.runtime.display_name(),
+                            progress.version
+                        ))
+                        .size(13.0)
+                        .strong()
+                        .color(p.text_primary),
+                    );
 
                     if progress.artifact_count > 1 {
-                        ui.small(format!(
-                            "({} {}/{})",
-                            progress.artifact_label,
-                            progress.artifact_index,
-                            progress.artifact_count
-                        ));
+                        theme::muted_label(
+                            ui,
+                            format!(
+                                "({} {}/{})",
+                                progress.artifact_label,
+                                progress.artifact_index,
+                                progress.artifact_count
+                            ),
+                        );
                     }
 
-                    let phase_color = match progress.phase {
-                        DownloadPhase::Ready => egui::Color32::from_rgb(46, 160, 67),
-                        DownloadPhase::Failed => egui::Color32::from_rgb(218, 54, 51),
-                        _ => egui::Color32::from_rgb(56, 139, 253),
+                    let phase_tone = match progress.phase {
+                        DownloadPhase::Ready => StatusTone::Success,
+                        DownloadPhase::Failed => StatusTone::Danger,
+                        _ => StatusTone::Info,
                     };
 
-                    ui.colored_label(phase_color, progress.phase.label());
+                    theme::status_badge(ui, progress.phase.label(), phase_tone);
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if matches!(progress.phase, DownloadPhase::Ready | DownloadPhase::Failed)
-                            && ui.small_button("Dismiss").clicked()
+                            && theme::ghost_button(ui, "Dismiss").clicked()
                         {
                             dismiss_keys.push(key.clone());
                         }
 
                         if progress.phase == DownloadPhase::Failed
-                            && ui.small_button("Retry").clicked()
+                            && theme::compact_button(ui, "Retry").clicked()
                         {
                             retry_keys.push(key.clone());
                         }
                     });
                 });
+
+                ui.add_space(4.0);
 
                 match progress.phase {
                     DownloadPhase::Downloading => {
@@ -517,6 +548,7 @@ impl RuntimeDownloadController {
 
                         ui.add(
                             egui::ProgressBar::new(fraction)
+                                .fill(p.accent)
                                 .text(text)
                                 .animate(progress.total_bytes.is_none()),
                         );
@@ -524,24 +556,25 @@ impl RuntimeDownloadController {
                     DownloadPhase::Verifying | DownloadPhase::Extracting => {
                         ui.add(
                             egui::ProgressBar::new(1.0)
+                                .fill(p.accent)
                                 .text(progress.phase.label())
                                 .animate(true),
                         );
                     }
                     DownloadPhase::Ready => {
                         if let Some(msg) = &progress.message {
-                            ui.small(msg);
+                            theme::muted_label(ui, msg);
                         }
                     }
                     DownloadPhase::Failed => {
                         if let Some(msg) = &progress.message {
-                            ui.colored_label(egui::Color32::from_rgb(218, 54, 51), msg);
+                            ui.label(egui::RichText::new(msg).size(12.0).color(p.danger));
                         }
                     }
                 }
             });
 
-            ui.add_space(4.0);
+            ui.add_space(6.0);
         }
 
         for key in dismiss_keys {

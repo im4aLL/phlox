@@ -18,6 +18,7 @@ use phlox_core::{
 };
 
 use crate::setup_panel::SetupController;
+use crate::theme;
 
 /// Optional environment variable overriding the `phlox-shim` binary path.
 pub const PHLOX_SHIM_BIN_ENV: &str = "PHLOX_SHIM_BIN";
@@ -475,7 +476,7 @@ impl OnboardingWizard {
         );
         ui.add_space(10.0);
 
-        egui::Frame::group(ui.style()).show(ui, |ui| {
+        theme::subtle_frame(theme::palette(ui)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.strong("What makes Phlox different:");
             ui.add_space(4.0);
@@ -505,7 +506,7 @@ impl OnboardingWizard {
         ui.add_space(8.0);
 
         // Card 1: Wildcard *.test DNS + Ports 80/443
-        egui::Frame::group(ui.style()).show(ui, |ui| {
+        theme::subtle_frame(theme::palette(ui)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.strong("1. Wildcard *.test DNS & Ports 80/443");
@@ -571,7 +572,7 @@ impl OnboardingWizard {
         ui.add_space(8.0);
 
         // Card 2: Local CA Trust (HTTPS)
-        egui::Frame::group(ui.style()).show(ui, |ui| {
+        theme::subtle_frame(theme::palette(ui)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             let ca = setup.ca_status().clone();
 
@@ -642,7 +643,7 @@ impl OnboardingWizard {
         ui.add_space(8.0);
 
         // Section 1: Install CLI shims
-        egui::Frame::group(ui.style()).show(ui, |ui| {
+        theme::subtle_frame(theme::palette(ui)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.strong("1. CLI Shims (~/.phlox/bin)");
@@ -680,7 +681,7 @@ impl OnboardingWizard {
         ui.add_space(8.0);
 
         // Section 2: Shell PATH configuration
-        egui::Frame::group(ui.style()).show(ui, |ui| {
+        theme::subtle_frame(theme::palette(ui)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
                 ui.strong("2. Shell PATH:");
@@ -786,7 +787,7 @@ impl OnboardingWizard {
         ui.label("Here is a summary of your current setup:");
         ui.add_space(8.0);
 
-        egui::Frame::group(ui.style()).show(ui, |ui| {
+        theme::subtle_frame(theme::palette(ui)).show(ui, |ui| {
             ui.set_width(ui.available_width());
 
             let dns_ready = setup.status().is_dns_ready();
@@ -834,7 +835,7 @@ impl OnboardingWizard {
 
         ui.add_space(10.0);
         ui.label(
-            "Tip: Open a new terminal window and run `which php` to confirm it resolves to ~/.phlox/bin/php. You can reopen this Setup Wizard anytime from the top bar.",
+            "Tip: Open a new terminal window and run `which php` to confirm it resolves to ~/.phlox/bin/php. You can reopen this Setup Wizard anytime from the Phlox or Tools menu bar.",
         );
 
         if let Some(err) = &self.last_error {
@@ -852,10 +853,10 @@ impl OnboardingWizard {
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if self.step == OnboardingStep::Ready {
-                    if ui.button("Finish & Open Phlox").clicked() {
+                    if theme::primary_button(ui, "Finish & Open Phlox").clicked() {
                         let _ = self.finish_wizard();
                     }
-                } else if ui.button("Next ->").clicked() {
+                } else if theme::primary_button(ui, "Next ->").clicked() {
                     self.next_step();
                 }
 

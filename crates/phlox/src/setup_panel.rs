@@ -14,6 +14,8 @@ use phlox_core::{
     SetupStatus, SystemCommandRunner,
 };
 
+use crate::theme::{self, StatusTone};
+
 /// Manages one-time wildcard `*.test` DNS setup and local CA trust status checks and execution.
 pub struct SetupController {
     root: PathBuf,
@@ -318,86 +320,133 @@ impl SetupController {
         execute_ca_trust_plan(&plan, runner).map_err(|err| err.to_string())
     }
 
-    /// Renders the One-Time Setup & embedded DNS status banner inside the main window.
+    /// Renders the One-Time Setup & embedded DNS status strip or expanded configuration card.
     pub fn render_section(&mut self, ui: &mut egui::Ui, dns: Option<&DnsResponderStatus>) {
-        egui::Frame::group(ui.style()).show(ui, |ui| {
+        let p = theme::palette(ui);
+
+        let dns_running = dns.is_some_and(|d| d.running);
+        let needs_dns_setup = !self.status.is_dns_ready() || !dns_running;
+        let needs_ca_trust = self.ca_status.ca_cert_exists && !self.ca_status.is_fully_trusted();
+        let has_feedback = self.last_notice.is_some()
+            || self.last_error.is_some()
+            || self.ca_last_notice.is_some()
+            || self.ca_last_error.is_some();
+
+        // When everything is healthy and the user has not expanded details, show a single
+        // quiet status strip so the Projects list remains the visual focus.
+        if !needs_dns_setup && !needs_ca_trust && !has_feedback && !self.show_details {
+            theme::subtle_frame(p)
+                .inner_margin(egui::Margin::symmetric(12, 7))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        theme::status_badge(ui, "DNS *.test Ready", StatusTone::Success);
+                        theme::meta_separator(ui);
+
+                        if !self.ca_status.ca_cert_exists {
+                            theme::status_badge(ui, "HTTPS CA: Pending first HTTPS site", StatusTone::Neutral);
+                        } else {
+                            theme::status_badge(ui, "HTTPS CA Trusted", StatusTone::Success);
+                        }
+
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if theme::ghost_button(ui, "Configure").clicked() {
+                                self.show_details = true;
+                            }
+                        });
+                    });
+                });
+            ui.add_space(10.0);
+            return;
+        }
+
+        theme::card_frame(p).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+
             ui.horizontal_wrapped(|ui| {
-                ui.strong("Wildcard DNS (*.test):");
+                ui.label(
+                    egui::RichText::new("Wildcard DNS (*.test)")
+                        .size(13.0)
+                        .strong()
+                        .color(p.text_primary),
+                );
 
                 match dns {
                     Some(dns_status) if dns_status.running => {
                         let addr = dns_status.listen_addr.as_deref().unwrap_or("unknown");
-                        ui.colored_label(
-                            egui::Color32::from_rgb(46, 160, 67),
-                            format!("Responder Running ({addr})"),
+                        theme::status_badge(
+                            ui,
+                            &format!("Running ({addr})"),
+                            StatusTone::Success,
                         );
                     }
                     Some(dns_status) => {
-                        let msg = dns_status.error.as_deref().unwrap_or("Responder Stopped");
-                        ui.colored_label(
-                            egui::Color32::from_rgb(218, 54, 51),
-                            format!("Responder Error: {msg}"),
-                        );
+                        let msg = dns_status.error.as_deref().unwrap_or("Stopped");
+                        theme::status_badge(ui, &format!("Error: {msg}"), StatusTone::Danger);
                     }
                     None => {
-                        ui.small("Daemon Offline");
+                        theme::status_badge(ui, "Daemon Offline", StatusTone::Neutral);
                     }
                 }
 
-                ui.separator();
+                theme::meta_separator(ui);
 
                 if self.status.is_dns_ready() {
-                    ui.colored_label(
-                        egui::Color32::from_rgb(46, 160, 67),
-                        "One-Time Setup: Configured",
-                    );
+                    theme::status_badge(ui, "System Configured", StatusTone::Success);
                 } else {
-                    ui.colored_label(
-                        egui::Color32::from_rgb(210, 153, 34),
-                        "One-Time Setup: Required",
-                    );
+                    theme::status_badge(ui, "Setup Required", StatusTone::Warning);
                 }
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let details_label = if self.show_details {
-                        "Hide Details"
-                    } else {
-                        "Details"
-                    };
-
-                    if ui.button(details_label).clicked() {
+                    let details_label = if self.show_details { "Collapse" } else { "Details" };
+                    if theme::ghost_button(ui, details_label).clicked() {
                         self.show_details = !self.show_details;
                     }
 
-                    if ui.button("Recheck").clicked() {
+                    if theme::compact_button(ui, "Recheck").clicked() {
                         self.refresh_status();
                     }
 
                     let setup_label = if self.is_running {
                         "Running Setup..."
                     } else if self.status.is_dns_ready() {
-                        "Re-run One-Time Setup"
+                        "Re-run Setup"
                     } else {
                         "Run One-Time Setup"
                     };
 
-                    if ui
-                        .add_enabled(!self.is_running, egui::Button::new(setup_label))
-                        .clicked()
-                    {
+                    let btn = if self.status.is_dns_ready() {
+                        ui.add_enabled_ui(!self.is_running, |ui| {
+                            theme::compact_button(ui, setup_label)
+                        })
+                        .inner
+                    } else {
+                        ui.add_enabled_ui(!self.is_running, |ui| {
+                            theme::primary_button(ui, setup_label)
+                        })
+                        .inner
+                    };
+
+                    if btn.clicked() {
                         self.trigger_setup();
                     }
                 });
             });
 
-            ui.add_space(4.0);
+            ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
-                ui.strong("Local CA Trust (HTTPS):");
+                ui.label(
+                    egui::RichText::new("Local CA Trust (HTTPS)")
+                        .size(13.0)
+                        .strong()
+                        .color(p.text_primary),
+                );
 
                 if !self.ca_status.ca_cert_exists {
-                    ui.colored_label(
-                        egui::Color32::from_rgb(210, 153, 34),
-                        "CA Not Generated Yet (start an HTTPS project first)",
+                    theme::status_badge(
+                        ui,
+                        "Pending (start an HTTPS site first)",
+                        StatusTone::Neutral,
                     );
                 } else if self.ca_status.is_fully_trusted() {
                     let trust_summary = if self.ca_status.firefox_profiles_found > 0 {
@@ -414,7 +463,7 @@ impl SetupController {
                         "Trusted (OS)".to_string()
                     };
 
-                    ui.colored_label(egui::Color32::from_rgb(46, 160, 67), trust_summary);
+                    theme::status_badge(ui, &trust_summary, StatusTone::Success);
                 } else {
                     let os_label = if self.ca_status.os_trusted {
                         "OS: Trusted"
@@ -433,9 +482,10 @@ impl SetupController {
                         )
                     };
 
-                    ui.colored_label(
-                        egui::Color32::from_rgb(210, 153, 34),
-                        format!("Action Required ({os_label}, {ff_label})"),
+                    theme::status_badge(
+                        ui,
+                        &format!("Action Required ({os_label}, {ff_label})"),
+                        StatusTone::Warning,
                     );
                 }
 
@@ -449,33 +499,38 @@ impl SetupController {
                     };
                     let can_trust_ca = self.ca_status.ca_cert_exists && !self.ca_is_running;
 
-                    if ui
-                        .add_enabled(can_trust_ca, egui::Button::new(ca_label))
-                        .clicked()
-                    {
+                    let btn = if needs_ca_trust {
+                        ui.add_enabled_ui(can_trust_ca, |ui| theme::primary_button(ui, ca_label))
+                            .inner
+                    } else {
+                        ui.add_enabled_ui(can_trust_ca, |ui| theme::compact_button(ui, ca_label))
+                            .inner
+                    };
+
+                    if btn.clicked() {
                         self.trigger_ca_trust();
                     }
                 });
             });
 
             if let Some(notice) = &self.last_notice {
-                ui.add_space(4.0);
-                ui.colored_label(egui::Color32::from_rgb(46, 160, 67), notice);
+                ui.add_space(6.0);
+                theme::alert_banner(ui, StatusTone::Success, notice);
             }
 
             if let Some(err) = &self.last_error {
-                ui.add_space(4.0);
-                ui.colored_label(egui::Color32::from_rgb(218, 54, 51), err);
+                ui.add_space(6.0);
+                theme::alert_banner(ui, StatusTone::Danger, err);
             }
 
             if let Some(notice) = &self.ca_last_notice {
-                ui.add_space(4.0);
-                ui.colored_label(egui::Color32::from_rgb(46, 160, 67), notice);
+                ui.add_space(6.0);
+                theme::alert_banner(ui, StatusTone::Success, notice);
             }
 
             if let Some(err) = &self.ca_last_error {
-                ui.add_space(4.0);
-                ui.colored_label(egui::Color32::from_rgb(218, 54, 51), err);
+                ui.add_space(6.0);
+                theme::alert_banner(ui, StatusTone::Danger, err);
             }
 
             if self.show_details {
@@ -484,7 +539,7 @@ impl SetupController {
                 self.render_details(ui);
             }
         });
-        ui.add_space(8.0);
+        ui.add_space(10.0);
     }
 
     /// Renders the expandable setup details preview showing target config files and notes.

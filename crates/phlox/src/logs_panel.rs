@@ -15,6 +15,7 @@ use phlox_core::{
 
 use crate::php_ini::reveal_command_for_path;
 use crate::runtime_downloads::format_bytes;
+use crate::theme::{self, StatusTone};
 
 /// Automatic refresh interval while the Logs tab is visible and auto-refresh is enabled.
 const LOG_AUTO_REFRESH_INTERVAL: Duration = Duration::from_secs(2);
@@ -222,10 +223,7 @@ impl LogsPanel {
     /// Renders the Logs view with selector sidebar, metadata header, actions, and monospace viewer.
     pub fn show(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, projects: &[Project]) {
         if let Some(err) = &self.init_error {
-            ui.colored_label(
-                egui::Color32::from_rgb(218, 54, 51),
-                format!("Logs unavailable: {err}"),
-            );
+            theme::alert_banner(ui, StatusTone::Danger, &format!("Logs unavailable: {err}"));
             return;
         }
 
@@ -235,89 +233,110 @@ impl LogsPanel {
             self.refresh(projects);
         }
 
-        ui.horizontal(|ui| {
-            ui.heading("Logs");
-            ui.separator();
-            ui.checkbox(&mut self.auto_refresh, "Auto-refresh");
+        let has_selection = self.selected_source().is_some();
+        let mut clear_clicked = false;
+        let mut reveal_clicked = false;
+        let mut copy_clicked = false;
+        let mut refresh_clicked = false;
 
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let has_selection = self.selected_source().is_some();
-
+        theme::page_header(
+            ui,
+            "Logs",
+            "Inspect per-project PHP error logs and service diagnostics",
+            |ui| {
                 if ui
                     .add_enabled(has_selection, egui::Button::new("Clear Log"))
                     .clicked()
                 {
-                    self.clear_selected_log(projects);
+                    clear_clicked = true;
                 }
 
                 if ui
                     .add_enabled(has_selection, egui::Button::new("Reveal"))
                     .clicked()
                 {
-                    self.reveal_selected_log();
+                    reveal_clicked = true;
                 }
 
                 if ui
                     .add_enabled(has_selection, egui::Button::new("Copy"))
                     .clicked()
                 {
-                    self.copy_selected_log(ctx);
+                    copy_clicked = true;
                 }
 
                 if ui.button("Refresh").clicked() {
-                    self.refresh(projects);
+                    refresh_clicked = true;
                 }
-            });
-        });
 
-        ui.add_space(4.0);
+                ui.checkbox(&mut self.auto_refresh, "Auto-refresh");
+            },
+        );
+
+        if clear_clicked {
+            self.clear_selected_log(projects);
+        }
+        if reveal_clicked {
+            self.reveal_selected_log();
+        }
+        if copy_clicked {
+            self.copy_selected_log(ctx);
+        }
+        if refresh_clicked {
+            self.refresh(projects);
+        }
 
         if let Some(notice) = &self.last_notice {
-            ui.colored_label(egui::Color32::from_rgb(46, 160, 67), notice);
-            ui.add_space(4.0);
+            theme::alert_banner(ui, StatusTone::Success, notice);
         }
 
         if let Some(err) = &self.last_error {
-            ui.colored_label(egui::Color32::from_rgb(218, 54, 51), err);
-            ui.add_space(4.0);
+            theme::alert_banner(ui, StatusTone::Danger, err);
         }
 
-        ui.separator();
-
-        let available_height = ui.available_height().max(240.0);
+        let p = theme::palette(ui);
+        let available_height = ui.available_height().max(260.0);
         let mut next_selection: Option<(LogCategory, String)> = None;
 
         ui.horizontal_top(|ui| {
-            ui.allocate_ui_with_layout(
-                egui::vec2(SIDEBAR_WIDTH, available_height),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    egui::ScrollArea::vertical()
-                        .id_salt("phlox_logs_sidebar")
-                        .show(ui, |ui| {
-                            self.render_source_group(
-                                ui,
-                                "Project PHP Error Logs",
-                                LogCategory::Project,
-                                &mut next_selection,
-                            );
+            theme::card_frame(p).show(ui, |ui| {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(SIDEBAR_WIDTH, (available_height - 28.0).max(200.0)),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        egui::ScrollArea::vertical()
+                            .id_salt("phlox_logs_sidebar")
+                            .show(ui, |ui| {
+                                self.render_source_group(
+                                    ui,
+                                    "PROJECT PHP LOGS",
+                                    LogCategory::Project,
+                                    &mut next_selection,
+                                );
 
-                            ui.add_space(10.0);
+                                ui.add_space(14.0);
 
-                            self.render_source_group(
-                                ui,
-                                "Service Diagnostic Logs",
-                                LogCategory::Service,
-                                &mut next_selection,
-                            );
-                        });
-                },
-            );
+                                self.render_source_group(
+                                    ui,
+                                    "SERVICE LOGS",
+                                    LogCategory::Service,
+                                    &mut next_selection,
+                                );
+                            });
+                    },
+                );
+            });
 
-            ui.separator();
+            ui.add_space(10.0);
 
-            ui.vertical(|ui| {
-                self.render_log_viewer(ui);
+            theme::card_frame(p).show(ui, |ui| {
+                ui.set_min_size(egui::vec2(
+                    ui.available_width().max(220.0),
+                    (available_height - 28.0).max(200.0),
+                ));
+                ui.vertical(|ui| {
+                    self.render_log_viewer(ui);
+                });
             });
         });
 
@@ -334,8 +353,14 @@ impl LogsPanel {
         category: LogCategory,
         next_selection: &mut Option<(LogCategory, String)>,
     ) {
-        ui.strong(heading);
-        ui.add_space(4.0);
+        let p = theme::palette(ui);
+        ui.label(
+            egui::RichText::new(heading)
+                .size(10.5)
+                .strong()
+                .color(p.text_muted),
+        );
+        ui.add_space(6.0);
 
         let group_sources: Vec<&LogSource> = self
             .sources
@@ -344,7 +369,7 @@ impl LogsPanel {
             .collect();
 
         if group_sources.is_empty() {
-            ui.small("No logs available yet.");
+            theme::muted_label(ui, "No logs available yet.");
             return;
         }
 
@@ -354,15 +379,17 @@ impl LogsPanel {
                 .as_ref()
                 .is_some_and(|(cat, id)| *cat == source.category && *id == source.id);
 
-            let badge = if source.size_bytes > 0 {
-                format!(" ({})", format_bytes(source.size_bytes))
-            } else {
-                String::new()
-            };
-
-            let label = format!("{}{badge}", source.label);
-
-            if ui.selectable_label(is_selected, label).clicked() {
+            let size_badge = (source.size_bytes > 0).then(|| format_bytes(source.size_bytes));
+            if theme::sidebar_nav_button(
+                ui,
+                &source.label,
+                is_selected,
+                size_badge
+                    .as_deref()
+                    .map(|text| (text, StatusTone::Neutral)),
+            )
+            .clicked()
+            {
                 *next_selection = Some((source.category, source.id.clone()));
             }
         }
@@ -370,33 +397,43 @@ impl LogsPanel {
 
     /// Renders the selected log's metadata strip and scrollable monospace content viewer.
     fn render_log_viewer(&self, ui: &mut egui::Ui) {
+        let p = theme::palette(ui);
+
         let Some(source) = self.selected_source() else {
-            ui.label("Select a project or service log on the left to inspect its output.");
+            theme::muted_label(
+                ui,
+                "Select a project or service log on the left to inspect its output.",
+            );
             return;
         };
 
         ui.horizontal_wrapped(|ui| {
-            ui.strong(&source.label);
-            ui.separator();
-            ui.small(format!("Size: {}", format_bytes(source.size_bytes)));
+            ui.label(
+                egui::RichText::new(&source.label)
+                    .size(14.5)
+                    .strong()
+                    .color(p.text_primary),
+            );
+            theme::tag_pill(ui, &format_bytes(source.size_bytes));
 
             if source.total_bytes > source.size_bytes {
-                ui.small(format!(
-                    "(Total with rotated backups: {})",
-                    format_bytes(source.total_bytes)
-                ));
+                theme::muted_label(
+                    ui,
+                    format!("Total with backups: {}", format_bytes(source.total_bytes)),
+                );
             }
 
             if self.tail.truncated {
-                ui.colored_label(
-                    egui::Color32::from_rgb(210, 153, 34),
-                    format!("Showing last {} lines", self.tail.line_count),
+                theme::status_badge(
+                    ui,
+                    &format!("Last {} lines", self.tail.line_count),
+                    StatusTone::Warning,
                 );
             }
         });
 
-        ui.small(format!("Path: {}", source.path.display()));
-        ui.add_space(6.0);
+        theme::muted_label(ui, source.path.display().to_string());
+        ui.add_space(8.0);
 
         if self.tail.content.is_empty() {
             let empty_msg = if source.exists {
@@ -404,7 +441,7 @@ impl LogsPanel {
             } else {
                 "No log file created yet. Output will appear here once entries are written."
             };
-            ui.colored_label(egui::Color32::GRAY, empty_msg);
+            theme::muted_label(ui, empty_msg);
             return;
         }
 

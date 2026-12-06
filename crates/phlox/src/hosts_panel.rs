@@ -11,6 +11,8 @@ use phlox_core::{
     SystemCommandRunner, DEFAULT_HOSTS_PATH,
 };
 
+use crate::theme::{self, StatusTone};
+
 /// Manages `/etc/hosts` fallback status checks and explicit elevated syncs for non-`.test` TLDs.
 pub struct HostsController {
     hosts_path: PathBuf,
@@ -184,26 +186,36 @@ impl HostsController {
             return;
         }
 
-        egui::Frame::group(ui.style()).show(ui, |ui| {
+        let p = theme::palette(ui);
+
+        theme::card_frame(p).show(ui, |ui| {
+            ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
-                ui.strong("Custom TLD (/etc/hosts Fallback):");
+                ui.label(
+                    egui::RichText::new("Custom TLD (/etc/hosts)")
+                        .size(13.0)
+                        .strong()
+                        .color(p.text_primary),
+                );
 
                 if let Some(err) = &self.inspect_error {
-                    ui.colored_label(
-                        egui::Color32::from_rgb(218, 54, 51),
-                        format!("Inspection error: {err}"),
+                    theme::status_badge(
+                        ui,
+                        &format!("Inspection error: {err}"),
+                        StatusTone::Danger,
                     );
                 } else if let Some(status) = &self.status {
                     if status.needs_sync {
                         let summary = format_sync_delta(status);
-                        ui.colored_label(
-                            egui::Color32::from_rgb(210, 153, 34),
-                            format!("Sync Required ({summary})"),
+                        theme::status_badge(
+                            ui,
+                            &format!("Sync Required ({summary})"),
+                            StatusTone::Warning,
                         );
                     } else {
-                        ui.colored_label(
-                            egui::Color32::from_rgb(46, 160, 67),
-                            format!(
+                        theme::status_badge(
+                            ui,
+                            &format!(
                                 "Synced ({} custom domain{})",
                                 status.desired_domains.len(),
                                 if status.desired_domains.len() == 1 {
@@ -212,6 +224,7 @@ impl HostsController {
                                     "s"
                                 }
                             ),
+                            StatusTone::Success,
                         );
                     }
                 }
@@ -235,28 +248,34 @@ impl HostsController {
                     let sync_label = if self.is_syncing {
                         "Syncing /etc/hosts..."
                     } else if needs_sync {
-                        "Sync /etc/hosts (Elevation Prompt)..."
+                        "Sync /etc/hosts..."
                     } else {
                         "Re-sync /etc/hosts..."
                     };
 
-                    if ui
-                        .add_enabled(!self.is_syncing, egui::Button::new(sync_label))
-                        .clicked()
-                    {
+                    let btn = if needs_sync {
+                        ui.add_enabled_ui(!self.is_syncing, |ui| {
+                            theme::primary_button(ui, sync_label)
+                        })
+                        .inner
+                    } else {
+                        ui.add_enabled(!self.is_syncing, egui::Button::new(sync_label))
+                    };
+
+                    if btn.clicked() {
                         self.trigger_sync(projects);
                     }
                 });
             });
 
             if let Some(notice) = &self.last_notice {
-                ui.add_space(4.0);
-                ui.colored_label(egui::Color32::from_rgb(46, 160, 67), notice);
+                ui.add_space(6.0);
+                theme::alert_banner(ui, StatusTone::Success, notice);
             }
 
             if let Some(err) = &self.last_error {
-                ui.add_space(4.0);
-                ui.colored_label(egui::Color32::from_rgb(218, 54, 51), err);
+                ui.add_space(6.0);
+                theme::alert_banner(ui, StatusTone::Danger, err);
             }
 
             if self.show_details {
@@ -265,7 +284,7 @@ impl HostsController {
                 self.render_details(ui, projects);
             }
         });
-        ui.add_space(8.0);
+        ui.add_space(10.0);
     }
 
     /// Renders the expandable `/etc/hosts` sync preview showing the planned privileged script.

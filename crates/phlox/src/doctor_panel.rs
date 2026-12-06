@@ -13,6 +13,8 @@ use phlox_core::{
     CHECK_ID_WILDCARD_DNS,
 };
 
+use crate::theme::{self, StatusTone};
+
 /// Color used for passing diagnostic badges and status indicators.
 const COLOR_PASS: egui::Color32 = egui::Color32::from_rgb(46, 160, 67);
 
@@ -259,59 +261,95 @@ impl DoctorPanel {
         projects: &[Project],
     ) -> bool {
         let mut open_uninstall = false;
+        let mut run_checks_clicked = false;
+        let mut copy_md_clicked = false;
+        let mut copy_txt_clicked = false;
 
-        ui.horizontal(|ui| {
-            ui.heading("Diagnostics / Doctor");
-            ui.separator();
+        let subtitle = match self.last_run {
+            Some(last_run) => format!(
+                "System health checks  |  Last checked {}s ago",
+                last_run.elapsed().as_secs()
+            ),
+            None => "Verify ports, DNS, CA trust, CLI shims, and daemon health".to_string(),
+        };
 
-            if let Some(report) = &self.report {
-                let overall = report.overall_status();
-                ui.colored_label(
-                    status_color(overall),
-                    format!("Overall: {}", overall.label()),
-                );
-                ui.separator();
-                ui.colored_label(COLOR_PASS, format!("{} Pass", report.pass_count));
-                ui.colored_label(COLOR_WARN, format!("{} Warn", report.warn_count));
-                ui.colored_label(COLOR_FAIL, format!("{} Fail", report.fail_count));
+        theme::page_header(ui, "Doctor", &subtitle, |ui| {
+            if theme::primary_button(ui, "Run Checks").clicked() {
+                run_checks_clicked = true;
             }
 
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Clean Uninstall...").clicked() {
-                    open_uninstall = true;
+            if self.report.is_some() {
+                if ui.button("Copy Report").clicked() {
+                    copy_md_clicked = true;
                 }
-
-                if let Some(report) = &self.report {
-                    if ui.button("Copy Plain Text").clicked() {
-                        ctx.copy_text(report.to_plain_text());
-                        self.last_notice =
-                            Some("Copied diagnostic report (plain text) to clipboard.".to_string());
-                    }
-
-                    if ui.button("Copy Diagnostic Report").clicked() {
-                        ctx.copy_text(report.to_markdown());
-                        self.last_notice =
-                            Some("Copied diagnostic report (Markdown) to clipboard.".to_string());
-                    }
+                if ui.button("Copy Plain Text").clicked() {
+                    copy_txt_clicked = true;
                 }
+            }
 
-                if ui.button("Run Checks").clicked() {
-                    self.refresh_host(
-                        daemon_connected,
-                        daemon_status,
-                        daemon_error,
-                        running_project_count,
-                        projects,
-                    );
-                }
-            });
+            if ui.button("Clean Uninstall...").clicked() {
+                open_uninstall = true;
+            }
         });
 
-        if let Some(last_run) = self.last_run {
-            ui.small(format!(
-                "Last checked {}s ago",
-                last_run.elapsed().as_secs()
-            ));
+        if run_checks_clicked {
+            self.refresh_host(
+                daemon_connected,
+                daemon_status,
+                daemon_error,
+                running_project_count,
+                projects,
+            );
+        }
+        if copy_md_clicked {
+            if let Some(report) = &self.report {
+                ctx.copy_text(report.to_markdown());
+                self.last_notice =
+                    Some("Copied diagnostic report (Markdown) to clipboard.".to_string());
+            }
+        }
+        if copy_txt_clicked {
+            if let Some(report) = &self.report {
+                ctx.copy_text(report.to_plain_text());
+                self.last_notice =
+                    Some("Copied diagnostic report (plain text) to clipboard.".to_string());
+            }
+        }
+
+        if let Some(report) = &self.report {
+            let p = theme::palette(ui);
+            theme::subtle_frame(p)
+                .inner_margin(egui::Margin::symmetric(12, 7))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal_wrapped(|ui| {
+                        let overall = report.overall_status();
+                        theme::status_badge(
+                            ui,
+                            &format!("Overall: {}", overall.label()),
+                            status_tone(overall),
+                        );
+                        theme::meta_separator(ui);
+                        theme::status_badge(
+                            ui,
+                            &format!("{} Pass", report.pass_count),
+                            StatusTone::Success,
+                        );
+                        theme::meta_separator(ui);
+                        theme::status_badge(
+                            ui,
+                            &format!("{} Warn", report.warn_count),
+                            StatusTone::Warning,
+                        );
+                        theme::meta_separator(ui);
+                        theme::status_badge(
+                            ui,
+                            &format!("{} Fail", report.fail_count),
+                            StatusTone::Danger,
+                        );
+                    });
+                });
+            ui.add_space(10.0);
         }
 
         open_uninstall
@@ -323,16 +361,23 @@ impl DoctorPanel {
         ui: &mut egui::Ui,
         check: &DiagnosticCheck,
     ) -> Option<DoctorPanelAction> {
+        let p = theme::palette(ui);
         let mut action = None;
-        let color = status_color(check.status);
+        let tone = status_tone(check.status);
+        let (fg, _) = p.tone_colors(tone);
         let expanded = self.is_details_expanded(&check.id);
 
-        egui::Frame::group(ui.style()).show(ui, |ui| {
+        theme::card_frame(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
 
             ui.horizontal(|ui| {
-                ui.colored_label(color, format!("[{}]", check.status.badge()));
-                ui.strong(&check.title);
+                theme::status_badge(ui, check.status.badge(), tone);
+                ui.label(
+                    egui::RichText::new(&check.title)
+                        .size(13.5)
+                        .strong()
+                        .color(p.text_primary),
+                );
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let toggle_label = if expanded {
@@ -341,38 +386,55 @@ impl DoctorPanel {
                         "Show Details"
                     };
 
-                    if ui.button(toggle_label).clicked() {
+                    if theme::ghost_button(ui, toggle_label).clicked() {
                         self.toggle_details(&check.id);
                     }
 
                     if let Some((btn_label, btn_action)) = quick_action_for_check(check) {
-                        if ui.button(btn_label).clicked() {
+                        if theme::tonal_button(ui, btn_label, StatusTone::Accent).clicked() {
                             action = Some(btn_action);
                         }
                     }
                 });
             });
 
-            ui.add_space(4.0);
-            ui.label(&check.summary);
+            ui.add_space(6.0);
+            ui.label(
+                egui::RichText::new(&check.summary)
+                    .size(13.0)
+                    .color(p.text_secondary),
+            );
 
             if let Some(hint) = &check.fix_hint {
                 ui.add_space(4.0);
-                ui.colored_label(color, format!("Fix hint: {hint}"));
+                ui.label(
+                    egui::RichText::new(format!("Fix hint: {hint}"))
+                        .size(12.0)
+                        .color(fg),
+                );
             }
 
             if expanded && !check.details.is_empty() {
-                ui.add_space(6.0);
+                ui.add_space(8.0);
                 ui.separator();
                 ui.add_space(4.0);
 
                 for detail in &check.details {
-                    ui.small(format!("- {detail}"));
+                    theme::muted_label(ui, format!("- {detail}"));
                 }
             }
         });
 
         action
+    }
+}
+
+/// Maps a [`DiagnosticStatus`] to its semantic [`StatusTone`].
+fn status_tone(status: DiagnosticStatus) -> StatusTone {
+    match status {
+        DiagnosticStatus::Pass => StatusTone::Success,
+        DiagnosticStatus::Warn => StatusTone::Warning,
+        DiagnosticStatus::Fail => StatusTone::Danger,
     }
 }
 
