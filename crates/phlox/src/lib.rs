@@ -5,4 +5,5 @@ pub mod php_ini;
 pub mod project_actions;
 pub mod projects_panel;
 pub mod runtime_downloads;
+pub mod setup_panel;
 pub mod sidecar;

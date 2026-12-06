@@ -9,6 +9,7 @@ use phlox_core::paths::{
     config_dir_from_phlox_dir, logs_dir_from_phlox_dir, resolve_db_path, resolve_phlox_dir,
     resolve_runtimes_dir, resolve_socket_path, run_dir_from_phlox_dir,
 };
+use phlox_core::setup::DEFAULT_DNS_ADDR;
 use phlox_core::CoreError;
 use thiserror::Error;
 
@@ -23,6 +24,10 @@ pub const PHLOX_CADDY_ADMIN_ADDR_ENV: &str = "PHLOX_CADDY_ADMIN_ADDR";
 
 /// Environment variable overriding the internal Apache `httpd` listen port (default `18080`).
 pub const PHLOX_APACHE_PORT_ENV: &str = "PHLOX_APACHE_PORT";
+
+/// Environment variable overriding the embedded `*.test` UDP DNS responder bind address
+/// (default `127.0.0.1:53535`).
+pub const PHLOX_DNS_ADDR_ENV: &str = "PHLOX_DNS_ADDR";
 
 /// Errors returned while resolving [`DaemonConfig`] from CLI flags and environment variables.
 #[derive(Debug, Error)]
@@ -60,6 +65,8 @@ pub struct DaemonConfigOverrides {
     pub caddy_admin_addr: Option<String>,
     /// Explicit internal Apache `httpd` port.
     pub apache_port: Option<u16>,
+    /// Explicit embedded `*.test` UDP DNS responder bind address (e.g. `127.0.0.1:53535` or `127.0.0.1:0`).
+    pub dns_addr: Option<String>,
 }
 
 /// Effective runtime paths and network ports used by `phloxd` and its process supervisor.
@@ -81,6 +88,8 @@ pub struct DaemonConfig {
     pub caddy_admin_addr: String,
     /// Internal loopback port listened on by Apache `httpd`.
     pub apache_port: u16,
+    /// UDP bind address for the embedded `*.test` local DNS responder.
+    pub dns_addr: String,
 }
 
 impl DaemonConfig {
@@ -112,6 +121,7 @@ impl DaemonConfig {
             PHLOX_CADDY_ADMIN_ADDR_ENV,
             DEFAULT_CADDY_ADMIN_ADDR,
         );
+        let dns_addr = resolve_string(overrides.dns_addr, PHLOX_DNS_ADDR_ENV, DEFAULT_DNS_ADDR);
 
         Ok(Self {
             socket_path,
@@ -122,6 +132,7 @@ impl DaemonConfig {
             https_port,
             caddy_admin_addr,
             apache_port,
+            dns_addr,
         })
     }
 
@@ -237,12 +248,14 @@ mod tests {
             https_port: Some(18443),
             caddy_admin_addr: Some("127.0.0.1:12019".to_string()),
             apache_port: Some(18080),
+            dns_addr: Some("127.0.0.1:0".to_string()),
         })
         .expect("resolve explicit config");
 
         assert_eq!(config.http_port, 18000);
         assert_eq!(config.https_port, 18443);
         assert_eq!(config.caddy_admin_addr, "127.0.0.1:12019");
+        assert_eq!(config.dns_addr, "127.0.0.1:0");
         assert_eq!(config.apache_upstream(), "127.0.0.1:18080");
         assert_eq!(config.run_dir(), PathBuf::from("/tmp/test-phlox-data/run"));
         assert_eq!(

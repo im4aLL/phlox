@@ -85,6 +85,17 @@ pub struct PhpReloadStatus {
     pub message: String,
 }
 
+/// Runtime status snapshot for the embedded `*.test` UDP DNS responder inside `phloxd`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct DnsResponderStatus {
+    /// `true` when the embedded UDP DNS responder thread is actively serving queries.
+    pub running: bool,
+    /// Effective `ip:port` address bound by the DNS responder when running.
+    pub listen_addr: Option<String>,
+    /// Optional diagnostic error if binding or starting the DNS responder failed.
+    pub error: Option<String>,
+}
+
 /// Runtime status snapshot returned by `phloxd`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DaemonStatus {
@@ -96,6 +107,9 @@ pub struct DaemonStatus {
     pub version: String,
     /// Filesystem path of the active Unix domain socket.
     pub socket_path: String,
+    /// Status of the embedded `*.test` local UDP DNS responder.
+    #[serde(default)]
+    pub dns: DnsResponderStatus,
 }
 
 /// Response messages sent from `phloxd` back to IPC clients.
@@ -382,6 +396,11 @@ mod tests {
             uptime_secs: 15,
             version: "0.1.0".to_string(),
             socket_path: "/tmp/phloxd.sock".to_string(),
+            dns: DnsResponderStatus {
+                running: true,
+                listen_addr: Some("127.0.0.1:53535".to_string()),
+                error: None,
+            },
         };
         let project_state = ProjectRuntimeState {
             project_id: 7,

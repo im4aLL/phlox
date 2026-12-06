@@ -112,6 +112,7 @@ impl TestHarness {
             https_port: Some(self.https_port),
             caddy_admin_addr: Some(format!("127.0.0.1:{}", self.caddy_admin_port)),
             apache_port: Some(self.apache_port),
+            dns_addr: Some("127.0.0.1:0".to_string()),
         })
         .expect("resolve daemon config")
     }
@@ -143,6 +144,7 @@ impl TestHarness {
                 format!("127.0.0.1:{}", self.caddy_admin_port),
             )
             .env(PHLOX_APACHE_PORT_ENV, self.apache_port.to_string())
+            .env("PHLOX_DNS_ADDR", "127.0.0.1:0")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::inherit())

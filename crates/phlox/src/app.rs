@@ -4,12 +4,13 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use eframe::egui;
-use phlox_core::{DaemonStatus, IpcClient};
+use phlox_core::{DaemonStatus, DnsResponderStatus, IpcClient};
 
 use crate::php_ini::PhpIniController;
 use crate::project_actions::ProjectLifecycleController;
 use crate::projects_panel::ProjectsPanel;
 use crate::runtime_downloads::RuntimeDownloadController;
+use crate::setup_panel::SetupController;
 use crate::sidecar::SidecarDaemon;
 
 /// Interval between automatic daemon status refreshes in the GUI.
@@ -40,6 +41,7 @@ pub struct PhloxApp {
     runtime_downloads: RuntimeDownloadController,
     lifecycle: ProjectLifecycleController,
     php_ini: PhpIniController,
+    setup: SetupController,
     last_poll: Instant,
 }
 
@@ -47,6 +49,8 @@ impl PhloxApp {
     /// Creates a [`PhloxApp`] connected to a running [`SidecarDaemon`].
     pub fn connected(sidecar: SidecarDaemon, status: DaemonStatus) -> Self {
         let mut lifecycle = ProjectLifecycleController::new();
+        let mut setup = SetupController::open_default();
+        setup.sync_dns_status(&status.dns);
 
         if let Ok(states) = sidecar.list_project_states() {
             lifecycle.apply_states(states);
@@ -62,6 +66,7 @@ impl PhloxApp {
             runtime_downloads: RuntimeDownloadController::open_default(),
             lifecycle,
             php_ini: PhpIniController::open_default(),
+            setup,
             last_poll: Instant::now(),
         }
     }
@@ -74,7 +79,20 @@ impl PhloxApp {
             runtime_downloads: RuntimeDownloadController::open_default(),
             lifecycle: ProjectLifecycleController::new(),
             php_ini: PhpIniController::open_default(),
+            setup: SetupController::open_default(),
             last_poll: Instant::now(),
+        }
+    }
+
+    /// Returns a cloned [`DnsResponderStatus`] snapshot when the sidecar daemon is connected.
+    fn dns_status(&self) -> Option<DnsResponderStatus> {
+        match &self.state {
+            DaemonState::Running {
+                status,
+                last_error: None,
+                ..
+            } => Some(status.dns.clone()),
+            _ => None,
         }
     }
 
@@ -102,6 +120,7 @@ impl PhloxApp {
         {
             match sidecar.status() {
                 Ok(next_status) => {
+                    self.setup.sync_dns_status(&next_status.dns);
                     *status = next_status;
                     *last_error = None;
 
@@ -170,6 +189,7 @@ impl PhloxApp {
 
                     if ui.button("Refresh").clicked() {
                         self.refresh_status();
+                        self.setup.refresh_status();
                         self.projects.reload();
                     }
                 });
@@ -189,14 +209,20 @@ impl eframe::App for PhloxApp {
         let has_active_downloads = self.runtime_downloads.poll();
         let has_pending_actions = self.lifecycle.poll();
         let has_pending_reloads = self.php_ini.poll();
+        let has_pending_setup = self.setup.poll();
 
-        if has_active_downloads || has_pending_actions || has_pending_reloads {
+        if has_active_downloads
+            || has_pending_actions
+            || has_pending_reloads
+            || has_pending_setup
+        {
             ctx.request_repaint_after(DOWNLOAD_REPAINT_INTERVAL);
         } else {
             ctx.request_repaint_after(STATUS_POLL_INTERVAL);
         }
 
         let ipc_client = self.ipc_client();
+        let dns_status = self.dns_status();
 
         self.render_top_bar(ctx);
 
@@ -227,6 +253,7 @@ impl eframe::App for PhloxApp {
                 } => {}
             }
 
+            self.setup.render_section(ui, dns_status.as_ref());
             self.runtime_downloads.render_section(ui);
             self.projects.show(
                 ctx,

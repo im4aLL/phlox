@@ -9,6 +9,7 @@ pub mod paths;
 pub mod project;
 pub mod registry;
 pub mod runtime;
+pub mod setup;
 
 pub use archive::{extract_archive, ArchiveError};
 pub use catalog::{
@@ -23,8 +24,8 @@ pub use config::{
 };
 pub use error::{CoreError, IpcError};
 pub use ipc::{
-    DaemonStatus, IpcClient, IpcRequest, IpcResponse, PhpReloadStatus, ProjectRunState,
-    ProjectRuntimeState, DEFAULT_IPC_TIMEOUT, LIFECYCLE_IPC_TIMEOUT,
+    DaemonStatus, DnsResponderStatus, IpcClient, IpcRequest, IpcResponse, PhpReloadStatus,
+    ProjectRunState, ProjectRuntimeState, DEFAULT_IPC_TIMEOUT, LIFECYCLE_IPC_TIMEOUT,
 };
 pub use paths::{
     config_dir_from_phlox_dir, default_db_path, default_phlox_dir, default_runtimes_dir,
@@ -42,4 +43,14 @@ pub use registry::ProjectRegistry;
 pub use runtime::{
     ChecksumPolicy, DownloadPhase, DownloadProgress, InstalledRuntime, RuntimeError,
     RuntimeManager,
+};
+pub use setup::{
+    apply_setup_plan_to_root, build_elevated_command, build_setup_plan, check_setup_status,
+    execute_privileged_plan, is_wildcard_dns_configured, parse_dns_addr,
+    render_macos_resolver_config, render_network_manager_dnsmasq_config,
+    render_systemd_resolved_config, CommandRunner, LinuxDnsBackend, PrivilegedCommand,
+    SetupConfig, SetupError, SetupFileSpec, SetupPlan, SetupPlatform, SetupStatus,
+    SystemCommandRunner, DEFAULT_DNS_ADDR, DEFAULT_DNS_HOST, DEFAULT_DNS_PORT,
+    LINUX_NETWORK_MANAGER_DNSMASQ_REL_PATH, LINUX_SYSTEMD_RESOLVED_REL_PATH,
+    MACOS_RESOLVER_REL_PATH,
 };

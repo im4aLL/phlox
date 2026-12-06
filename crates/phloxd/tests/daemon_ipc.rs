@@ -22,11 +22,13 @@ fn unique_socket_path(label: &str) -> PathBuf {
     std::env::temp_dir().join(format!("phloxd-{label}-{pid}-{id}.sock"))
 }
 
-/// Spawns the compiled `phloxd` binary bound to `socket_path`.
+/// Spawns the compiled `phloxd` binary bound to `socket_path` with an ephemeral DNS port.
 fn spawn_phloxd(socket_path: &Path) -> Child {
     Command::new(env!("CARGO_BIN_EXE_phloxd"))
         .arg("--socket")
         .arg(socket_path)
+        .arg("--dns-addr")
+        .arg("127.0.0.1:0")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::inherit())
@@ -74,6 +76,11 @@ fn daemon_starts_serves_ping_and_status_and_shuts_down_cleanly() {
     assert_eq!(status.pid, child_pid);
     assert_eq!(status.version, env!("CARGO_PKG_VERSION"));
     assert_eq!(status.socket_path, socket_path.display().to_string());
+    assert!(status.dns.running, "embedded DNS responder should be running");
+    assert!(
+        status.dns.listen_addr.is_some(),
+        "embedded DNS responder should report bound listen address"
+    );
 
     client
         .shutdown()

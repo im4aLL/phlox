@@ -1,6 +1,6 @@
 # PHX-008 - Embedded Wildcard DNS (`*.test`) & One-Time Privileged Setup
 
-- **Status:** `Todo`
+- **Status:** `Done`
 - **Milestone:** Milestone 2 - Domains, Wildcard DNS & HTTPS
 
 ## Summary

@@ -10,13 +10,15 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use phlox_core::ipc::{
-    DaemonStatus, IpcClient, IpcRequest, IpcResponse, DEFAULT_IPC_TIMEOUT, LIFECYCLE_IPC_TIMEOUT,
+    DaemonStatus, DnsResponderStatus, IpcClient, IpcRequest, IpcResponse, DEFAULT_IPC_TIMEOUT,
+    LIFECYCLE_IPC_TIMEOUT,
 };
 use phlox_core::paths::ensure_parent_dir;
 use phlox_core::CoreError;
 use thiserror::Error;
 
 use crate::config::{ConfigError, DaemonConfig, DaemonConfigOverrides};
+use crate::dns::DnsResponder;
 use crate::supervisor::ProcessSupervisor;
 
 /// Poll interval used by the non-blocking accept loop to check for shutdown signals.
@@ -95,12 +97,59 @@ impl Drop for SocketGuard {
     }
 }
 
+/// Owned embedded DNS responder state tracked by [`DaemonServer`].
+struct ManagedDns {
+    responder: Option<DnsResponder>,
+    error: Option<String>,
+}
+
+impl ManagedDns {
+    /// Attempts to start [`DnsResponder`] on `bind_addr`, capturing any bind error without
+    /// aborting daemon startup.
+    fn start(bind_addr: &str) -> Self {
+        match DnsResponder::start(bind_addr) {
+            Ok(responder) => Self {
+                responder: Some(responder),
+                error: None,
+            },
+            Err(err) => {
+                eprintln!("phloxd: embedded DNS responder failed to start on {bind_addr}: {err}");
+                Self {
+                    responder: None,
+                    error: Some(err.to_string()),
+                }
+            }
+        }
+    }
+
+    /// Returns a [`DnsResponderStatus`] snapshot for IPC status responses.
+    fn status(&self) -> DnsResponderStatus {
+        if let Some(responder) = &self.responder {
+            return responder.status();
+        }
+
+        DnsResponderStatus {
+            running: false,
+            listen_addr: None,
+            error: self.error.clone(),
+        }
+    }
+
+    /// Stops the embedded DNS responder cleanly if running.
+    fn stop(&mut self) {
+        if let Some(mut responder) = self.responder.take() {
+            responder.stop();
+        }
+    }
+}
+
 /// Unix domain socket IPC server for the `phloxd` sidecar daemon.
 pub struct DaemonServer {
     listener: UnixListener,
     socket_path: PathBuf,
     started_at: Instant,
     supervisor: Mutex<ProcessSupervisor>,
+    dns: Mutex<ManagedDns>,
     _socket_guard: SocketGuard,
 }
 
@@ -141,6 +190,7 @@ impl DaemonServer {
         listener.set_nonblocking(true)?;
 
         let socket_guard = SocketGuard::new(socket_path.clone());
+        let dns = Mutex::new(ManagedDns::start(&config.dns_addr));
         let supervisor = Mutex::new(ProcessSupervisor::new(config));
 
         Ok(Self {
@@ -148,6 +198,7 @@ impl DaemonServer {
             socket_path,
             started_at: Instant::now(),
             supervisor,
+            dns,
             _socket_guard: socket_guard,
         })
     }
@@ -186,15 +237,31 @@ impl DaemonServer {
             }
         };
 
-        self.shutdown_supervisor();
+        self.shutdown_services();
 
         result
     }
 
-    /// Stops all supervised child processes cleanly.
-    fn shutdown_supervisor(&self) {
+    /// Stops all supervised child processes and the embedded DNS responder cleanly.
+    fn shutdown_services(&self) {
         if let Ok(mut supervisor) = self.supervisor.lock() {
             supervisor.shutdown_all();
+        }
+
+        if let Ok(mut dns) = self.dns.lock() {
+            dns.stop();
+        }
+    }
+
+    /// Returns the current [`DnsResponderStatus`] snapshot from the managed DNS responder.
+    fn dns_status(&self) -> DnsResponderStatus {
+        match self.dns.lock() {
+            Ok(dns) => dns.status(),
+            Err(_) => DnsResponderStatus {
+                running: false,
+                listen_addr: None,
+                error: Some("DNS responder lock poisoned".to_string()),
+            },
         }
     }
 
@@ -255,6 +322,7 @@ impl DaemonServer {
                 uptime_secs: self.started_at.elapsed().as_secs(),
                 version: env!("CARGO_PKG_VERSION").to_string(),
                 socket_path: self.socket_path.display().to_string(),
+                dns: self.dns_status(),
             }),
             IpcRequest::StartProject { project_id } => self.with_supervisor(|supervisor| {
                 match supervisor.start_project(project_id) {
@@ -294,7 +362,7 @@ impl DaemonServer {
                 }
             }),
             IpcRequest::Shutdown => {
-                self.shutdown_supervisor();
+                self.shutdown_services();
                 shutdown_flag.store(true, Ordering::SeqCst);
                 IpcResponse::ShuttingDown
             }
