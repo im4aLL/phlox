@@ -425,14 +425,7 @@ impl ProjectsPanel {
         }
 
         self.render_project_list(
-            ctx,
-            ui,
-            downloads,
-            lifecycle,
-            db_webui,
-            php_ini,
-            hosts,
-            ipc_client,
+            ctx, ui, downloads, lifecycle, db_webui, php_ini, hosts, ipc_client,
         );
         self.render_form_modal(ctx, downloads, lifecycle, hosts, ipc_client);
         self.render_db_switch_warning(ctx, downloads, lifecycle, hosts, ipc_client);
@@ -459,7 +452,9 @@ impl ProjectsPanel {
                     ui.add_space(16.0);
                     ui.strong("No PHP projects registered yet");
                     ui.add_space(4.0);
-                    ui.label("Click \"+ Add Project\" to point Phlox at any local project directory.");
+                    ui.label(
+                        "Click \"+ Add Project\" to point Phlox at any local project directory.",
+                    );
                     ui.add_space(16.0);
                 });
             });
@@ -1461,8 +1456,10 @@ impl ProjectsPanel {
                     }
                 }
 
-                self.banner_message =
-                    Some(format!("{verb} project \"{}\" ({}).", saved.name, saved.domain));
+                self.banner_message = Some(format!(
+                    "{verb} project \"{}\" ({}).",
+                    saved.name, saved.domain
+                ));
             }
             Err(err) => {
                 if let Some(active) = self.form.as_mut() {
@@ -1890,7 +1887,10 @@ mod tests {
                 let mut line = String::new();
                 let _ = reader.read_line(&mut line);
 
-                recorded_clone.lock().expect("lock").push(line.trim().to_string());
+                recorded_clone
+                    .lock()
+                    .expect("lock")
+                    .push(line.trim().to_string());
 
                 let payload = "{\"status\":\"database_dropped\",\"project_id\":2,\"engine\":\"mysql\",\"version\":\"8.4.13.1\",\"db_name\":\"drop_db\",\"dropped\":true,\"message\":\"Dropped MySQL database `drop_db`.\"}\n";
                 let _ = writer.write_all(payload.as_bytes());

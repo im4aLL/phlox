@@ -115,7 +115,9 @@ impl RuntimesPanel {
         self.entries
             .iter()
             .filter(|entry| entry.installed)
-            .fold(0u64, |acc, entry| acc.saturating_add(entry.disk_usage_bytes))
+            .fold(0u64, |acc, entry| {
+                acc.saturating_add(entry.disk_usage_bytes)
+            })
     }
 
     /// Returns the latest success notice produced by a Runtime Manager action, if any.
@@ -377,7 +379,11 @@ fn render_runtime_row(
         RuntimesPanel::uninstall_block_reason(entry, is_downloading, has_running_projects);
 
     ui.horizontal(|ui| {
-        ui.label(format!("{} {}", entry.runtime.display_name(), entry.version));
+        ui.label(format!(
+            "{} {}",
+            entry.runtime.display_name(),
+            entry.version
+        ));
         ui.separator();
 
         if is_downloading {
@@ -409,7 +415,8 @@ fn render_runtime_row(
                 ui.add_enabled(false, egui::Button::new("Installing...").small());
             } else if entry.installed {
                 let can_uninstall = block_reason.is_none();
-                let mut button = ui.add_enabled(can_uninstall, egui::Button::new("Uninstall").small());
+                let mut button =
+                    ui.add_enabled(can_uninstall, egui::Button::new("Uninstall").small());
 
                 if let Some(reason) = &block_reason {
                     button = button.on_disabled_hover_text(reason);
@@ -437,11 +444,7 @@ fn render_runtime_row(
 }
 
 /// Renders the project usage indicator for a runtime version row.
-fn render_in_use_badge(
-    ui: &mut egui::Ui,
-    entry: &RuntimeVersionInfo,
-    has_running_projects: bool,
-) {
+fn render_in_use_badge(ui: &mut egui::Ui, entry: &RuntimeVersionInfo, has_running_projects: bool) {
     let count = entry.referencing_projects.len();
 
     if count > 0 {
@@ -567,8 +570,11 @@ mod tests {
         std::os::unix::fs::symlink("2.11.3/composer.phar", composer_phar_path(&root))
             .expect("link composer");
         #[cfg(not(unix))]
-        fs::copy(composer_dir.join("composer.phar"), composer_phar_path(&root))
-            .expect("copy composer");
+        fs::copy(
+            composer_dir.join("composer.phar"),
+            composer_phar_path(&root),
+        )
+        .expect("copy composer");
 
         let catalog = RuntimeCatalog::embedded().expect("embedded catalog");
         let manager = RuntimeManager::new(root.clone(), catalog);
@@ -607,7 +613,13 @@ mod tests {
         assert!(php_84.is_dir());
 
         // Attempting to uninstall Caddy while projects are running is blocked cleanly.
-        assert!(!panel.uninstall(RuntimeKind::Caddy, "2.11.9", &mut downloads, &projects, true));
+        assert!(!panel.uninstall(
+            RuntimeKind::Caddy,
+            "2.11.9",
+            &mut downloads,
+            &projects,
+            true
+        ));
         assert!(panel
             .last_error()
             .is_some_and(|err| err.contains("stop running projects")));

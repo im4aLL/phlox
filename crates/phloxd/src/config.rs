@@ -195,11 +195,7 @@ impl DaemonConfig {
 }
 
 /// Resolves a TCP port from explicit override, environment variable, or default.
-fn resolve_port(
-    explicit: Option<u16>,
-    env_name: &str,
-    default: u16,
-) -> Result<u16, ConfigError> {
+fn resolve_port(explicit: Option<u16>, env_name: &str, default: u16) -> Result<u16, ConfigError> {
     if let Some(port) = explicit {
         return Ok(port);
     }
@@ -294,7 +290,10 @@ mod tests {
             config.config_dir(),
             PathBuf::from("/tmp/test-phlox-data/config")
         );
-        assert_eq!(config.logs_dir(), PathBuf::from("/tmp/test-phlox-data/logs"));
+        assert_eq!(
+            config.logs_dir(),
+            PathBuf::from("/tmp/test-phlox-data/logs")
+        );
         assert_eq!(
             config.caddy_data_dir(),
             PathBuf::from("/tmp/test-phlox-data/caddy")

@@ -244,7 +244,9 @@ fn recover_single_pid_file(
     };
 
     let (pid, service, stop_signal) = match &entry {
-        ParsedPidEntry::Structured(record) => (record.pid, record.service.as_str(), record.stop_signal),
+        ParsedPidEntry::Structured(record) => {
+            (record.pid, record.service.as_str(), record.stop_signal)
+        }
         ParsedPidEntry::Plain {
             pid,
             service,
@@ -570,9 +572,7 @@ fn is_pid_zombie(pid: u32) -> bool {
         return false;
     };
 
-    stat[close_idx + 1..]
-        .trim_start()
-        .starts_with('Z')
+    stat[close_idx + 1..].trim_start().starts_with('Z')
 }
 
 /// Returns `true` when `pid` is already in zombie (`Z`) state awaiting parent `wait()`.

@@ -21,9 +21,7 @@ use crate::logs::{list_log_sources, read_log_tail, LogCategory};
 use crate::paths::{bin_dir_from_phlox_dir, caddy_local_ca_cert_path};
 use crate::ports::{check_caddy_ports, PortCheckOptions, PortConflict};
 use crate::project::Project;
-use crate::setup::{
-    check_setup_status, parse_dns_addr, CommandRunner, SetupConfig, SetupPlatform,
-};
+use crate::setup::{check_setup_status, parse_dns_addr, CommandRunner, SetupConfig, SetupPlatform};
 use crate::shim::{canonicalize_best_effort, ShimTool};
 
 /// Stable diagnostic check ID for Caddy HTTP, HTTPS, and Admin API ports.
@@ -294,18 +292,40 @@ pub struct DoctorContext {
     pub dns_probe_timeout: Duration,
 }
 
+/// Snapshot of host paths and GUI daemon state used to construct a [`DoctorContext`].
+#[derive(Debug, Clone)]
+pub struct HostRuntimeSnapshot {
+    /// Root Phlox data directory (`~/.phlox`).
+    pub phlox_dir: PathBuf,
+    /// Current user's home directory.
+    pub home_dir: PathBuf,
+    /// Whether the GUI is currently connected to `phloxd`.
+    pub daemon_connected: bool,
+    /// Latest [`DaemonStatus`] snapshot returned by `phloxd`, if connected.
+    pub daemon_status: Option<DaemonStatus>,
+    /// Connection or startup error message when `phloxd` is disconnected.
+    pub daemon_error: Option<String>,
+    /// Number of projects currently running under `phloxd`.
+    pub running_project_count: usize,
+    /// Registered Phlox projects checked for filesystem path health.
+    pub projects: Vec<Project>,
+    /// Whether NSS `certutil` is available on the host for Firefox CA checks.
+    pub certutil_available: bool,
+}
+
 impl DoctorContext {
     /// Builds a [`DoctorContext`] from live host paths and current GUI daemon state.
-    pub fn from_host_runtime(
-        phlox_dir: PathBuf,
-        home_dir: PathBuf,
-        daemon_connected: bool,
-        daemon_status: Option<DaemonStatus>,
-        daemon_error: Option<String>,
-        running_project_count: usize,
-        projects: Vec<Project>,
-        certutil_available: bool,
-    ) -> Self {
+    pub fn from_host_runtime(snapshot: HostRuntimeSnapshot) -> Self {
+        let HostRuntimeSnapshot {
+            phlox_dir,
+            home_dir,
+            daemon_connected,
+            daemon_status,
+            daemon_error,
+            running_project_count,
+            projects,
+            certutil_available,
+        } = snapshot;
         let system_root = PathBuf::from("/");
         let setup_platform = SetupPlatform::detect_for_current_os(&system_root);
         let ca_platform = CaTrustPlatform::detect_for_current_os(&system_root);
@@ -383,9 +403,9 @@ pub fn check_ports(ctx: &DoctorContext) -> DiagnosticCheck {
         );
 
         for conflict in live_conflicts {
-            let already_recorded = conflicts
-                .iter()
-                .any(|existing| existing.port == conflict.port && existing.service == conflict.service);
+            let already_recorded = conflicts.iter().any(|existing| {
+                existing.port == conflict.port && existing.service == conflict.service
+            });
 
             if !already_recorded {
                 conflicts.push(conflict);
@@ -400,7 +420,11 @@ pub fn check_ports(ctx: &DoctorContext) -> DiagnosticCheck {
         format!("Configured Caddy Admin API: {}", ctx.caddy_admin_addr),
         format!(
             "Phlox managed Caddy active: {}",
-            if ctx.caddy_managed_running { "yes" } else { "no" }
+            if ctx.caddy_managed_running {
+                "yes"
+            } else {
+                "no"
+            }
         ),
     ];
 
@@ -467,11 +491,17 @@ pub fn check_ports(ctx: &DoctorContext) -> DiagnosticCheck {
 pub fn check_wildcard_dns(ctx: &DoctorContext) -> DiagnosticCheck {
     let setup = check_setup_status(&ctx.system_root, ctx.setup_platform, &ctx.setup_config);
     let dns_status = ctx.daemon_status.as_ref().map(|status| &status.dns);
-    let expected_addr = format!("{}:{}", ctx.setup_config.dns_host, ctx.setup_config.dns_port);
+    let expected_addr = format!(
+        "{}:{}",
+        ctx.setup_config.dns_host, ctx.setup_config.dns_port
+    );
 
     let mut details = vec![
         format!("Platform: {}", setup.platform.display_name()),
-        format!("OS resolver config path: {}", setup.dns_config_path.display()),
+        format!(
+            "OS resolver config path: {}",
+            setup.dns_config_path.display()
+        ),
         format!(
             "OS resolver configured: {}",
             if setup.wildcard_dns_configured {
@@ -1249,10 +1279,8 @@ mod tests {
         fn new() -> Self {
             static NEXT_ID: AtomicU64 = AtomicU64::new(1);
             let id = NEXT_ID.fetch_add(1, Ordering::SeqCst);
-            let path = std::env::temp_dir().join(format!(
-                "phlox-doctor-test-{}-{id}",
-                std::process::id()
-            ));
+            let path =
+                std::env::temp_dir().join(format!("phlox-doctor-test-{}-{id}", std::process::id()));
             let _ = fs::remove_dir_all(&path);
             fs::create_dir_all(&path).expect("create test temp dir");
             Self { path }

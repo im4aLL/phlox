@@ -529,7 +529,10 @@ mod tests {
     fn resolves_default_paths_from_home() {
         let home = Path::new("/tmp/phlox-test-home");
 
-        assert_eq!(phlox_dir_from_home(home), PathBuf::from("/tmp/phlox-test-home/.phlox"));
+        assert_eq!(
+            phlox_dir_from_home(home),
+            PathBuf::from("/tmp/phlox-test-home/.phlox")
+        );
         assert_eq!(
             socket_path_from_home(home),
             PathBuf::from("/tmp/phlox-test-home/.phlox/run/phloxd.sock")
@@ -543,7 +546,11 @@ mod tests {
             PathBuf::from("/tmp/phlox-test-home/.phlox/runtimes")
         );
         assert_eq!(
-            runtime_install_dir(Path::new("/tmp/phlox-test-home/.phlox/runtimes"), "php", "8.4.23"),
+            runtime_install_dir(
+                Path::new("/tmp/phlox-test-home/.phlox/runtimes"),
+                "php",
+                "8.4.23"
+            ),
             PathBuf::from("/tmp/phlox-test-home/.phlox/runtimes/php/8.4.23")
         );
     }

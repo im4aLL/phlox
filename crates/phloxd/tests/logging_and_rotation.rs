@@ -36,7 +36,8 @@ impl LogTestHarness {
     /// Creates an isolated workspace under `/tmp` with free ephemeral TCP ports.
     fn new(label: &str) -> Self {
         let id = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let root = PathBuf::from("/tmp").join(format!("phx-log-{label}-{}-{id}", std::process::id()));
+        let root =
+            PathBuf::from("/tmp").join(format!("phx-log-{label}-{}-{id}", std::process::id()));
         let data_dir = root.join("d");
         let runtimes_dir = root.join("r");
         let db_path = root.join("phlox.db");
@@ -80,12 +81,7 @@ impl LogTestHarness {
     }
 
     /// Creates a project directory on disk and registers it in SQLite.
-    fn add_project(
-        &self,
-        name: &str,
-        db_engine: Option<&str>,
-        db_version: Option<&str>,
-    ) -> i64 {
+    fn add_project(&self, name: &str, db_engine: Option<&str>, db_version: Option<&str>) -> i64 {
         let project_dir = self.root.join("sites").join(name);
         fs::create_dir_all(&project_dir).expect("create project dir");
         fs::write(project_dir.join("index.php"), "<?php echo 'ok';").expect("write index.php");
@@ -154,10 +150,7 @@ fn phloxd_routes_service_output_to_service_logs_and_binds_per_project_php_error_
     let analytics_log = project_error_log_path(&harness.data_dir, "analytics");
     let service_httpd_log = httpd_log_path(&harness.data_dir);
 
-    assert!(httpd_conf.contains(&format!(
-        "ErrorLog \"{}\"",
-        service_httpd_log.display()
-    )));
+    assert!(httpd_conf.contains(&format!("ErrorLog \"{}\"", service_httpd_log.display())));
     assert!(httpd_conf.contains(&format!(
         "log_errors=On\\nerror_log={}\\nmysqli.default_socket=",
         shop_log.display()

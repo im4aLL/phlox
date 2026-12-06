@@ -16,10 +16,8 @@ static TEST_COUNTER: AtomicU64 = AtomicU64::new(1);
 /// Creates a unique isolated temporary directory for an end-to-end shim test.
 fn make_temp_dir(name: &str) -> PathBuf {
     let id = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!(
-        "phlox-shim-e2e-{name}-{}-{id}",
-        std::process::id()
-    ));
+    let dir =
+        std::env::temp_dir().join(format!("phlox-shim-e2e-{name}-{}-{id}", std::process::id()));
 
     fs::create_dir_all(&dir).expect("create temp dir");
     dir
@@ -173,7 +171,10 @@ fn end_to_end_shims_resolve_projects_propagate_exit_codes_and_fall_back_safely()
         "stdout: {php_stdout}"
     );
     assert!(
-        php_stdout.contains(&format!("mysqli.default_socket={}", expected_sock.display())),
+        php_stdout.contains(&format!(
+            "mysqli.default_socket={}",
+            expected_sock.display()
+        )),
         "stdout: {php_stdout}"
     );
     assert!(
@@ -281,9 +282,7 @@ fn end_to_end_shims_resolve_projects_propagate_exit_codes_and_fall_back_safely()
     assert!(psql_out.status.success());
     assert_eq!(
         String::from_utf8_lossy(&psql_out.stdout).trim(),
-        format!(
-            "PHLOX_PSQL:host=127.0.0.1 port={pg_port} user=postgres db=pg_app args=--version"
-        )
+        format!("PHLOX_PSQL:host=127.0.0.1 port={pg_port} user=postgres db=pg_app args=--version")
     );
 
     // 6. Outside any project falls back transparently to host binary even when `<phlox_home>/bin` is first in PATH.

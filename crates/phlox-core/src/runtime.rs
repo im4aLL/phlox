@@ -409,7 +409,9 @@ impl RuntimeManager {
     where
         F: FnMut(DownloadProgress),
     {
-        let plan = self.catalog.resolve_download_plan(runtime, version, target)?;
+        let plan = self
+            .catalog
+            .resolve_download_plan(runtime, version, target)?;
 
         self.install_plan(&plan, &mut on_progress)
     }
@@ -714,10 +716,12 @@ impl RuntimeManager {
         let mut bytes_downloaded: u64 = 0;
 
         loop {
-            let read_count = reader.read(&mut buffer).map_err(|source| RuntimeError::Io {
-                path: archive_path.to_path_buf(),
-                source,
-            })?;
+            let read_count = reader
+                .read(&mut buffer)
+                .map_err(|source| RuntimeError::Io {
+                    path: archive_path.to_path_buf(),
+                    source,
+                })?;
 
             if read_count == 0 {
                 break;
@@ -725,10 +729,12 @@ impl RuntimeManager {
 
             let chunk = &buffer[..read_count];
 
-            out_file.write_all(chunk).map_err(|source| RuntimeError::Io {
-                path: archive_path.to_path_buf(),
-                source,
-            })?;
+            out_file
+                .write_all(chunk)
+                .map_err(|source| RuntimeError::Io {
+                    path: archive_path.to_path_buf(),
+                    source,
+                })?;
 
             hasher.update(chunk);
             bytes_downloaded += read_count as u64;
@@ -793,11 +799,7 @@ impl RuntimeManager {
     }
 
     /// Fetches an upstream `.sha256` / `.sha256sum` text file and extracts the matching digest.
-    fn fetch_upstream_sha256(
-        &self,
-        url: &str,
-        file_name: &str,
-    ) -> Result<String, RuntimeError> {
+    fn fetch_upstream_sha256(&self, url: &str, file_name: &str) -> Result<String, RuntimeError> {
         let response = self
             .agent
             .get(url)
@@ -807,10 +809,12 @@ impl RuntimeManager {
                 message: err.to_string(),
             })?;
 
-        let body = response.into_string().map_err(|source| RuntimeError::Http {
-            url: url.to_string(),
-            message: source.to_string(),
-        })?;
+        let body = response
+            .into_string()
+            .map_err(|source| RuntimeError::Http {
+                url: url.to_string(),
+                message: source.to_string(),
+            })?;
 
         parse_sha256_checksum_text(&body, Some(file_name)).ok_or_else(|| {
             RuntimeError::InvalidChecksumFile {
@@ -830,10 +834,7 @@ impl StagingGuard {
     /// Creates a unique staging directory inside `parent_dir` for `version`.
     fn create(parent_dir: &Path, version: &str) -> Result<Self, RuntimeError> {
         let id = STAGING_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let dir = parent_dir.join(format!(
-            ".staging-{version}-{}-{id}",
-            std::process::id()
-        ));
+        let dir = parent_dir.join(format!(".staging-{version}-{}-{id}", std::process::id()));
 
         fs::create_dir_all(&dir).map_err(|source| RuntimeError::Io {
             path: dir.clone(),

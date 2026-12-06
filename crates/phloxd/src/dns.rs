@@ -387,7 +387,10 @@ mod tests {
         let resp_a = build_dns_response(&query_a).expect("A response");
 
         assert_eq!(u16::from_be_bytes([resp_a[0], resp_a[1]]), 0x1234);
-        assert_eq!(u16::from_be_bytes([resp_a[2], resp_a[3]]) & 0x000F, RCODE_NOERROR);
+        assert_eq!(
+            u16::from_be_bytes([resp_a[2], resp_a[3]]) & 0x000F,
+            RCODE_NOERROR
+        );
         assert_eq!(u16::from_be_bytes([resp_a[6], resp_a[7]]), 1);
         assert_eq!(&resp_a[resp_a.len() - 4..], &[127, 0, 0, 1]);
 
@@ -435,9 +438,7 @@ mod tests {
         assert!(build_dns_response(&truncated).is_none());
 
         // Self-referencing compression pointer at offset 12 -> 0xC0 0x0C.
-        let looping = [
-            0, 2, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0xC0, 0x0C, 0, 1, 0, 1,
-        ];
+        let looping = [0, 2, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0xC0, 0x0C, 0, 1, 0, 1];
         assert!(build_dns_response(&looping).is_none());
     }
 }

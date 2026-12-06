@@ -171,7 +171,8 @@ mod tests {
         let admin_port = admin_blocker.local_addr().unwrap().port();
         let admin_addr = format!("127.0.0.1:{admin_port}");
 
-        let conflicts = check_caddy_ports(http_port, https_port, &admin_addr, PortCheckOptions::ALL);
+        let conflicts =
+            check_caddy_ports(http_port, https_port, &admin_addr, PortCheckOptions::ALL);
 
         assert_eq!(conflicts.len(), 3);
         assert_eq!(conflicts[0].service, "Caddy HTTP");

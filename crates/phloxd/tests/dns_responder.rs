@@ -102,7 +102,10 @@ fn udp_responder_answers_test_a_aaaa_refuses_other_domains_and_survives_malforme
     // 1. Standard *.test A query -> 127.0.0.1
     let resp_app = send_udp_query(addr, &encode_dns_query(0x1001, "app.test", QTYPE_A));
     assert_eq!(u16::from_be_bytes([resp_app[0], resp_app[1]]), 0x1001);
-    assert_eq!(u16::from_be_bytes([resp_app[2], resp_app[3]]) & 0x000F, RCODE_NOERROR);
+    assert_eq!(
+        u16::from_be_bytes([resp_app[2], resp_app[3]]) & 0x000F,
+        RCODE_NOERROR
+    );
     assert_eq!(u16::from_be_bytes([resp_app[6], resp_app[7]]), 1);
     let ipv4 = Ipv4Addr::from(<[u8; 4]>::try_from(&resp_app[resp_app.len() - 4..]).unwrap());
     assert_eq!(ipv4, Ipv4Addr::LOCALHOST);

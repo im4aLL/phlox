@@ -215,7 +215,9 @@ fn daemon_ipc_mounts_pma_and_adminer_alongside_projects_and_cleans_up() {
     let client = IpcClient::new(harness.socket_path.clone());
 
     // Start both projects so MySQL 8.4.13.1 and PostgreSQL 18.7.0 are actively running.
-    client.start_project(mysql_project).expect("start mysql project");
+    client
+        .start_project(mysql_project)
+        .expect("start mysql project");
     client.start_project(pg_project).expect("start pg project");
 
     let registry = ProjectRegistry::open_with_target(&harness.db_path, "macos-aarch64")
@@ -255,7 +257,9 @@ fn daemon_ipc_mounts_pma_and_adminer_alongside_projects_and_cleans_up() {
         .start_db_web_ui(DbWebUiTool::PhpMyAdmin, Some(pg_project))
         .expect_err("pma should reject postgres");
     assert!(
-        pma_pg_err.to_string().contains("phpMyAdmin does not support PostgreSQL"),
+        pma_pg_err
+            .to_string()
+            .contains("phpMyAdmin does not support PostgreSQL"),
         "unexpected error: {pma_pg_err}"
     );
 

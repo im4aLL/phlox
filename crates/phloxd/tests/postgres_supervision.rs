@@ -225,13 +225,16 @@ fn supervises_postgres_versions_shares_instances_creates_dbs_and_persists_ports(
         assert!(is_pid_alive(pid_18));
         assert_ne!(port_18, 5432);
         assert_ne!(port_18, 3306);
-        assert_eq!(supervisor.postgres_socket_dir("18.7.0"), Some(sock_dir_18.as_path()));
+        assert_eq!(
+            supervisor.postgres_socket_dir("18.7.0"),
+            Some(sock_dir_18.as_path())
+        );
         assert!(sock_file_18.exists());
         assert!(pgdata_18.join("postmaster.pid").exists());
 
         // Verify initdb ran once with trust auth and postgres superuser on empty PGDATA.
-        let init_log_18 = fs::read_to_string(pgdata_18.join("initdb-calls.log"))
-            .expect("read pg 18 initdb log");
+        let init_log_18 =
+            fs::read_to_string(pgdata_18.join("initdb-calls.log")).expect("read pg 18 initdb log");
         assert_eq!(init_log_18.lines().count(), 1);
         assert!(init_log_18.contains(&format!("-D {}", pgdata_18.display())));
         assert!(init_log_18.contains("-U postgres"));
@@ -243,10 +246,16 @@ fn supervises_postgres_versions_shares_instances_creates_dbs_and_persists_ports(
             &fs::read_to_string(pgdata_18.join("server-args.json")).expect("read server args"),
         )
         .expect("parse server args");
-        assert!(server_args_18.windows(2).any(|w| w == ["-D", &pgdata_18.display().to_string()]));
+        assert!(server_args_18
+            .windows(2)
+            .any(|w| w == ["-D", &pgdata_18.display().to_string()]));
         assert!(server_args_18.windows(2).any(|w| w == ["-h", "127.0.0.1"]));
-        assert!(server_args_18.windows(2).any(|w| w == ["-p", &port_18.to_string()]));
-        assert!(server_args_18.windows(2).any(|w| w == ["-k", &sock_dir_18.display().to_string()]));
+        assert!(server_args_18
+            .windows(2)
+            .any(|w| w == ["-p", &port_18.to_string()]));
+        assert!(server_args_18
+            .windows(2)
+            .any(|w| w == ["-k", &sock_dir_18.display().to_string()]));
 
         // Start project 2 (PostgreSQL 17.12.0).
         supervisor.start_project(app_17).expect("start pg-legacy");
@@ -267,7 +276,10 @@ fn supervises_postgres_versions_shares_instances_creates_dbs_and_persists_ports(
 
         // Start project 3 sharing PostgreSQL 18.7.0: must reuse the SAME postgres PID.
         supervisor.start_project(app_18_b).expect("start pg-beta");
-        assert_eq!(supervisor.db_pid(DbEngine::Postgresql, "18.7.0"), Some(pid_18));
+        assert_eq!(
+            supervisor.db_pid(DbEngine::Postgresql, "18.7.0"),
+            Some(pid_18)
+        );
 
         // Verify psql checked pg_database and auto-created pg_alpha and pg_beta over socket dir.
         let calls_18 = read_psql_calls(&sock_dir_18);
@@ -290,7 +302,9 @@ fn supervises_postgres_versions_shares_instances_creates_dbs_and_persists_ports(
         }));
 
         // Restarting pg-alpha must NOT run CREATE DATABASE "pg_alpha" a second time.
-        supervisor.restart_project(app_18_a).expect("restart pg-alpha");
+        supervisor
+            .restart_project(app_18_a)
+            .expect("restart pg-alpha");
         let create_alpha_count = read_psql_calls(&sock_dir_18)
             .iter()
             .filter(|c| c["sql"] == "CREATE DATABASE \"pg_alpha\";")
@@ -299,7 +313,10 @@ fn supervises_postgres_versions_shares_instances_creates_dbs_and_persists_ports(
 
         // Stopping pg-alpha must keep postgres 18.7.0 alive because pg-beta still uses it.
         supervisor.stop_project(app_18_a).expect("stop pg-alpha");
-        assert_eq!(supervisor.db_pid(DbEngine::Postgresql, "18.7.0"), Some(pid_18));
+        assert_eq!(
+            supervisor.db_pid(DbEngine::Postgresql, "18.7.0"),
+            Some(pid_18)
+        );
         assert!(is_pid_alive(pid_18));
 
         // Stopping pg-beta must stop postgres 18.7.0 cleanly (SIGINT) and clean up socket/PID.
@@ -316,7 +333,10 @@ fn supervises_postgres_versions_shares_instances_creates_dbs_and_persists_ports(
         );
 
         // postgres 17.12.0 must still be running.
-        assert_eq!(supervisor.db_pid(DbEngine::Postgresql, "17.12.0"), Some(pid_17));
+        assert_eq!(
+            supervisor.db_pid(DbEngine::Postgresql, "17.12.0"),
+            Some(pid_17)
+        );
         assert!(is_pid_alive(pid_17));
 
         // shutdown_all cleans up postgres 17.12.0 as well.
@@ -334,8 +354,14 @@ fn supervises_postgres_versions_shares_instances_creates_dbs_and_persists_ports(
     restarted.start_project(app_17).expect("restart pg-legacy");
 
     // Assigned ports must remain identical across restarts.
-    assert_eq!(restarted.db_port(DbEngine::Postgresql, "18.7.0"), Some(port_18));
-    assert_eq!(restarted.db_port(DbEngine::Postgresql, "17.12.0"), Some(port_17));
+    assert_eq!(
+        restarted.db_port(DbEngine::Postgresql, "18.7.0"),
+        Some(port_18)
+    );
+    assert_eq!(
+        restarted.db_port(DbEngine::Postgresql, "17.12.0"),
+        Some(port_17)
+    );
 
     // Existing PGDATA directories must NOT be re-initialized on restart.
     let init_log_18_after = fs::read_to_string(pgdata_18.join("initdb-calls.log"))

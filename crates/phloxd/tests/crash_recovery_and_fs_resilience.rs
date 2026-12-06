@@ -38,7 +38,8 @@ impl RecoveryHarness {
     /// Creates an isolated workspace under `/tmp` with short paths to stay within Unix socket limits.
     fn new(label: &str) -> Self {
         let id = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let root = PathBuf::from("/tmp").join(format!("phx-rec-{label}-{}-{id}", std::process::id()));
+        let root =
+            PathBuf::from("/tmp").join(format!("phx-rec-{label}-{}-{id}", std::process::id()));
         let data_dir = root.join("d");
         let runtimes_dir = root.join("r");
         let db_path = root.join("phlox.db");
@@ -246,10 +247,22 @@ fn phloxd_sigkill_crash_recovery_terminates_orphans_cleans_files_and_restarts_cl
     fs::write(&stale_fpm_sock, "").expect("create stale fpm socket");
     fs::write(&stale_mariadb_sock, "").expect("create stale mariadb socket");
 
-    assert!(is_pid_alive(caddy_pid), "caddy should remain orphaned after SIGKILL");
-    assert!(is_pid_alive(httpd_pid), "httpd should remain orphaned after SIGKILL");
-    assert!(is_pid_alive(fpm_pid), "php-fpm should remain orphaned after SIGKILL");
-    assert!(is_pid_alive(mysql_pid), "mysqld should remain orphaned after SIGKILL");
+    assert!(
+        is_pid_alive(caddy_pid),
+        "caddy should remain orphaned after SIGKILL"
+    );
+    assert!(
+        is_pid_alive(httpd_pid),
+        "httpd should remain orphaned after SIGKILL"
+    );
+    assert!(
+        is_pid_alive(fpm_pid),
+        "php-fpm should remain orphaned after SIGKILL"
+    );
+    assert!(
+        is_pid_alive(mysql_pid),
+        "mysqld should remain orphaned after SIGKILL"
+    );
 
     // Relaunch phloxd: startup recovery must terminate all 4 orphans and clean stale PID/socket files.
     let mut recovered_daemon = harness.spawn_phloxd();
@@ -261,10 +274,22 @@ fn phloxd_sigkill_crash_recovery_terminates_orphans_cleans_files_and_restarts_cl
     assert!(status.startup_recovery.removed_stale_sockets >= 2);
     assert_eq!(status.startup_recovery.skipped_unrelated_pids, 0);
 
-    assert!(!is_pid_alive(caddy_pid), "orphaned caddy must be terminated");
-    assert!(!is_pid_alive(httpd_pid), "orphaned httpd must be terminated");
-    assert!(!is_pid_alive(fpm_pid), "orphaned php-fpm must be terminated");
-    assert!(!is_pid_alive(mysql_pid), "orphaned mysqld must be terminated");
+    assert!(
+        !is_pid_alive(caddy_pid),
+        "orphaned caddy must be terminated"
+    );
+    assert!(
+        !is_pid_alive(httpd_pid),
+        "orphaned httpd must be terminated"
+    );
+    assert!(
+        !is_pid_alive(fpm_pid),
+        "orphaned php-fpm must be terminated"
+    );
+    assert!(
+        !is_pid_alive(mysql_pid),
+        "orphaned mysqld must be terminated"
+    );
 
     assert!(!caddy_pid_file.exists());
     assert!(!httpd_pid_file.exists());
@@ -275,12 +300,15 @@ fn phloxd_sigkill_crash_recovery_terminates_orphans_cleans_files_and_restarts_cl
     assert!(!stale_fpm_sock.exists());
     assert!(!stale_mariadb_sock.exists());
 
-    let daemon_log = fs::read_to_string(phloxd_log_path(&harness.data_dir)).expect("read phloxd.log");
+    let daemon_log =
+        fs::read_to_string(phloxd_log_path(&harness.data_dir)).expect("read phloxd.log");
     assert!(daemon_log.contains("startup recovery complete"));
     assert!(daemon_log.contains("terminated_orphans=4"));
 
     // Starting a new project on the recovered daemon succeeds cleanly.
-    let started_b = client.start_project(proj_b).expect("start beta after recovery");
+    let started_b = client
+        .start_project(proj_b)
+        .expect("start beta after recovery");
     assert_eq!(started_b.state, ProjectRunState::Running);
 
     client.shutdown().expect("clean shutdown");
@@ -362,7 +390,8 @@ fn phloxd_refuses_start_when_project_root_or_public_subfolder_missing_and_recove
     drop(registry);
 
     harness.install_mock_runtimes(&php_ver, &mysql_ver);
-    let (project_id, project_root) = harness.add_project("resilient", Some("public"), &php_ver, None);
+    let (project_id, project_root) =
+        harness.add_project("resilient", Some("public"), &php_ver, None);
     let public_dir = project_root.join("public");
     let moved_public = project_root.join("public-renamed");
     let moved_root = harness.root.join("sites").join("resilient-unmounted");
@@ -386,7 +415,10 @@ fn phloxd_refuses_start_when_project_root_or_public_subfolder_missing_and_recove
         }
         other => panic!("expected Remote IPC error, got {other:?}"),
     }
-    assert!(client.list_project_states().expect("list states").is_empty());
+    assert!(client
+        .list_project_states()
+        .expect("list states")
+        .is_empty());
 
     // 2. Restore `public/`, then rename root directory (simulating disconnected external drive).
     fs::rename(&moved_public, &public_dir).expect("restore public subfolder");
@@ -405,7 +437,10 @@ fn phloxd_refuses_start_when_project_root_or_public_subfolder_missing_and_recove
         }
         other => panic!("expected Remote IPC error, got {other:?}"),
     }
-    assert!(client.list_project_states().expect("list states").is_empty());
+    assert!(client
+        .list_project_states()
+        .expect("list states")
+        .is_empty());
 
     // 3. Restore root directory: project now starts cleanly without any metadata loss.
     fs::rename(&moved_root, &project_root).expect("restore project root");

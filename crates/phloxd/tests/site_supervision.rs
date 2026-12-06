@@ -413,7 +413,9 @@ fn supervisor_shares_php_fpm_per_version_updates_httpd_and_caddy_and_cleans_up()
         format!("http://blog.test:{}", harness.http_port)
     );
 
-    let fpm_84_pid = supervisor.php_fpm_pid("8.4.23").expect("php-fpm 8.4 running");
+    let fpm_84_pid = supervisor
+        .php_fpm_pid("8.4.23")
+        .expect("php-fpm 8.4 running");
     let caddy_pid = supervisor.caddy_pid().expect("caddy running");
     assert!(supervisor.httpd_pid().is_some());
     assert!(php_fpm_socket_path(&run_dir, "8.4.23").exists());
@@ -445,7 +447,9 @@ fn supervisor_shares_php_fpm_per_version_updates_httpd_and_caddy_and_cleans_up()
 
     // 3. Start Project C (PHP 8.3.32) -> spawns second php-fpm master.
     supervisor.start_project(legacy_id).expect("start legacy");
-    let fpm_83_pid = supervisor.php_fpm_pid("8.3.32").expect("php-fpm 8.3 running");
+    let fpm_83_pid = supervisor
+        .php_fpm_pid("8.3.32")
+        .expect("php-fpm 8.3 running");
     assert_ne!(fpm_83_pid, fpm_84_pid);
     assert!(php_fpm_socket_path(&run_dir, "8.3.32").exists());
 
@@ -608,7 +612,10 @@ fn daemon_ipc_reload_php_reloads_running_master_and_handles_inactive_versions() 
     let after_state: Value =
         serde_json::from_str(&fs::read_to_string(&state_path).expect("read reloaded ini state"))
             .expect("parse reloaded ini state");
-    assert_eq!(after_state["pid"].as_u64().expect("after pid") as u32, initial_pid);
+    assert_eq!(
+        after_state["pid"].as_u64().expect("after pid") as u32,
+        initial_pid
+    );
     assert_eq!(after_state["memory_limit"], "512M");
     assert_eq!(after_state["reload_count"], 1);
     assert!(is_pid_alive(initial_pid));
@@ -662,7 +669,9 @@ fn supervisor_and_daemon_report_actionable_port_conflicts_for_http_https_and_adm
         SupervisorError::PortConflict(ref conflict)
             if conflict.service == "Caddy Admin API" && conflict.port == harness.caddy_admin_port
     ));
-    assert!(err.to_string().contains(&harness.caddy_admin_port.to_string()));
+    assert!(err
+        .to_string()
+        .contains(&harness.caddy_admin_port.to_string()));
     assert_eq!(supervisor.active_project_count(), 0);
 
     // 3. Occupy HTTPS port as well and verify DaemonStatus over IPC reports both conflicts.

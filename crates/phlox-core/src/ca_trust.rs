@@ -179,7 +179,11 @@ impl CaTrustPlan {
                 );
             }
 
-            let trailing_newline = if file.contents.ends_with('\n') { "" } else { "\n" };
+            let trailing_newline = if file.contents.ends_with('\n') {
+                ""
+            } else {
+                "\n"
+            };
             let _ = writeln!(
                 script,
                 "cat <<'PHLOX_CA_EOF' > {}\n{}{}PHLOX_CA_EOF",
@@ -404,9 +408,8 @@ pub fn build_ca_trust_plan(
             privileged_files.push(SetupFileSpec {
                 relative_path: PathBuf::from(platform.firefox_policies_relative_path()),
                 contents: render_firefox_policies_json(&config.ca_cert_path),
-                description:
-                    "Configure Firefox enterprise policy fallback to trust Phlox local CA"
-                        .to_string(),
+                description: "Configure Firefox enterprise policy fallback to trust Phlox local CA"
+                    .to_string(),
             });
         }
     }
@@ -602,7 +605,10 @@ fn firefox_profile_search_roots(home: &Path, platform: CaTrustPlatform) -> Vec<P
 }
 
 /// Builds the user-level `certutil -A` command to trust `ca_cert_path` in one Firefox NSS profile.
-fn build_firefox_certutil_add_command(ca_cert_path: &Path, profile_dir: &Path) -> PrivilegedCommand {
+fn build_firefox_certutil_add_command(
+    ca_cert_path: &Path,
+    profile_dir: &Path,
+) -> PrivilegedCommand {
     PrivilegedCommand {
         program: "certutil".to_string(),
         args: vec![
@@ -915,7 +921,10 @@ mod tests {
         fs::create_dir_all(rhel_root.join("etc/pki/ca-trust/source/anchors"))
             .expect("create rhel anchors dir");
 
-        assert_eq!(LinuxCaStore::detect(&debian_root), LinuxCaStore::DebianUbuntu);
+        assert_eq!(
+            LinuxCaStore::detect(&debian_root),
+            LinuxCaStore::DebianUbuntu
+        );
         assert_eq!(LinuxCaStore::detect(&rhel_root), LinuxCaStore::RhelFedora);
 
         let cert_path = write_sample_ca(&ws);
@@ -941,7 +950,10 @@ mod tests {
             debian_plan.privileged_files[0].relative_path,
             PathBuf::from(LINUX_DEBIAN_CA_REL_PATH)
         );
-        assert_eq!(debian_plan.privileged_commands[0].program, "update-ca-certificates");
+        assert_eq!(
+            debian_plan.privileged_commands[0].program,
+            "update-ca-certificates"
+        );
         assert_eq!(debian_plan.firefox_profiles.len(), 3);
         assert_eq!(debian_plan.user_commands.len(), 3);
 
@@ -1031,7 +1043,9 @@ mod tests {
         let ws = temp_workspace("exec-plan");
         let home = ws.join("home");
         let cert_path = write_sample_ca(&ws);
-        create_firefox_profile(&home.join("Library/Application Support/Firefox/Profiles/main.default"));
+        create_firefox_profile(
+            &home.join("Library/Application Support/Firefox/Profiles/main.default"),
+        );
 
         let config = CaTrustConfig {
             ca_cert_path: cert_path,

@@ -234,8 +234,7 @@ impl MysqlSupervisor {
                 command.arg("--mysqlx=0");
             }
 
-            let tracked_pid =
-                tracked_pid_path(&run_dir, &format!("{}-{version}", engine.as_str()));
+            let tracked_pid = tracked_pid_path(&run_dir, &format!("{}-{version}", engine.as_str()));
             let child = command.spawn().map_err(|source| SupervisorError::Spawn {
                 service: service_label.clone(),
                 binary: server_binary.clone(),

@@ -81,7 +81,9 @@ pub fn extract_archive(
         ArchiveFormat::TarGz => extract_tar_gz(archive_path, dest_dir, strip_components),
         ArchiveFormat::TarXz => extract_tar_xz(archive_path, dest_dir, strip_components),
         ArchiveFormat::Zip => extract_zip(archive_path, dest_dir, strip_components),
-        ArchiveFormat::Phar | ArchiveFormat::RawFile => copy_standalone_file(archive_path, dest_dir),
+        ArchiveFormat::Phar | ArchiveFormat::RawFile => {
+            copy_standalone_file(archive_path, dest_dir)
+        }
     }
 }
 
@@ -283,10 +285,12 @@ fn extract_zip(
     })?;
 
     for index in 0..archive.len() {
-        let mut entry = archive.by_index(index).map_err(|source| ArchiveError::Zip {
-            path: archive_path.to_path_buf(),
-            source,
-        })?;
+        let mut entry = archive
+            .by_index(index)
+            .map_err(|source| ArchiveError::Zip {
+                path: archive_path.to_path_buf(),
+                source,
+            })?;
 
         let raw_name = entry.name().to_string();
         let raw_path = Path::new(&raw_name);

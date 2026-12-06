@@ -76,7 +76,10 @@ fn shell_path_setup_is_idempotent_across_zsh_bash_and_fish_and_cleanly_removable
 
     // Verify shell detection from $SHELL.
     assert_eq!(detect_shell_with_os(Some("/bin/zsh"), true), ShellKind::Zsh);
-    assert_eq!(detect_shell_with_os(Some("/bin/bash"), false), ShellKind::Bash);
+    assert_eq!(
+        detect_shell_with_os(Some("/bin/bash"), false),
+        ShellKind::Bash
+    );
     assert_eq!(
         detect_shell_with_os(Some("/opt/homebrew/bin/fish"), true),
         ShellKind::Fish
@@ -196,8 +199,12 @@ fn onboarding_state_triggers_on_fresh_phlox_dir_and_suppresses_after_finish_or_s
     assert!(fresh.should_auto_open());
 
     // Completing persists state and suppresses auto-open on restart.
-    mark_onboarding_completed(&phlox_dir, vec!["zsh".to_string(), "fish".to_string()], true)
-        .expect("complete onboarding");
+    mark_onboarding_completed(
+        &phlox_dir,
+        vec!["zsh".to_string(), "fish".to_string()],
+        true,
+    )
+    .expect("complete onboarding");
     assert!(onboarding_state_path(&phlox_dir).is_file());
 
     let after_restart = load_onboarding_state(&phlox_dir).expect("reload after complete");

@@ -39,10 +39,7 @@ enum DaemonState {
         last_error: Option<String>,
     },
     /// Sidecar daemon failed to start or connect on launch.
-    StartupFailed {
-        socket_path: PathBuf,
-        error: String,
-    },
+    StartupFailed { socket_path: PathBuf, error: String },
 }
 
 /// Active primary view tab in the Phlox desktop window.
@@ -248,7 +245,11 @@ impl PhloxApp {
     }
 
     /// Executes viewport and daemon lifecycle effects emitted by [`TrayQuitStateMachine`].
-    fn apply_lifecycle_effects(&mut self, ctx: &egui::Context, effects: Vec<WindowLifecycleEffect>) {
+    fn apply_lifecycle_effects(
+        &mut self,
+        ctx: &egui::Context,
+        effects: Vec<WindowLifecycleEffect>,
+    ) {
         for effect in effects {
             match effect {
                 WindowLifecycleEffect::CancelClose => {
@@ -303,11 +304,9 @@ impl PhloxApp {
             return;
         };
 
-        let Some(choice) = render_quit_confirmation_dialog(
-            ctx,
-            &confirmation,
-            self.tray_state.is_tray_active(),
-        ) else {
+        let Some(choice) =
+            render_quit_confirmation_dialog(ctx, &confirmation, self.tray_state.is_tray_active())
+        else {
             return;
         };
 

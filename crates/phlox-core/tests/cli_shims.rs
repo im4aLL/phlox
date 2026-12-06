@@ -416,3 +416,87 @@ fn resolves_php_composer_mysql_and_psql_plans_from_sqlite_registry() {
 
     let _ = fs::remove_dir_all(&temp);
 }
+
+#[cfg(unix)]
+#[test]
+fn resolves_symlinked_project_roots_and_nested_subdirectories_with_longest_prefix() {
+    let temp = make_temp_dir("symlinks");
+    let db_path = temp.join("phlox.db");
+    let registry =
+        ProjectRegistry::open_with_target(&db_path, "linux-x86_64").expect("open registry");
+    let (php_a, php_b, _, _, _) = catalog_versions(&registry);
+
+    let real_outer = temp.join("real-storage").join("workspace");
+    let real_inner = real_outer.join("nested-api");
+    let real_inner_sub = real_inner.join("src").join("Controllers");
+    let outside_dir = temp.join("outside-real");
+
+    fs::create_dir_all(&real_inner_sub).expect("create nested dirs");
+    fs::create_dir_all(&outside_dir).expect("create outside dir");
+
+    // Register outer project through a symlink and inner project via its real path.
+    let outer_symlink = temp.join("workspace-link");
+    std::os::unix::fs::symlink(&real_outer, &outer_symlink).expect("symlink outer project");
+
+    let inner_sub_symlink = temp.join("controllers-link");
+    std::os::unix::fs::symlink(&real_inner_sub, &inner_sub_symlink).expect("symlink inner subdir");
+
+    let outside_symlink = temp.join("outside-link");
+    std::os::unix::fs::symlink(&outside_dir, &outside_symlink).expect("symlink outside dir");
+
+    let outer = registry
+        .add_project(NewProject {
+            name: Some("Workspace".to_string()),
+            domain: None,
+            protocol: None,
+            root_path: outer_symlink.clone(),
+            public_subfolder: None,
+            php_version: php_a,
+            db_engine: None,
+            db_version: None,
+            db_name: None,
+        })
+        .expect("add outer project via symlink");
+
+    let inner = registry
+        .add_project(NewProject {
+            name: Some("Nested API".to_string()),
+            domain: None,
+            protocol: None,
+            root_path: real_inner.clone(),
+            public_subfolder: None,
+            php_version: php_b,
+            db_engine: None,
+            db_version: None,
+            db_name: None,
+        })
+        .expect("add inner project");
+
+    drop(registry);
+
+    // Accessing outer root via symlink resolves to outer project.
+    let resolved_outer = resolve_project_for_dir(&db_path, &outer_symlink)
+        .expect("resolve outer symlink")
+        .expect("should match outer project");
+    assert_eq!(resolved_outer.id, outer.id);
+
+    // Accessing nested project through the outer symlink resolves to inner project (longest prefix).
+    let resolved_via_outer_link =
+        resolve_project_for_dir(&db_path, &outer_symlink.join("nested-api").join("src"))
+            .expect("resolve nested via outer symlink")
+            .expect("should match inner project");
+    assert_eq!(resolved_via_outer_link.id, inner.id);
+
+    // Accessing a deep subdirectory via a direct symlink also resolves to inner project.
+    let resolved_via_direct_link = resolve_project_for_dir(&db_path, &inner_sub_symlink)
+        .expect("resolve direct subdir symlink")
+        .expect("should match inner project");
+    assert_eq!(resolved_via_direct_link.id, inner.id);
+
+    // A symlink pointing outside any registered project returns None (host fallback).
+    assert!(resolve_project_for_dir(&db_path, &outside_symlink)
+        .expect("resolve outside symlink")
+        .is_none());
+
+    let _ = fs::remove_dir_all(&temp);
+}

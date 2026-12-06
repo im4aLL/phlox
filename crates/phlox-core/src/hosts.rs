@@ -60,7 +60,9 @@ pub enum HostsError {
     },
 
     /// The hosts file contains an unclosed Phlox begin marker without a matching end marker.
-    #[error("hosts file {path} contains `{HOSTS_BEGIN_MARKER}` without matching `{HOSTS_END_MARKER}`")]
+    #[error(
+        "hosts file {path} contains `{HOSTS_BEGIN_MARKER}` without matching `{HOSTS_END_MARKER}`"
+    )]
     MalformedManagedBlock {
         /// Path of the hosts file with a broken marker block.
         path: PathBuf,
@@ -131,7 +133,11 @@ impl HostsSyncPlan {
 
         if let Some(parent) = self.hosts_path.parent() {
             if !parent.as_os_str().is_empty() {
-                let _ = writeln!(script, "mkdir -p {}", shell_quote(&parent.display().to_string()));
+                let _ = writeln!(
+                    script,
+                    "mkdir -p {}",
+                    shell_quote(&parent.display().to_string())
+                );
             }
         }
 
@@ -175,7 +181,10 @@ where
 ///
 /// Returns [`HostsError::MalformedManagedBlock`] if [`HOSTS_BEGIN_MARKER`] appears without a
 /// matching [`HOSTS_END_MARKER`].
-pub fn extract_managed_domains(contents: &str, path: &Path) -> Result<BTreeSet<String>, HostsError> {
+pub fn extract_managed_domains(
+    contents: &str,
+    path: &Path,
+) -> Result<BTreeSet<String>, HostsError> {
     let mut domains = BTreeSet::new();
     let mut in_block = false;
 
@@ -237,8 +246,7 @@ pub fn render_hosts_with_managed_domains(
     domains: &[String],
     path: &Path,
 ) -> Result<String, HostsError> {
-    let filtered_domains =
-        desired_hosts_domains_from_iter(domains.iter().map(String::as_str));
+    let filtered_domains = desired_hosts_domains_from_iter(domains.iter().map(String::as_str));
 
     let mut before_block: Vec<&str> = Vec::new();
     let mut after_block: Vec<&str> = Vec::new();
@@ -341,18 +349,11 @@ pub fn inspect_hosts_status(
 ) -> Result<HostsSyncStatus, HostsError> {
     let contents = read_hosts_file_or_empty(hosts_path)?;
     let current_set = extract_managed_domains(&contents, hosts_path)?;
-    let desired_list =
-        desired_hosts_domains_from_iter(desired_domains.iter().map(String::as_str));
+    let desired_list = desired_hosts_domains_from_iter(desired_domains.iter().map(String::as_str));
     let desired_set: BTreeSet<String> = desired_list.iter().cloned().collect();
 
-    let missing_domains: Vec<String> = desired_set
-        .difference(&current_set)
-        .cloned()
-        .collect();
-    let stale_domains: Vec<String> = current_set
-        .difference(&desired_set)
-        .cloned()
-        .collect();
+    let missing_domains: Vec<String> = desired_set.difference(&current_set).cloned().collect();
+    let stale_domains: Vec<String> = current_set.difference(&desired_set).cloned().collect();
     let needs_sync = !missing_domains.is_empty() || !stale_domains.is_empty();
 
     Ok(HostsSyncStatus {
@@ -429,10 +430,7 @@ pub fn build_elevated_hosts_command(plan: &HostsSyncPlan) -> PrivilegedCommand {
 /// # Errors
 ///
 /// Returns [`HostsError`] if creating parent directories or writing the file fails.
-pub fn apply_hosts_plan_to_path(
-    hosts_path: &Path,
-    plan: &HostsSyncPlan,
-) -> Result<(), HostsError> {
+pub fn apply_hosts_plan_to_path(hosts_path: &Path, plan: &HostsSyncPlan) -> Result<(), HostsError> {
     if let Some(parent) = hosts_path.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent).map_err(|source| HostsError::CreateDir {
@@ -527,10 +525,8 @@ mod tests {
 
     /// Creates a unique temporary hosts file path for isolated unit tests.
     fn temp_hosts_path(label: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "phlox-hosts-test-{label}-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("phlox-hosts-test-{label}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("create temp dir");
         dir.join("hosts")
@@ -539,7 +535,8 @@ mod tests {
     #[test]
     fn adds_updates_and_removes_managed_block_without_clobbering_host_entries() {
         let hosts_path = temp_hosts_path("lifecycle");
-        let original = "127.0.0.1 localhost\n::1 localhost\n# User custom entry\n10.0.0.5 intranet.corp\n";
+        let original =
+            "127.0.0.1 localhost\n::1 localhost\n# User custom entry\n10.0.0.5 intranet.corp\n";
         fs::write(&hosts_path, original).expect("write initial hosts");
 
         // 1. Add two non-.test domains (.test domains must be ignored).
@@ -593,9 +590,8 @@ mod tests {
 
         // 3. Remove all non-.test domains -> managed block cleanly disappears.
         let empty_desired: Vec<String> = Vec::new();
-        let remove_plan =
-            build_hosts_sync_plan(&hosts_path, SetupPlatform::MacOs, &empty_desired)
-                .expect("build remove plan");
+        let remove_plan = build_hosts_sync_plan(&hosts_path, SetupPlatform::MacOs, &empty_desired)
+            .expect("build remove plan");
         assert_eq!(
             remove_plan.removed_domains,
             vec!["myapp.local", "portal.internal"]
@@ -655,6 +651,9 @@ mod tests {
             Path::new("/etc/hosts"),
         );
 
-        assert!(matches!(result, Err(HostsError::MalformedManagedBlock { .. })));
+        assert!(matches!(
+            result,
+            Err(HostsError::MalformedManagedBlock { .. })
+        ));
     }
 }

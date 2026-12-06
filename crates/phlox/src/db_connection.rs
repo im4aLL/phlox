@@ -66,7 +66,10 @@ impl DbConnectionDetails {
 
     /// Formats a compact one-line summary of the credentials for UI display.
     pub fn credentials_display(&self) -> String {
-        format!("User: {} | Password: {}", self.username, self.password_label)
+        format!(
+            "User: {} | Password: {}",
+            self.username, self.password_label
+        )
     }
 }
 
@@ -214,7 +217,10 @@ mod tests {
         assert_eq!(details.engine, DbEngine::Postgresql);
         assert_eq!(details.host_display(), "127.0.0.1");
         assert_eq!(details.host_port(), "127.0.0.1:54321");
-        assert_eq!(details.socket_display(), "/home/u/.phlox/run/postgres-18.7.0");
+        assert_eq!(
+            details.socket_display(),
+            "/home/u/.phlox/run/postgres-18.7.0"
+        );
         assert_eq!(details.db_name, "pg_shop");
         assert_eq!(details.username, "postgres");
         assert_eq!(details.password_label, "trust auth (empty)");

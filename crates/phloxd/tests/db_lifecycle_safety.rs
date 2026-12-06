@@ -187,7 +187,8 @@ fn sqlite_project_starts_without_spawning_any_database_daemon() {
     let harness = LifecycleHarness::new("sqlite");
     harness.install_mock_web_runtimes(&[&php_version]);
 
-    let (project_id, sentinel) = harness.add_project(target, "sqlite-app", &php_version, None, None);
+    let (project_id, sentinel) =
+        harness.add_project(target, "sqlite-app", &php_version, None, None);
     let mut supervisor = ProcessSupervisor::new(harness.daemon_config());
 
     let state = supervisor

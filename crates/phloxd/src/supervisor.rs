@@ -252,7 +252,9 @@ impl ProcessSupervisor {
 
     /// Returns the PID of the running `php-fpm` master for `php_version`, if active.
     pub fn php_fpm_pid(&self, php_version: &str) -> Option<u32> {
-        self.php_fpm_masters.get(php_version).map(ManagedProcess::id)
+        self.php_fpm_masters
+            .get(php_version)
+            .map(ManagedProcess::id)
     }
 
     /// Returns the PID of the managed Apache `httpd` process, if active.
@@ -304,7 +306,10 @@ impl ProcessSupervisor {
     ///
     /// Returns [`SupervisorError`] if the project does not exist, its directory is missing,
     /// required runtimes are not installed, or any service fails to start.
-    pub fn start_project(&mut self, project_id: i64) -> Result<ProjectRuntimeState, SupervisorError> {
+    pub fn start_project(
+        &mut self,
+        project_id: i64,
+    ) -> Result<ProjectRuntimeState, SupervisorError> {
         let project = self.load_project(project_id)?;
 
         self.validate_project_dirs(&project)?;
@@ -356,7 +361,10 @@ impl ProcessSupervisor {
     ///
     /// Returns [`SupervisorError`] if the project does not exist in SQLite or active state,
     /// or if reloading remaining services fails.
-    pub fn stop_project(&mut self, project_id: i64) -> Result<ProjectRuntimeState, SupervisorError> {
+    pub fn stop_project(
+        &mut self,
+        project_id: i64,
+    ) -> Result<ProjectRuntimeState, SupervisorError> {
         let removed = self.active_projects.remove(&project_id);
         let project = match removed {
             Some(active) => active,
@@ -458,9 +466,7 @@ impl ProcessSupervisor {
                 )?;
             }
             DbWebUiTool::Adminer => {
-                let script_name = adminer_script
-                    .as_deref()
-                    .unwrap_or("adminer.php");
+                let script_name = adminer_script.as_deref().unwrap_or("adminer.php");
                 write_adminer_wrapper(&install_dir, script_name, &instances)?;
             }
         }
@@ -634,9 +640,9 @@ impl ProcessSupervisor {
 
         let drop_result = match engine {
             DbEngine::Mysql | DbEngine::Mariadb => {
-                let result = self
-                    .mysql
-                    .drop_database(&self.config, engine, &version, port, &db_name);
+                let result =
+                    self.mysql
+                        .drop_database(&self.config, engine, &version, port, &db_name);
                 self.mysql.prune_unused(&self.active_projects);
                 result
             }
@@ -776,11 +782,8 @@ impl ProcessSupervisor {
                 }
                 DbWebUiTool::Adminer => {
                     if let Some(script_name) = &active.adminer_script {
-                        let _ = write_adminer_wrapper(
-                            &active.document_root,
-                            script_name,
-                            &instances,
-                        );
+                        let _ =
+                            write_adminer_wrapper(&active.document_root, script_name, &instances);
                     }
                 }
             }
@@ -818,12 +821,10 @@ impl ProcessSupervisor {
         let ini_path = ensure_php_ini(&self.config.phlox_dir, php_version)?;
         let pid_path = php_fpm_pid_path(&run_dir, php_version);
         let log_path = php_fpm_log_path(&self.config.phlox_dir, php_version);
-        let (stdout_stdio, stderr_stdio) =
-            open_log_stdio(&log_path, LogRotationPolicy::default()).map_err(|source| {
-                SupervisorError::Io {
-                    path: log_path.clone(),
-                    source,
-                }
+        let (stdout_stdio, stderr_stdio) = open_log_stdio(&log_path, LogRotationPolicy::default())
+            .map_err(|source| SupervisorError::Io {
+                path: log_path.clone(),
+                source,
             })?;
         let conf_path = self
             .config
@@ -883,7 +884,8 @@ impl ProcessSupervisor {
             return Err(err);
         }
 
-        self.php_fpm_masters.insert(php_version.to_string(), process);
+        self.php_fpm_masters
+            .insert(php_version.to_string(), process);
 
         Ok(())
     }
@@ -941,7 +943,10 @@ impl ProcessSupervisor {
                 document_root: project.document_root(),
                 php_fpm_socket: php_fpm_socket_path(&run_dir, &project.php_version),
                 mysql_socket: project_mysql_socket_path(&run_dir, project),
-                php_error_log: Some(project_error_log_path(&self.config.phlox_dir, &project.slug)),
+                php_error_log: Some(project_error_log_path(
+                    &self.config.phlox_dir,
+                    &project.slug,
+                )),
             })
             .collect();
 
@@ -975,12 +980,10 @@ impl ProcessSupervisor {
         remove_file_if_exists(&pid_path);
 
         let log_path = httpd_log_path(&self.config.phlox_dir);
-        let (stdout_stdio, stderr_stdio) =
-            open_log_stdio(&log_path, LogRotationPolicy::default()).map_err(|source| {
-                SupervisorError::Io {
-                    path: log_path.clone(),
-                    source,
-                }
+        let (stdout_stdio, stderr_stdio) = open_log_stdio(&log_path, LogRotationPolicy::default())
+            .map_err(|source| SupervisorError::Io {
+                path: log_path.clone(),
+                source,
             })?;
 
         let tracked_pid = tracked_pid_path(&self.config.run_dir(), "httpd");
@@ -1132,12 +1135,10 @@ impl ProcessSupervisor {
         write_text_file(&bootstrap_path, &bootstrap_text)?;
 
         let log_path = caddy_log_path(&self.config.phlox_dir);
-        let (stdout_stdio, stderr_stdio) =
-            open_log_stdio(&log_path, LogRotationPolicy::default()).map_err(|source| {
-                SupervisorError::Io {
-                    path: log_path.clone(),
-                    source,
-                }
+        let (stdout_stdio, stderr_stdio) = open_log_stdio(&log_path, LogRotationPolicy::default())
+            .map_err(|source| SupervisorError::Io {
+                path: log_path.clone(),
+                source,
             })?;
 
         let tracked_pid = tracked_pid_path(&self.config.run_dir(), "caddy");
@@ -1168,7 +1169,11 @@ impl ProcessSupervisor {
 
         let mut process = ManagedProcess::new("caddy", child, vec![tracked_pid]);
 
-        if let Err(err) = wait_for_caddy_admin(&mut process, &self.caddy_client, &self.config.caddy_admin_addr) {
+        if let Err(err) = wait_for_caddy_admin(
+            &mut process,
+            &self.caddy_client,
+            &self.config.caddy_admin_addr,
+        ) {
             process.stop(DEFAULT_STOP_GRACE_PERIOD);
             return Err(err);
         }
@@ -1273,7 +1278,9 @@ impl ProcessSupervisor {
     fn resolve_httpd_binary(&self) -> Result<(PathBuf, PathBuf), SupervisorError> {
         let httpd_root = self.config.runtimes_dir.join("httpd");
 
-        if let Some(found) = find_installed_runtime(&self.config.runtimes_dir, RuntimeKind::Httpd, "bin/httpd") {
+        if let Some(found) =
+            find_installed_runtime(&self.config.runtimes_dir, RuntimeKind::Httpd, "bin/httpd")
+        {
             return Ok(found);
         }
 
@@ -1310,9 +1317,7 @@ impl ProcessSupervisor {
         match select_compatible_php_version(&installed, &catalog_versions) {
             PhpSelection::Installed(version) => Ok(version),
             PhpSelection::NeedsDownload(recommended) => Err(SupervisorError::MissingRuntime {
-                runtime: format!(
-                    "compatible PHP 7.4-8.4 (recommended PHP {recommended})"
-                ),
+                runtime: format!("compatible PHP 7.4-8.4 (recommended PHP {recommended})"),
                 expected_dir: self.config.runtimes_dir.join(RuntimeKind::Php.as_str()),
             }),
             PhpSelection::Unavailable => Err(SupervisorError::MissingRuntime {
@@ -1593,7 +1598,10 @@ fn wait_for_unix_socket(
 
     Err(SupervisorError::ReadyTimeout {
         service: process.label().to_string(),
-        detail: format!("socket {} did not become connectable", socket_path.display()),
+        detail: format!(
+            "socket {} did not become connectable",
+            socket_path.display()
+        ),
     })
 }
 

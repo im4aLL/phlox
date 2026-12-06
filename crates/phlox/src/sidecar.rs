@@ -89,17 +89,38 @@ impl SidecarDaemon {
         daemon_bin: PathBuf,
         socket_path: PathBuf,
     ) -> Result<(Self, DaemonStatus), SidecarError> {
-        let child = Command::new(&daemon_bin)
+        Self::spawn_with_binary_and_env::<&str, &str, _>(daemon_bin, socket_path, [])
+    }
+
+    /// Spawns `daemon_bin` configured for `socket_path` with additional environment variables and
+    /// waits for a successful status handshake.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SidecarError`] if spawning fails, the child exits early, or handshake times out.
+    pub fn spawn_with_binary_and_env<K, V, I>(
+        daemon_bin: PathBuf,
+        socket_path: PathBuf,
+        envs: I,
+    ) -> Result<(Self, DaemonStatus), SidecarError>
+    where
+        K: AsRef<std::ffi::OsStr>,
+        V: AsRef<std::ffi::OsStr>,
+        I: IntoIterator<Item = (K, V)>,
+    {
+        let mut command = Command::new(&daemon_bin);
+        command
             .arg("--socket")
             .arg(&socket_path)
+            .envs(envs)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .map_err(|source| SidecarError::Spawn {
-                path: daemon_bin,
-                source,
-            })?;
+            .stderr(Stdio::inherit());
+
+        let child = command.spawn().map_err(|source| SidecarError::Spawn {
+            path: daemon_bin,
+            source,
+        })?;
 
         let client = IpcClient::new(socket_path.clone());
         let mut sidecar = Self {

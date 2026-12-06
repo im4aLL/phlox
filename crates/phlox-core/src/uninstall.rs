@@ -280,7 +280,10 @@ impl UninstallPlan {
                         self.setup_platform.display_name()
                     )
                 } else {
-                    format!("Remove {} and reload OS DNS resolver.", dns_removals.join(", "))
+                    format!(
+                        "Remove {} and reload OS DNS resolver.",
+                        dns_removals.join(", ")
+                    )
                 },
                 detected: !dns_removals.is_empty(),
                 requires_elevation: !dns_removals.is_empty(),
@@ -327,7 +330,11 @@ impl UninstallPlan {
 
         for removal in &self.privileged_file_removals {
             let target = removal.absolute_path();
-            let _ = writeln!(script, "rm -f {}", shell_quote(&target.display().to_string()));
+            let _ = writeln!(
+                script,
+                "rm -f {}",
+                shell_quote(&target.display().to_string())
+            );
         }
 
         if let Some(hosts_plan) = &self.hosts_cleanup {
@@ -391,7 +398,10 @@ impl UninstallPlan {
                 let _ = writeln!(guide, "sudo systemctl restart systemd-resolved");
             }
             SetupPlatform::Linux(LinuxDnsBackend::NetworkManagerDnsmasq) => {
-                let _ = writeln!(guide, "sudo rm -f /{LINUX_NETWORK_MANAGER_DNSMASQ_REL_PATH}");
+                let _ = writeln!(
+                    guide,
+                    "sudo rm -f /{LINUX_NETWORK_MANAGER_DNSMASQ_REL_PATH}"
+                );
                 let _ = writeln!(guide, "sudo systemctl reload NetworkManager");
             }
         }
@@ -1420,8 +1430,11 @@ mod tests {
         let home = ws.join("home");
         let phlox_dir = home.join(".phlox");
         fs::create_dir_all(sysroot.join("etc/resolver")).expect("create resolver dir");
-        fs::write(sysroot.join(MACOS_RESOLVER_REL_PATH), "nameserver 127.0.0.1\n")
-            .expect("write resolver");
+        fs::write(
+            sysroot.join(MACOS_RESOLVER_REL_PATH),
+            "nameserver 127.0.0.1\n",
+        )
+        .expect("write resolver");
         fs::create_dir_all(&phlox_dir).expect("create phlox_dir");
 
         let config = UninstallConfig {

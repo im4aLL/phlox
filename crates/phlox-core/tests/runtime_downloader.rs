@@ -365,7 +365,10 @@ fn downloads_verifies_and_extracts_php_caddy_and_httpd_from_catalog() {
             .output()
             .expect("execute extracted php script");
         assert!(output.status.success());
-        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "PHP-8.4.23-cli");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).trim(),
+            "PHP-8.4.23-cli"
+        );
     }
 
     // Re-installing an already-installed runtime short-circuits directly to Ready.
@@ -582,14 +585,38 @@ fn enforces_checksum_policy_for_unpinned_artifacts() {
 #[test]
 fn downloads_verifies_and_extracts_mysql_and_mariadb_from_catalog() {
     let mysql_archive = build_tar_gz(&[
-        ("mysql-8.4.13.1-macos15-arm64/bin/mysqld", b"#!/bin/sh\necho mysqld\n", 0o755),
-        ("mysql-8.4.13.1-macos15-arm64/bin/mysql", b"#!/bin/sh\necho mysql\n", 0o755),
+        (
+            "mysql-8.4.13.1-macos15-arm64/bin/mysqld",
+            b"#!/bin/sh\necho mysqld\n",
+            0o755,
+        ),
+        (
+            "mysql-8.4.13.1-macos15-arm64/bin/mysql",
+            b"#!/bin/sh\necho mysql\n",
+            0o755,
+        ),
     ]);
     let mariadb_archive = build_tar_gz(&[
-        ("mariadb-11.8.10-linux-x86_64/bin/mariadbd", b"#!/bin/sh\necho mariadbd\n", 0o755),
-        ("mariadb-11.8.10-linux-x86_64/bin/mysqld", b"#!/bin/sh\necho mysqld\n", 0o755),
-        ("mariadb-11.8.10-linux-x86_64/bin/mariadb", b"#!/bin/sh\necho mariadb\n", 0o755),
-        ("mariadb-11.8.10-linux-x86_64/bin/mysql", b"#!/bin/sh\necho mysql\n", 0o755),
+        (
+            "mariadb-11.8.10-linux-x86_64/bin/mariadbd",
+            b"#!/bin/sh\necho mariadbd\n",
+            0o755,
+        ),
+        (
+            "mariadb-11.8.10-linux-x86_64/bin/mysqld",
+            b"#!/bin/sh\necho mysqld\n",
+            0o755,
+        ),
+        (
+            "mariadb-11.8.10-linux-x86_64/bin/mariadb",
+            b"#!/bin/sh\necho mariadb\n",
+            0o755,
+        ),
+        (
+            "mariadb-11.8.10-linux-x86_64/bin/mysql",
+            b"#!/bin/sh\necho mysql\n",
+            0o755,
+        ),
     ]);
 
     let mysql_sha = sha256_hex(&mysql_archive);
@@ -856,7 +883,10 @@ fn downloads_verifies_and_extracts_phpmyadmin_and_adminer_from_catalog() {
         runtimes_root.join("phpmyadmin/5.2.3")
     );
     assert!(installed_pma.binaries["index.php"].is_file());
-    assert!(installed_pma.install_dir.join("config.sample.inc.php").is_file());
+    assert!(installed_pma
+        .install_dir
+        .join("config.sample.inc.php")
+        .is_file());
     assert!(manager.is_installed(RuntimeKind::PhpMyAdmin, "5.2.3", "linux-x86_64"));
 
     let installed_adminer = manager
@@ -1053,8 +1083,11 @@ fn inspects_installed_runtimes_and_uninstalls_only_unused_versions() {
     std::os::unix::fs::symlink("2.11.3/composer.phar", composer_phar_path(&root))
         .expect("create composer symlink");
     #[cfg(not(unix))]
-    fs::copy(composer_new.join("composer.phar"), composer_phar_path(&root))
-        .expect("copy composer phar");
+    fs::copy(
+        composer_new.join("composer.phar"),
+        composer_phar_path(&root),
+    )
+    .expect("copy composer phar");
 
     let projects = vec![Project {
         id: 1,
@@ -1082,7 +1115,10 @@ fn inspects_installed_runtimes_and_uninstalls_only_unused_versions() {
     assert_eq!(php84_info.disk_usage_bytes, 1000);
     assert!(php84_info.is_in_use());
     assert_eq!(php84_info.referencing_projects.len(), 1);
-    assert_eq!(php84_info.referencing_projects[0].project_name, "Alpha Shop");
+    assert_eq!(
+        php84_info.referencing_projects[0].project_name,
+        "Alpha Shop"
+    );
 
     let php82_info = all
         .iter()

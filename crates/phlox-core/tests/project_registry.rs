@@ -159,12 +159,17 @@ fn crud_persists_across_reopened_database() {
         assert_eq!(fetched.php_version, php_second);
 
         assert!(registry.remove_project(project_id).expect("remove project"));
-        assert!(!registry.remove_project(project_id).expect("remove missing project"));
+        assert!(!registry
+            .remove_project(project_id)
+            .expect("remove missing project"));
     }
 
     // Reopen final time to confirm removal persisted.
     let registry = ProjectRegistry::open(&db_path).expect("reopen registry after remove");
-    assert!(registry.list_projects().expect("list after remove").is_empty());
+    assert!(registry
+        .list_projects()
+        .expect("list after remove")
+        .is_empty());
 }
 
 #[test]
@@ -226,8 +231,14 @@ fn removing_project_never_deletes_files_on_disk() {
     assert!(registry.list_projects().expect("list projects").is_empty());
     assert!(project_dir.is_dir());
     assert!(public_dir.is_dir());
-    assert_eq!(fs::read_to_string(&index_php).expect("read index.php"), "<?php echo 'hello';");
-    assert_eq!(fs::read_to_string(&env_file).expect("read .env"), "APP_ENV=local\n");
+    assert_eq!(
+        fs::read_to_string(&index_php).expect("read index.php"),
+        "<?php echo 'hello';"
+    );
+    assert_eq!(
+        fs::read_to_string(&env_file).expect("read .env"),
+        "APP_ENV=local\n"
+    );
 }
 
 #[test]
@@ -984,7 +995,10 @@ fn validates_postgres_versions_and_persists_ports_avoiding_5432() {
         let registry =
             ProjectRegistry::open_with_target(&db_path, "macos-aarch64").expect("open registry");
 
-        assert_eq!(registry.available_postgres_versions(), &["18.7.0", "17.12.0"]);
+        assert_eq!(
+            registry.available_postgres_versions(),
+            &["18.7.0", "17.12.0"]
+        );
 
         let created = registry
             .add_project(NewProject {

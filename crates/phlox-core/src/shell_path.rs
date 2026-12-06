@@ -524,7 +524,10 @@ mod tests {
 
     #[test]
     fn detects_shells_from_env_and_platform_defaults() {
-        assert_eq!(detect_shell_with_os(Some("/bin/zsh"), false), ShellKind::Zsh);
+        assert_eq!(
+            detect_shell_with_os(Some("/bin/zsh"), false),
+            ShellKind::Zsh
+        );
         assert_eq!(
             detect_shell_with_os(Some("/usr/local/bin/bash"), true),
             ShellKind::Bash
@@ -536,7 +539,10 @@ mod tests {
         assert_eq!(detect_shell_with_os(Some("FISH"), false), ShellKind::Fish);
         assert_eq!(detect_shell_with_os(None, true), ShellKind::Zsh);
         assert_eq!(detect_shell_with_os(None, false), ShellKind::Bash);
-        assert_eq!(detect_shell_with_os(Some("/bin/tcsh"), true), ShellKind::Zsh);
+        assert_eq!(
+            detect_shell_with_os(Some("/bin/tcsh"), true),
+            ShellKind::Zsh
+        );
         assert_eq!(
             detect_shell_with_os(Some("/bin/tcsh"), false),
             ShellKind::Bash

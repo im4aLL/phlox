@@ -563,7 +563,9 @@ mod tests {
         assert!(!machine.is_window_hidden());
         assert!(!machine.is_close_allowed());
         assert_eq!(
-            machine.quit_confirmation().map(|c| c.running_projects.len()),
+            machine
+                .quit_confirmation()
+                .map(|c| c.running_projects.len()),
             Some(2)
         );
 
@@ -583,7 +585,10 @@ mod tests {
         // Trigger Quit a third time and confirm shutdown.
         let _ = machine.on_quit_requested(&running);
         let confirm_effects = machine.on_quit_confirmed();
-        assert_eq!(confirm_effects, vec![WindowLifecycleEffect::ShutdownAndClose]);
+        assert_eq!(
+            confirm_effects,
+            vec![WindowLifecycleEffect::ShutdownAndClose]
+        );
         assert!(machine.is_close_allowed());
         assert!(machine.quit_confirmation().is_none());
     }
@@ -602,7 +607,9 @@ mod tests {
         assert_eq!(effects, vec![WindowLifecycleEffect::CancelClose]);
         assert!(!machine.is_close_allowed());
         assert_eq!(
-            machine.quit_confirmation().map(|c| c.running_projects.len()),
+            machine
+                .quit_confirmation()
+                .map(|c| c.running_projects.len()),
             Some(1)
         );
 

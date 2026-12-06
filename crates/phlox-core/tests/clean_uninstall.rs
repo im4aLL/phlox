@@ -66,10 +66,7 @@ impl TempWorkspace {
     fn new(label: &str) -> Self {
         static NEXT_ID: AtomicU64 = AtomicU64::new(1);
         let id = NEXT_ID.fetch_add(1, Ordering::SeqCst);
-        let path = PathBuf::from(format!(
-            "/tmp/phx-cu-{label}-{}-{id}",
-            std::process::id()
-        ));
+        let path = PathBuf::from(format!("/tmp/phx-cu-{label}-{}-{id}", std::process::id()));
         let _ = fs::remove_dir_all(&path);
         fs::create_dir_all(&path).expect("create temp workspace");
         Self { path }
@@ -238,14 +235,19 @@ fn macos_clean_uninstall_removes_all_phlox_artifacts_and_preserves_user_files() 
     assert!(!cleaned_hosts.contains("myapp.local"));
     assert!(!cleaned_hosts.contains("shop.dev"));
     assert_eq!(cleaned_hosts, base_hosts);
-    assert_eq!(report.hosts_domains_removed, vec!["myapp.local", "shop.dev"]);
+    assert_eq!(
+        report.hosts_domains_removed,
+        vec!["myapp.local", "shop.dev"]
+    );
 
     // Verify OS CA & Firefox NSS removal commands were invoked.
     let calls = runner.recorded();
     assert!(calls.iter().any(|(prog, args)| {
         prog == "security"
             && args.first().map(String::as_str) == Some("remove-trusted-cert")
-            && args.iter().any(|arg| arg == &ca_cert_path.display().to_string())
+            && args
+                .iter()
+                .any(|arg| arg == &ca_cert_path.display().to_string())
     }));
     assert!(calls.iter().any(|(prog, args)| {
         prog == "security"
@@ -375,9 +377,9 @@ fn linux_clean_uninstall_removes_dns_ca_stores_and_uses_pkexec() {
     assert!(calls
         .iter()
         .any(|(p, a)| p == "update-ca-trust" && a == &["extract"]));
-    assert!(calls.iter().any(|(p, a)| {
-        p == "certutil" && a.first().map(String::as_str) == Some("-D")
-    }));
+    assert!(calls
+        .iter()
+        .any(|(p, a)| { p == "certutil" && a.first().map(String::as_str) == Some("-D") }));
 }
 
 #[test]

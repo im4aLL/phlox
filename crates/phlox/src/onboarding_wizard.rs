@@ -534,10 +534,7 @@ impl OnboardingWizard {
             if setup.status().is_dns_ready() {
                 ui.colored_label(
                     COLOR_OK,
-                    format!(
-                        "Configured ({})",
-                        setup.status().dns_config_path.display()
-                    ),
+                    format!("Configured ({})", setup.status().dns_config_path.display()),
                 );
             } else {
                 ui.colored_label(
@@ -675,10 +672,7 @@ impl OnboardingWizard {
             } else {
                 ui.colored_label(
                     COLOR_WARN,
-                    format!(
-                        "Shims not installed yet in {}",
-                        bin_dir.display()
-                    ),
+                    format!("Shims not installed yet in {}", bin_dir.display()),
                 );
             }
         });
@@ -1036,13 +1030,8 @@ mod tests {
         assert_eq!(wizard.state().status, OnboardingStatus::Completed);
 
         // Restarting Phlox with the same ~/.phlox stays dismissed, while open() reopens manually.
-        let mut restarted = OnboardingWizard::with_paths(
-            phlox_dir,
-            home,
-            true,
-            ShellKind::Zsh,
-            Some(fake_shim),
-        );
+        let mut restarted =
+            OnboardingWizard::with_paths(phlox_dir, home, true, ShellKind::Zsh, Some(fake_shim));
         assert!(!restarted.is_open());
         assert!(restarted.shims_installed());
 
@@ -1079,13 +1068,7 @@ mod tests {
         assert!(!wizard.is_open());
         assert_eq!(wizard.state().status, OnboardingStatus::Skipped);
 
-        let restarted = OnboardingWizard::with_paths(
-            phlox_dir,
-            home,
-            false,
-            ShellKind::Bash,
-            None,
-        );
+        let restarted = OnboardingWizard::with_paths(phlox_dir, home, false, ShellKind::Bash, None);
         assert!(!restarted.is_open());
         assert_eq!(restarted.state().status, OnboardingStatus::Skipped);
     }

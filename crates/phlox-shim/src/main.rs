@@ -96,9 +96,7 @@ fn print_usage() {
     println!("phlox-shim {}", env!("CARGO_PKG_VERSION"));
     println!("Phlox home directory: {phlox_dir}");
     println!("Supported multi-call symlinks: php, composer, mysql, psql");
-    println!(
-        "Testing overrides: --phlox-shim-tool=<tool> or {PHLOX_SHIM_TOOL_ENV}=<tool>"
-    );
+    println!("Testing overrides: --phlox-shim-tool=<tool> or {PHLOX_SHIM_TOOL_ENV}=<tool>");
 }
 
 /// Replaces the current process with `plan` on Unix, or spawns and forwards exit status elsewhere.
@@ -188,9 +186,7 @@ fn main() -> ExitCode {
             let plan = match resolve_shim_execution(tool, &args, &ctx) {
                 Ok(plan) => plan,
                 Err(ShimError::HostBinaryNotFound { tool }) => {
-                    eprintln!(
-                        "phlox-shim: `{tool}` not found on host PATH (outside ~/.phlox/bin)"
-                    );
+                    eprintln!("phlox-shim: `{tool}` not found on host PATH (outside ~/.phlox/bin)");
                     return ExitCode::from(127);
                 }
                 Err(err) => {
@@ -212,7 +208,10 @@ mod tests {
     fn dispatches_flag_then_argv0_then_env_and_rejects_unknown_tools() {
         let flag_mode = parse_dispatch_mode(
             Some(OsStr::new("phlox-shim")),
-            &[OsString::from("--phlox-shim-tool=php"), OsString::from("-v")],
+            &[
+                OsString::from("--phlox-shim-tool=php"),
+                OsString::from("-v"),
+            ],
             None,
         )
         .expect("flag dispatch");

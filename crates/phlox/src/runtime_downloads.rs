@@ -114,10 +114,8 @@ impl RuntimeDownloadController {
             loop {
                 match rx.try_recv() {
                     Ok(progress) => {
-                        let is_terminal = matches!(
-                            progress.phase,
-                            DownloadPhase::Ready | DownloadPhase::Failed
-                        );
+                        let is_terminal =
+                            matches!(progress.phase, DownloadPhase::Ready | DownloadPhase::Failed);
                         job.latest = progress;
 
                         if is_terminal {
@@ -312,7 +310,10 @@ impl RuntimeDownloadController {
                     ui.separator();
 
                     let Some(version) = self.latest_available_version(kind) else {
-                        ui.small(format!("{}: unavailable on this target", kind.display_name()));
+                        ui.small(format!(
+                            "{}: unavailable on this target",
+                            kind.display_name()
+                        ));
                         continue;
                     };
 

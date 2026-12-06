@@ -116,7 +116,10 @@ impl ManagedDns {
             Ok(responder) => {
                 append_daemon_log(
                     phlox_dir,
-                    &format!("embedded DNS responder listening on {}", responder.listen_addr()),
+                    &format!(
+                        "embedded DNS responder listening on {}",
+                        responder.listen_addr()
+                    ),
                 );
                 Self {
                     responder: Some(responder),
@@ -124,7 +127,8 @@ impl ManagedDns {
                 }
             }
             Err(err) => {
-                let message = format!("embedded DNS responder failed to start on {bind_addr}: {err}");
+                let message =
+                    format!("embedded DNS responder failed to start on {bind_addr}: {err}");
                 eprintln!("phloxd: {message}");
                 append_daemon_log(phlox_dir, &message);
                 Self {
@@ -380,43 +384,43 @@ impl DaemonServer {
                     startup_recovery: self.startup_recovery.clone(),
                 })
             }
-            IpcRequest::StartProject { project_id } => self.with_supervisor(|supervisor| {
-                match supervisor.start_project(project_id) {
+            IpcRequest::StartProject { project_id } => {
+                self.with_supervisor(|supervisor| match supervisor.start_project(project_id) {
                     Ok(state) => IpcResponse::ProjectState(state),
                     Err(err) => IpcResponse::Error {
                         message: err.to_string(),
                     },
-                }
-            }),
-            IpcRequest::StopProject { project_id } => self.with_supervisor(|supervisor| {
-                match supervisor.stop_project(project_id) {
+                })
+            }
+            IpcRequest::StopProject { project_id } => {
+                self.with_supervisor(|supervisor| match supervisor.stop_project(project_id) {
                     Ok(state) => IpcResponse::ProjectState(state),
                     Err(err) => IpcResponse::Error {
                         message: err.to_string(),
                     },
-                }
-            }),
-            IpcRequest::RestartProject { project_id } => self.with_supervisor(|supervisor| {
-                match supervisor.restart_project(project_id) {
+                })
+            }
+            IpcRequest::RestartProject { project_id } => {
+                self.with_supervisor(|supervisor| match supervisor.restart_project(project_id) {
                     Ok(state) => IpcResponse::ProjectState(state),
                     Err(err) => IpcResponse::Error {
                         message: err.to_string(),
                     },
-                }
-            }),
-            IpcRequest::ListProjectStates => self.with_supervisor(|supervisor| {
-                IpcResponse::ProjectStates {
+                })
+            }
+            IpcRequest::ListProjectStates => {
+                self.with_supervisor(|supervisor| IpcResponse::ProjectStates {
                     projects: supervisor.list_project_states(),
-                }
-            }),
-            IpcRequest::ReloadPhp { php_version } => self.with_supervisor(|supervisor| {
-                match supervisor.reload_php(&php_version) {
+                })
+            }
+            IpcRequest::ReloadPhp { php_version } => {
+                self.with_supervisor(|supervisor| match supervisor.reload_php(&php_version) {
                     Ok(status) => IpcResponse::PhpReloaded(status),
                     Err(err) => IpcResponse::Error {
                         message: err.to_string(),
                     },
-                }
-            }),
+                })
+            }
             IpcRequest::DropProjectDatabase { project_id } => self.with_supervisor(|supervisor| {
                 match supervisor.drop_project_database(project_id) {
                     Ok(status) => IpcResponse::DatabaseDropped(status),

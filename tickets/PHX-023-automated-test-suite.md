@@ -1,6 +1,6 @@
 # PHX-023 - Automated Test Suite
 
-- **Status:** `Todo`
+- **Status:** `Done`
 - **Milestone:** Milestone 6 - Onboarding, Uninstall, Tests & Packaging
 
 ## Summary

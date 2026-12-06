@@ -264,12 +264,11 @@ impl IpcClient {
         request: &IpcRequest,
         timeout: Duration,
     ) -> Result<IpcResponse, IpcError> {
-        let mut stream = UnixStream::connect(&self.socket_path).map_err(|source| {
-            IpcError::Connect {
+        let mut stream =
+            UnixStream::connect(&self.socket_path).map_err(|source| IpcError::Connect {
                 path: self.socket_path.clone(),
                 source,
-            }
-        })?;
+            })?;
 
         stream.set_read_timeout(Some(timeout))?;
         stream.set_write_timeout(Some(timeout))?;
@@ -508,8 +507,7 @@ mod tests {
 
         for request in requests {
             let encoded = serde_json::to_string(&request).expect("serialize request");
-            let decoded: IpcRequest =
-                serde_json::from_str(&encoded).expect("deserialize request");
+            let decoded: IpcRequest = serde_json::from_str(&encoded).expect("deserialize request");
 
             assert_eq!(decoded, request);
         }

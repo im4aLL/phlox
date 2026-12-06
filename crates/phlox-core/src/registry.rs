@@ -39,6 +39,9 @@ pub struct ProjectRegistry {
     allowed_postgres_versions: Vec<String>,
 }
 
+/// Validated and normalized `(db_engine, db_version, db_name)` tuple for a project.
+type ResolvedDbConfig = (Option<String>, Option<String>, Option<String>);
+
 impl ProjectRegistry {
     /// Opens or creates the SQLite project registry at the default path (`~/.phlox/phlox.db`
     /// or `PHLOX_DB_PATH` if set).
@@ -320,11 +323,7 @@ impl ProjectRegistry {
     /// Returns [`RegistryError::ProjectNotFound`] if no project matches `id`,
     /// [`RegistryError::InvalidProtocol`] if `protocol` is invalid, or [`RegistryError::Sqlite`]
     /// if the update fails.
-    pub fn set_project_protocol(
-        &self,
-        id: i64,
-        protocol: &str,
-    ) -> Result<Project, RegistryError> {
+    pub fn set_project_protocol(&self, id: i64, protocol: &str) -> Result<Project, RegistryError> {
         if self.get_project(id)?.is_none() {
             return Err(RegistryError::ProjectNotFound(id));
         }
@@ -509,7 +508,7 @@ impl ProjectRegistry {
         raw_version: Option<&str>,
         raw_db_name: Option<&str>,
         slug: &str,
-    ) -> Result<(Option<String>, Option<String>, Option<String>), RegistryError> {
+    ) -> Result<ResolvedDbConfig, RegistryError> {
         let Some(engine) = normalize_db_engine(raw_engine)? else {
             return Ok((None, None, None));
         };
@@ -653,7 +652,10 @@ impl ProjectRegistry {
     }
 
     /// Generates a unique slug and corresponding non-reserved default `.test` domain for a new project.
-    fn allocate_unique_slug_and_domain(&self, name: &str) -> Result<(String, String), RegistryError> {
+    fn allocate_unique_slug_and_domain(
+        &self,
+        name: &str,
+    ) -> Result<(String, String), RegistryError> {
         let base_slug = slugify(name);
         let mut suffix: u32 = 1;
 
@@ -806,12 +808,13 @@ fn allocate_free_db_port(
     excluded.insert(engine.default_host_port());
 
     for _ in 0..EPHEMERAL_PORT_MAX_ATTEMPTS {
-        let listener =
-            TcpListener::bind(("127.0.0.1", 0)).map_err(|err| RegistryError::PortAllocationFailed {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(|err| {
+            RegistryError::PortAllocationFailed {
                 engine: engine.as_str().to_string(),
                 version: version.to_string(),
                 reason: err.to_string(),
-            })?;
+            }
+        })?;
         let candidate = listener
             .local_addr()
             .map_err(|err| RegistryError::PortAllocationFailed {

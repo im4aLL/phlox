@@ -9,10 +9,9 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui;
 use phlox_core::{
-    apply_uninstall_plan_to_root, build_uninstall_plan, execute_uninstall_plan,
-    resolve_phlox_dir, resolve_socket_path, CommandRunner, SystemCommandRunner,
-    UninstallChecklistItem, UninstallConfig, UninstallPlan, UninstallReport,
-    PROJECT_FILES_PRESERVED_NOTICE,
+    apply_uninstall_plan_to_root, build_uninstall_plan, execute_uninstall_plan, resolve_phlox_dir,
+    resolve_socket_path, CommandRunner, SystemCommandRunner, UninstallChecklistItem,
+    UninstallConfig, UninstallPlan, UninstallReport, PROJECT_FILES_PRESERVED_NOTICE,
 };
 
 /// Color used for positive/safe reassurance and completed steps.
@@ -127,7 +126,9 @@ impl UninstallModal {
 
     /// Returns the copyable Markdown **Clean Uninstall Guide** for the current plan, if available.
     pub fn manual_guide(&self) -> Option<String> {
-        self.plan.as_ref().map(UninstallPlan::render_uninstall_guide)
+        self.plan
+            .as_ref()
+            .map(UninstallPlan::render_uninstall_guide)
     }
 
     /// Returns the completion [`UninstallReport`] after Clean Uninstall has finished.
@@ -196,11 +197,7 @@ impl UninstallModal {
     /// and [`CommandRunner`] (intended for automated UI tests).
     ///
     /// Refuses to execute unless [`Self::can_execute`] is `true`.
-    pub fn execute_confirmed_to_root(
-        &mut self,
-        root: &Path,
-        runner: &dyn CommandRunner,
-    ) -> bool {
+    pub fn execute_confirmed_to_root(&mut self, root: &Path, runner: &dyn CommandRunner) -> bool {
         if !self.confirmed {
             self.last_error = Some(
                 "Please check the confirmation box before running Clean Uninstall.".to_string(),

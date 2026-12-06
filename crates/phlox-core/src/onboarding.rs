@@ -133,11 +133,10 @@ pub fn save_onboarding_state(
     let path = onboarding_state_path(phlox_dir);
     ensure_parent_dir(&path)?;
 
-    let mut json =
-        serde_json::to_string_pretty(state).map_err(|source| OnboardingError::Json {
-            path: path.clone(),
-            source,
-        })?;
+    let mut json = serde_json::to_string_pretty(state).map_err(|source| OnboardingError::Json {
+        path: path.clone(),
+        source,
+    })?;
     json.push('\n');
 
     fs::write(&path, json).map_err(|source| OnboardingError::WriteFile { path, source })
@@ -239,12 +238,8 @@ mod tests {
     fn completing_and_skipping_persist_and_suppress_auto_open() {
         let phlox_dir = temp_phlox_dir("persist");
 
-        let completed = mark_onboarding_completed(
-            &phlox_dir,
-            vec!["zsh".to_string()],
-            true,
-        )
-        .expect("mark completed");
+        let completed = mark_onboarding_completed(&phlox_dir, vec!["zsh".to_string()], true)
+            .expect("mark completed");
         assert!(!completed.should_auto_open());
         assert!(completed.is_dismissed());
         assert!(completed.updated_at_unix_secs.is_some());

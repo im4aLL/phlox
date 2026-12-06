@@ -486,12 +486,7 @@ pub fn list_log_sources(phlox_dir: &Path, projects: &[Project]) -> Vec<LogSource
 }
 
 /// Computes active size and total size (including rotated backups) for one [`LogSource`].
-fn build_log_source(
-    category: LogCategory,
-    id: String,
-    label: String,
-    path: PathBuf,
-) -> LogSource {
+fn build_log_source(category: LogCategory, id: String, label: String, path: PathBuf) -> LogSource {
     let (exists, size_bytes) = match fs::metadata(&path) {
         Ok(meta) => (true, meta.len()),
         Err(_) => (false, 0),
@@ -835,7 +830,13 @@ mod tests {
         assert!(blog_source.exists);
         assert!(blog_source.size_bytes > 0);
 
-        for expected_service in ["phloxd", "caddy", "httpd", "php-fpm-8.4.23", "mysql-8.4.13.1"] {
+        for expected_service in [
+            "phloxd",
+            "caddy",
+            "httpd",
+            "php-fpm-8.4.23",
+            "mysql-8.4.13.1",
+        ] {
             assert!(
                 sources
                     .iter()

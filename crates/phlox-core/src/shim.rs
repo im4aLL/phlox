@@ -548,12 +548,18 @@ fn plan_mysql(
         let socket_path = db_socket_path(&run_dir, engine.as_str(), &version);
 
         if socket_path.exists() {
-            args.push(OsString::from(format!("--socket={}", socket_path.display())));
+            args.push(OsString::from(format!(
+                "--socket={}",
+                socket_path.display()
+            )));
         } else if let Some(port) = lookup_db_port_readonly(&ctx.db_path, engine, &version)? {
             args.push(OsString::from(format!("--host={DEFAULT_LOOPBACK_HOST}")));
             args.push(OsString::from(format!("--port={port}")));
         } else {
-            args.push(OsString::from(format!("--socket={}", socket_path.display())));
+            args.push(OsString::from(format!(
+                "--socket={}",
+                socket_path.display()
+            )));
         }
     }
 
@@ -866,10 +872,7 @@ fn user_overrides_mysql_user(user_args: &[OsString]) -> bool {
             break;
         }
 
-        if text == "-u"
-            || text.starts_with("-u")
-            || text == "--user"
-            || text.starts_with("--user=")
+        if text == "-u" || text.starts_with("-u") || text == "--user" || text.starts_with("--user=")
         {
             return true;
         }
@@ -1201,7 +1204,7 @@ mod tests {
             "php",
             Some(joined_path.as_os_str()),
             &[phlox_bin.clone(), shim_dir.clone()],
-            &[shim_exe.clone()],
+            std::slice::from_ref(&shim_exe),
         );
 
         assert_eq!(found, Some(host_bin.join("php")));
@@ -1236,7 +1239,11 @@ mod tests {
 
         for tool in ShimTool::ALL {
             let link = bin_dir.join(tool.as_str());
-            assert!(fs::symlink_metadata(&link).is_ok(), "missing {}", link.display());
+            assert!(
+                fs::symlink_metadata(&link).is_ok(),
+                "missing {}",
+                link.display()
+            );
             assert_eq!(
                 fs::canonicalize(&link).expect("canonical link"),
                 fs::canonicalize(&shim_exe).expect("canonical shim")

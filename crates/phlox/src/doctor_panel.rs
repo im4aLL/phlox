@@ -161,16 +161,16 @@ impl DoctorPanel {
             return;
         };
 
-        let ctx = DoctorContext::from_host_runtime(
+        let ctx = DoctorContext::from_host_runtime(phlox_core::doctor::HostRuntimeSnapshot {
             phlox_dir,
-            self.home_dir.clone(),
+            home_dir: self.home_dir.clone(),
             daemon_connected,
-            daemon_status.cloned(),
-            daemon_error.map(ToOwned::to_owned),
+            daemon_status: daemon_status.cloned(),
+            daemon_error: daemon_error.map(ToOwned::to_owned),
             running_project_count,
-            projects.to_vec(),
-            is_certutil_available(),
-        );
+            projects: projects.to_vec(),
+            certutil_available: is_certutil_available(),
+        });
 
         self.run_with_context(&ctx, &SystemCommandRunner);
     }
@@ -198,10 +198,7 @@ impl DoctorPanel {
         }
 
         if let Some(error) = &self.init_error {
-            ui.colored_label(
-                COLOR_FAIL,
-                format!("Doctor could not initialize: {error}"),
-            );
+            ui.colored_label(COLOR_FAIL, format!("Doctor could not initialize: {error}"));
             return None;
         }
 
@@ -311,7 +308,10 @@ impl DoctorPanel {
         });
 
         if let Some(last_run) = self.last_run {
-            ui.small(format!("Last checked {}s ago", last_run.elapsed().as_secs()));
+            ui.small(format!(
+                "Last checked {}s ago",
+                last_run.elapsed().as_secs()
+            ));
         }
 
         open_uninstall
@@ -386,7 +386,9 @@ pub fn status_color(status: DiagnosticStatus) -> egui::Color32 {
 }
 
 /// Returns an optional quick-action button label and target navigation action for `check`.
-pub fn quick_action_for_check(check: &DiagnosticCheck) -> Option<(&'static str, DoctorPanelAction)> {
+pub fn quick_action_for_check(
+    check: &DiagnosticCheck,
+) -> Option<(&'static str, DoctorPanelAction)> {
     match check.id.as_str() {
         CHECK_ID_DAEMON_SERVICES => Some(("Open Logs", DoctorPanelAction::OpenLogsTab)),
         CHECK_ID_WILDCARD_DNS | CHECK_ID_CA_TRUST if !check.status.is_pass() => {
@@ -563,7 +565,8 @@ mod tests {
     fn panel_runs_checks_auto_expands_failures_and_generates_reports() {
         let temp = TempDir::new();
         let mut ctx = sample_context(&temp);
-        let mut panel = DoctorPanel::with_paths(ctx.phlox_dir.clone(), ctx.ca_config.home_dir.clone());
+        let mut panel =
+            DoctorPanel::with_paths(ctx.phlox_dir.clone(), ctx.ca_config.home_dir.clone());
 
         assert!(panel.is_dirty());
         assert!(panel.report().is_none());

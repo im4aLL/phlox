@@ -9,9 +9,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use phlox_core::{
-    db_data_dir, db_pid_path, db_socket_path, DbEngine, NewProject, ProjectRegistry,
-};
+use phlox_core::{db_data_dir, db_pid_path, db_socket_path, DbEngine, NewProject, ProjectRegistry};
 use phloxd::{DaemonConfig, DaemonConfigOverrides, ProcessSupervisor};
 use serde_json::Value;
 
@@ -35,7 +33,8 @@ impl DbTestHarness {
     /// Creates a new isolated test workspace with short paths under `/tmp` for Unix sockets.
     fn new(label: &str) -> Self {
         let id = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let root = PathBuf::from("/tmp").join(format!("phx-db-{label}-{}-{id}", std::process::id()));
+        let root =
+            PathBuf::from("/tmp").join(format!("phx-db-{label}-{}-{id}", std::process::id()));
         let data_dir = root.join("d");
         let runtimes_dir = root.join("r");
         let db_path = root.join("phlox.db");
@@ -223,7 +222,9 @@ fn supervises_mysql_versions_shares_instances_binds_vhost_sockets_and_persists_p
         let mut supervisor = ProcessSupervisor::new(harness.daemon_config());
 
         // Start project 1 (MySQL 8.4.13.1).
-        supervisor.start_project(app_84_a).expect("start shop-alpha");
+        supervisor
+            .start_project(app_84_a)
+            .expect("start shop-alpha");
 
         let pid_84 = supervisor
             .db_pid(DbEngine::Mysql, "8.4.13.1")
@@ -238,8 +239,8 @@ fn supervises_mysql_versions_shares_instances_binds_vhost_sockets_and_persists_p
         assert!(pid_file_84.exists());
 
         // Verify first-time --initialize-insecure ran on empty datadir.
-        let init_log_84 = fs::read_to_string(datadir_84.join("init-calls.log"))
-            .expect("read mysql 8.4 init log");
+        let init_log_84 =
+            fs::read_to_string(datadir_84.join("init-calls.log")).expect("read mysql 8.4 init log");
         assert_eq!(init_log_84.lines().count(), 1);
         assert!(init_log_84.contains("--initialize-insecure"));
 
@@ -291,18 +292,15 @@ fn supervises_mysql_versions_shares_instances_binds_vhost_sockets_and_persists_p
         // Verify auto-created databases over the Unix socket for both 8.4 projects and the 8.0 project.
         let queries_84 = read_client_queries(&sock_84);
         assert!(queries_84.iter().any(|q| {
-            q["user"] == "root"
-                && q["sql"] == "CREATE DATABASE IF NOT EXISTS `shop_alpha`;"
+            q["user"] == "root" && q["sql"] == "CREATE DATABASE IF NOT EXISTS `shop_alpha`;"
         }));
         assert!(queries_84.iter().any(|q| {
-            q["user"] == "root"
-                && q["sql"] == "CREATE DATABASE IF NOT EXISTS `shop_beta`;"
+            q["user"] == "root" && q["sql"] == "CREATE DATABASE IF NOT EXISTS `shop_beta`;"
         }));
 
         let queries_80 = read_client_queries(&sock_80);
         assert!(queries_80.iter().any(|q| {
-            q["user"] == "root"
-                && q["sql"] == "CREATE DATABASE IF NOT EXISTS `legacy_crm`;"
+            q["user"] == "root" && q["sql"] == "CREATE DATABASE IF NOT EXISTS `legacy_crm`;"
         }));
 
         // Stopping shop-alpha must keep mysqld 8.4 alive because shop-beta still needs it.
@@ -334,7 +332,10 @@ fn supervises_mysql_versions_shares_instances_binds_vhost_sockets_and_persists_p
     restarted.start_project(app_80).expect("restart legacy-crm");
 
     // Assigned ports must remain identical across restarts.
-    assert_eq!(restarted.db_port(DbEngine::Mysql, "8.4.13.1"), Some(port_84));
+    assert_eq!(
+        restarted.db_port(DbEngine::Mysql, "8.4.13.1"),
+        Some(port_84)
+    );
     assert_eq!(restarted.db_port(DbEngine::Mysql, "8.0.46"), Some(port_80));
 
     // Existing datadirs must NOT be re-initialized on restart.
@@ -410,6 +411,22 @@ fn supervises_mariadb_with_install_db_init_socket_and_clean_shutdown() {
     assert_eq!(supervisor.db_pid(DbEngine::Mariadb, "11.8.10"), None);
     assert!(!is_pid_alive(pid));
     assert!(!sock_maria.exists());
+
+    // Restarting MariaDB against the already-initialized datadir must NOT re-run mariadb-install-db
+    // and must reuse the persisted port.
+    let mut restarted = ProcessSupervisor::new(harness.daemon_config());
+    restarted
+        .start_project(maria_project)
+        .expect("restart maria-store");
+    assert_eq!(restarted.db_port(DbEngine::Mariadb, "11.8.10"), Some(port));
+    let init_log = fs::read_to_string(datadir_maria.join("init-calls.log"))
+        .expect("read mariadb init-calls.log");
+    assert_eq!(
+        init_log.lines().count(),
+        1,
+        "mariadb-install-db should not be re-run when datadir is already initialized"
+    );
+    restarted.shutdown_all();
 }
 
 /// Mock `mysqld` / `mariadbd` executable written in Node.js for hermetic supervision tests.
@@ -487,6 +504,7 @@ for (const arg of args) {
 }
 if (!datadir) process.exit(2);
 fs.mkdirSync(datadir, { recursive: true });
+fs.appendFileSync(path.join(datadir, "init-calls.log"), "mariadb-install-db\n");
 fs.writeFileSync(
   path.join(datadir, "initialized.json"),
   JSON.stringify({ tool: "mariadb-install-db", args })

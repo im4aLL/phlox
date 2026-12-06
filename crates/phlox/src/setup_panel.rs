@@ -68,7 +68,9 @@ impl SetupController {
     pub fn with_root(root: PathBuf, platform: SetupPlatform, config: SetupConfig) -> Self {
         let ca_platform = match platform {
             SetupPlatform::MacOs => CaTrustPlatform::MacOs,
-            SetupPlatform::Linux(_) => CaTrustPlatform::Linux(phlox_core::LinuxCaStore::detect(&root)),
+            SetupPlatform::Linux(_) => {
+                CaTrustPlatform::Linux(phlox_core::LinuxCaStore::detect(&root))
+            }
         };
         let ca_config = CaTrustConfig {
             ca_cert_path: caddy_local_ca_cert_path(&root.join(".phlox")),
@@ -148,7 +150,8 @@ impl SetupController {
     /// Re-reads DNS config and local CA trust status using an injectable [`CommandRunner`].
     pub fn refresh_status_with_runner(&mut self, runner: &dyn CommandRunner) {
         self.status = check_setup_status(&self.root, self.platform, &self.config);
-        self.ca_status = check_ca_trust_status(&self.root, self.ca_platform, &self.ca_config, runner);
+        self.ca_status =
+            check_ca_trust_status(&self.root, self.ca_platform, &self.ca_config, runner);
     }
 
     /// Returns the most recently observed [`SetupStatus`].
@@ -214,9 +217,8 @@ impl SetupController {
             match outcome {
                 Ok(()) => {
                     self.last_error = None;
-                    self.last_notice = Some(
-                        "One-time wildcard *.test DNS setup completed.".to_string(),
-                    );
+                    self.last_notice =
+                        Some("One-time wildcard *.test DNS setup completed.".to_string());
                 }
                 Err(err) => {
                     self.last_notice = None;
@@ -232,9 +234,8 @@ impl SetupController {
             match outcome {
                 Ok(()) => {
                     self.ca_last_error = None;
-                    self.ca_last_notice = Some(
-                        "Local Caddy CA trusted in OS and Firefox trust stores.".to_string(),
-                    );
+                    self.ca_last_notice =
+                        Some("Local Caddy CA trusted in OS and Firefox trust stores.".to_string());
                 }
                 Err(err) => {
                     self.ca_last_notice = None;
@@ -311,7 +312,9 @@ impl SetupController {
         &mut self,
         runner: &dyn CommandRunner,
     ) -> Result<(), String> {
-        let plan = self.current_ca_trust_plan().map_err(|err| err.to_string())?;
+        let plan = self
+            .current_ca_trust_plan()
+            .map_err(|err| err.to_string())?;
         execute_ca_trust_plan(&plan, runner).map_err(|err| err.to_string())
     }
 
@@ -330,10 +333,7 @@ impl SetupController {
                         );
                     }
                     Some(dns_status) => {
-                        let msg = dns_status
-                            .error
-                            .as_deref()
-                            .unwrap_or("Responder Stopped");
+                        let msg = dns_status.error.as_deref().unwrap_or("Responder Stopped");
                         ui.colored_label(
                             egui::Color32::from_rgb(218, 54, 51),
                             format!("Responder Error: {msg}"),
@@ -587,10 +587,8 @@ mod tests {
 
     #[test]
     fn syncs_dns_status_and_tracks_configured_state_in_temp_root() {
-        let root = std::env::temp_dir().join(format!(
-            "phlox-gui-setup-test-{}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("phlox-gui-setup-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).expect("create temp root");
 
@@ -617,10 +615,8 @@ mod tests {
 
     #[test]
     fn execute_with_runner_invokes_platform_elevation_wrapper_without_touching_host() {
-        let root = std::env::temp_dir().join(format!(
-            "phlox-gui-setup-exec-{}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("phlox-gui-setup-exec-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).expect("create temp root");
 
@@ -644,10 +640,8 @@ mod tests {
 
     #[test]
     fn tracks_local_ca_trust_status_and_executes_plan_via_mock_runner() {
-        let ws = std::env::temp_dir().join(format!(
-            "phlox-gui-ca-trust-test-{}",
-            std::process::id()
-        ));
+        let ws =
+            std::env::temp_dir().join(format!("phlox-gui-ca-trust-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&ws);
         let root = ws.join("root");
         let home = ws.join("home");

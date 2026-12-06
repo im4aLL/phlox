@@ -436,27 +436,9 @@ impl RuntimeCatalog {
                 .filter(|(_version, entry)| entry.targets.contains_key(target))
                 .map(|(version, _entry)| version.clone())
                 .collect(),
-            RuntimeKind::Composer => self
-                .runtimes
-                .composer
-                .versions
-                .keys()
-                .cloned()
-                .collect(),
-            RuntimeKind::PhpMyAdmin => self
-                .runtimes
-                .phpmyadmin
-                .versions
-                .keys()
-                .cloned()
-                .collect(),
-            RuntimeKind::Adminer => self
-                .runtimes
-                .adminer
-                .versions
-                .keys()
-                .cloned()
-                .collect(),
+            RuntimeKind::Composer => self.runtimes.composer.versions.keys().cloned().collect(),
+            RuntimeKind::PhpMyAdmin => self.runtimes.phpmyadmin.versions.keys().cloned().collect(),
+            RuntimeKind::Adminer => self.runtimes.adminer.versions.keys().cloned().collect(),
         };
 
         sort_versions_descending(&mut versions);
@@ -496,9 +478,11 @@ impl RuntimeCatalog {
 
     /// Returns `true` if `version` has both `cli` and `fpm` builds available for `target`.
     pub fn is_php_version_available(&self, version: &str, target: &str) -> bool {
-        self.runtimes.php.versions.get(version).is_some_and(|entry| {
-            entry.cli.contains_key(target) && entry.fpm.contains_key(target)
-        })
+        self.runtimes
+            .php
+            .versions
+            .get(version)
+            .is_some_and(|entry| entry.cli.contains_key(target) && entry.fpm.contains_key(target))
     }
 
     /// Returns MySQL versions available for `target`, sorted from newest to oldest.
@@ -565,21 +549,25 @@ impl RuntimeCatalog {
                     }
                 })?;
 
-                let cli = entry.cli.get(target).ok_or_else(|| {
-                    CatalogError::UnavailableRuntime {
-                        runtime,
-                        version: version.to_string(),
-                        target: target.to_string(),
-                    }
-                })?;
+                let cli =
+                    entry
+                        .cli
+                        .get(target)
+                        .ok_or_else(|| CatalogError::UnavailableRuntime {
+                            runtime,
+                            version: version.to_string(),
+                            target: target.to_string(),
+                        })?;
 
-                let fpm = entry.fpm.get(target).ok_or_else(|| {
-                    CatalogError::UnavailableRuntime {
-                        runtime,
-                        version: version.to_string(),
-                        target: target.to_string(),
-                    }
-                })?;
+                let fpm =
+                    entry
+                        .fpm
+                        .get(target)
+                        .ok_or_else(|| CatalogError::UnavailableRuntime {
+                            runtime,
+                            version: version.to_string(),
+                            target: target.to_string(),
+                        })?;
 
                 vec![
                     build_download_artifact(
@@ -597,12 +585,8 @@ impl RuntimeCatalog {
                 ]
             }
             RuntimeKind::Caddy => {
-                let artifact = resolve_standard_artifact(
-                    &self.runtimes.caddy,
-                    runtime,
-                    version,
-                    target,
-                )?;
+                let artifact =
+                    resolve_standard_artifact(&self.runtimes.caddy, runtime, version, target)?;
 
                 vec![build_download_artifact(
                     "caddy",
@@ -612,12 +596,8 @@ impl RuntimeCatalog {
                 )]
             }
             RuntimeKind::Httpd => {
-                let artifact = resolve_standard_artifact(
-                    &self.runtimes.httpd,
-                    runtime,
-                    version,
-                    target,
-                )?;
+                let artifact =
+                    resolve_standard_artifact(&self.runtimes.httpd, runtime, version, target)?;
 
                 vec![build_download_artifact(
                     "httpd",
@@ -627,12 +607,8 @@ impl RuntimeCatalog {
                 )]
             }
             RuntimeKind::Mysql => {
-                let artifact = resolve_standard_artifact(
-                    &self.runtimes.mysql,
-                    runtime,
-                    version,
-                    target,
-                )?;
+                let artifact =
+                    resolve_standard_artifact(&self.runtimes.mysql, runtime, version, target)?;
 
                 vec![build_download_artifact(
                     "mysql",
@@ -642,12 +618,8 @@ impl RuntimeCatalog {
                 )]
             }
             RuntimeKind::Mariadb => {
-                let artifact = resolve_standard_artifact(
-                    &self.runtimes.mariadb,
-                    runtime,
-                    version,
-                    target,
-                )?;
+                let artifact =
+                    resolve_standard_artifact(&self.runtimes.mariadb, runtime, version, target)?;
 
                 vec![build_download_artifact(
                     "mariadb",
@@ -657,12 +629,8 @@ impl RuntimeCatalog {
                 )]
             }
             RuntimeKind::Postgres => {
-                let artifact = resolve_standard_artifact(
-                    &self.runtimes.postgresql,
-                    runtime,
-                    version,
-                    target,
-                )?;
+                let artifact =
+                    resolve_standard_artifact(&self.runtimes.postgresql, runtime, version, target)?;
 
                 vec![build_download_artifact(
                     "postgres",
@@ -767,21 +735,23 @@ fn resolve_standard_artifact<'a>(
     version: &str,
     target: &str,
 ) -> Result<&'a CatalogArtifact, CatalogError> {
-    let entry = catalog.versions.get(version).ok_or_else(|| {
-        CatalogError::UnavailableRuntime {
+    let entry = catalog
+        .versions
+        .get(version)
+        .ok_or_else(|| CatalogError::UnavailableRuntime {
             runtime,
             version: version.to_string(),
             target: target.to_string(),
-        }
-    })?;
+        })?;
 
-    entry.targets.get(target).ok_or_else(|| {
-        CatalogError::UnavailableRuntime {
+    entry
+        .targets
+        .get(target)
+        .ok_or_else(|| CatalogError::UnavailableRuntime {
             runtime,
             version: version.to_string(),
             target: target.to_string(),
-        }
-    })
+        })
 }
 
 /// Looks up a version entry in a [`PlatformIndependentCatalog`].
@@ -791,13 +761,14 @@ fn resolve_platform_independent_version<'a>(
     version: &str,
     target: &str,
 ) -> Result<&'a PlatformIndependentVersion, CatalogError> {
-    catalog.versions.get(version).ok_or_else(|| {
-        CatalogError::UnavailableRuntime {
+    catalog
+        .versions
+        .get(version)
+        .ok_or_else(|| CatalogError::UnavailableRuntime {
             runtime,
             version: version.to_string(),
             target: target.to_string(),
-        }
-    })
+        })
 }
 
 /// Converts a [`PlatformIndependentVersion`] into a resolved [`DownloadArtifact`].
@@ -856,7 +827,9 @@ fn build_download_artifact(
         sha256: artifact.sha256.clone(),
         sha256_url: artifact.sha256_url.clone(),
         archive_format: artifact.archive_format.unwrap_or(default_format),
-        strip_components: artifact.strip_components.unwrap_or(default_strip_components),
+        strip_components: artifact
+            .strip_components
+            .unwrap_or(default_strip_components),
         expected_binaries,
     }
 }
@@ -888,7 +861,12 @@ mod tests {
 
         assert_eq!(catalog.schema_version, 1);
 
-        for target in ["linux-x86_64", "linux-aarch64", "macos-x86_64", "macos-aarch64"] {
+        for target in [
+            "linux-x86_64",
+            "linux-aarch64",
+            "macos-x86_64",
+            "macos-aarch64",
+        ] {
             let versions = catalog.available_php_versions(target);
 
             assert!(!versions.is_empty(), "expected PHP versions for {target}");
@@ -935,10 +913,22 @@ mod tests {
 
     #[test]
     fn maps_supported_os_arch_pairs_and_rejects_unknown_targets() {
-        assert_eq!(target_from_os_arch("macos", "aarch64").unwrap(), "macos-aarch64");
-        assert_eq!(target_from_os_arch("macos", "x86_64").unwrap(), "macos-x86_64");
-        assert_eq!(target_from_os_arch("linux", "aarch64").unwrap(), "linux-aarch64");
-        assert_eq!(target_from_os_arch("linux", "x86_64").unwrap(), "linux-x86_64");
+        assert_eq!(
+            target_from_os_arch("macos", "aarch64").unwrap(),
+            "macos-aarch64"
+        );
+        assert_eq!(
+            target_from_os_arch("macos", "x86_64").unwrap(),
+            "macos-x86_64"
+        );
+        assert_eq!(
+            target_from_os_arch("linux", "aarch64").unwrap(),
+            "linux-aarch64"
+        );
+        assert_eq!(
+            target_from_os_arch("linux", "x86_64").unwrap(),
+            "linux-x86_64"
+        );
         assert!(target_from_os_arch("windows", "x86_64").is_err());
     }
 
@@ -959,16 +949,26 @@ mod tests {
             .expect("resolve mysql 8.4 on macos-aarch64");
         assert_eq!(mysql_macos.artifacts.len(), 1);
         assert_eq!(mysql_macos.artifacts[0].label, "mysql");
-        assert_eq!(mysql_macos.artifacts[0].archive_format, ArchiveFormat::TarGz);
+        assert_eq!(
+            mysql_macos.artifacts[0].archive_format,
+            ArchiveFormat::TarGz
+        );
         assert_eq!(mysql_macos.artifacts[0].strip_components, 1);
         assert!(mysql_macos.artifacts[0].sha256.is_some());
-        assert!(mysql_macos.expected_binaries().contains(&"bin/mysqld".to_string()));
-        assert!(mysql_macos.expected_binaries().contains(&"bin/mysql".to_string()));
+        assert!(mysql_macos
+            .expected_binaries()
+            .contains(&"bin/mysqld".to_string()));
+        assert!(mysql_macos
+            .expected_binaries()
+            .contains(&"bin/mysql".to_string()));
 
         let mysql_linux = catalog
             .resolve_download_plan(RuntimeKind::Mysql, "8.4.13.1", "linux-x86_64")
             .expect("resolve mysql 8.4 on linux-x86_64");
-        assert_eq!(mysql_linux.artifacts[0].archive_format, ArchiveFormat::TarXz);
+        assert_eq!(
+            mysql_linux.artifacts[0].archive_format,
+            ArchiveFormat::TarXz
+        );
         assert_eq!(mysql_linux.artifacts[0].strip_components, 1);
 
         // MySQL 8.4.13.1 is not published for macos-x86_64, while 8.0.46 is.
@@ -989,18 +989,27 @@ mod tests {
             .expect("resolve mariadb 11.8 on linux-x86_64");
         assert_eq!(mariadb_linux.artifacts.len(), 1);
         assert_eq!(mariadb_linux.artifacts[0].label, "mariadb");
-        assert_eq!(mariadb_linux.artifacts[0].archive_format, ArchiveFormat::TarGz);
+        assert_eq!(
+            mariadb_linux.artifacts[0].archive_format,
+            ArchiveFormat::TarGz
+        );
         assert_eq!(mariadb_linux.artifacts[0].strip_components, 1);
         assert!(mariadb_linux.artifacts[0].sha256.is_some());
-        assert!(mariadb_linux.expected_binaries().contains(&"bin/mariadbd".to_string()));
-        assert!(mariadb_linux.expected_binaries().contains(&"bin/mariadb".to_string()));
+        assert!(mariadb_linux
+            .expected_binaries()
+            .contains(&"bin/mariadbd".to_string()));
+        assert!(mariadb_linux
+            .expected_binaries()
+            .contains(&"bin/mariadb".to_string()));
         assert_eq!(
             catalog.available_mariadb_versions("linux-x86_64"),
             vec!["11.8.10", "11.4.14"]
         );
 
         // Official MariaDB tarballs are linux-x86_64 only.
-        assert!(catalog.available_mariadb_versions("macos-aarch64").is_empty());
+        assert!(catalog
+            .available_mariadb_versions("macos-aarch64")
+            .is_empty());
         assert!(catalog
             .resolve_download_plan(RuntimeKind::Mariadb, "11.8.10", "macos-aarch64")
             .is_err());
@@ -1010,7 +1019,12 @@ mod tests {
     fn resolves_postgres_download_plans() {
         let catalog = RuntimeCatalog::embedded().expect("parse embedded catalog");
 
-        for target in ["linux-x86_64", "linux-aarch64", "macos-x86_64", "macos-aarch64"] {
+        for target in [
+            "linux-x86_64",
+            "linux-aarch64",
+            "macos-x86_64",
+            "macos-aarch64",
+        ] {
             assert_eq!(
                 catalog.available_postgres_versions(target),
                 vec!["18.7.0", "17.12.0"],
@@ -1066,7 +1080,10 @@ mod tests {
             .expect("resolve adminer plan");
         assert_eq!(adminer_plan.artifacts.len(), 1);
         assert_eq!(adminer_plan.artifacts[0].label, "adminer");
-        assert_eq!(adminer_plan.artifacts[0].archive_format, ArchiveFormat::RawFile);
+        assert_eq!(
+            adminer_plan.artifacts[0].archive_format,
+            ArchiveFormat::RawFile
+        );
         assert!(adminer_plan.artifacts[0].sha256.is_some());
         assert_eq!(adminer_plan.expected_binaries(), vec!["adminer-6.3.2.php"]);
     }
@@ -1077,7 +1094,12 @@ mod tests {
 
         assert_eq!(catalog.available_composer_versions(), vec!["2.11.3"]);
 
-        for target in ["linux-x86_64", "linux-aarch64", "macos-x86_64", "macos-aarch64"] {
+        for target in [
+            "linux-x86_64",
+            "linux-aarch64",
+            "macos-x86_64",
+            "macos-aarch64",
+        ] {
             let plan = catalog
                 .resolve_download_plan(RuntimeKind::Composer, "2.11.3", target)
                 .expect("resolve composer plan");

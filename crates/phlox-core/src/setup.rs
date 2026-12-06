@@ -94,9 +94,7 @@ impl SetupPlatform {
         match self {
             Self::MacOs => "macOS (/etc/resolver/test)",
             Self::Linux(LinuxDnsBackend::SystemdResolved) => "Linux (systemd-resolved)",
-            Self::Linux(LinuxDnsBackend::NetworkManagerDnsmasq) => {
-                "Linux (NetworkManager dnsmasq)"
-            }
+            Self::Linux(LinuxDnsBackend::NetworkManagerDnsmasq) => "Linux (NetworkManager dnsmasq)",
         }
     }
 }
@@ -184,7 +182,11 @@ impl SetupPlan {
             let target = file.absolute_path();
 
             if let Some(parent) = target.parent() {
-                let _ = writeln!(script, "mkdir -p {}", shell_quote(&parent.display().to_string()));
+                let _ = writeln!(
+                    script,
+                    "mkdir -p {}",
+                    shell_quote(&parent.display().to_string())
+                );
             }
 
             let _ = writeln!(
@@ -344,9 +346,7 @@ pub fn render_systemd_resolved_config(dns_host: &str, dns_port: u16) -> String {
 
 /// Renders the Linux NetworkManager `dnsmasq` config (`/etc/NetworkManager/dnsmasq.d/phlox.conf`).
 pub fn render_network_manager_dnsmasq_config(dns_host: &str, dns_port: u16) -> String {
-    format!(
-        "# Managed by Phlox - wildcard *.test local DNS\nserver=/test/{dns_host}#{dns_port}\n"
-    )
+    format!("# Managed by Phlox - wildcard *.test local DNS\nserver=/test/{dns_host}#{dns_port}\n")
 }
 
 /// Builds the complete [`SetupPlan`] for `platform` and `config`.
@@ -517,9 +517,8 @@ pub fn build_elevated_command(plan: &SetupPlan) -> PrivilegedCommand {
         SetupPlatform::Linux(_) => PrivilegedCommand {
             program: "pkexec".to_string(),
             args: vec!["sh".to_string(), "-c".to_string(), script],
-            description:
-                "Apply Phlox one-time Linux DNS and setcap setup with PolicyKit elevation"
-                    .to_string(),
+            description: "Apply Phlox one-time Linux DNS and setcap setup with PolicyKit elevation"
+                .to_string(),
         },
     }
 }
@@ -700,10 +699,8 @@ mod tests {
 
     /// Creates a unique temporary directory for isolated filesystem tests.
     fn temp_root(label: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "phlox-setup-test-{label}-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("phlox-setup-test-{label}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("create temp test root");
         dir

@@ -431,7 +431,11 @@ impl LogsPanel {
             return;
         };
 
-        match read_log_tail(&path, DEFAULT_LOG_TAIL_MAX_BYTES, DEFAULT_LOG_TAIL_MAX_LINES) {
+        match read_log_tail(
+            &path,
+            DEFAULT_LOG_TAIL_MAX_BYTES,
+            DEFAULT_LOG_TAIL_MAX_LINES,
+        ) {
             Ok(tail) => {
                 self.tail = tail;
             }
@@ -577,8 +581,12 @@ mod tests {
         fs::create_dir_all(blog_log.parent().expect("parent")).expect("create project logs dir");
         fs::write(&blog_log, "E".repeat(120)).expect("write oversized log");
         rotate_log_if_needed(&blog_log, LogRotationPolicy::new(50, 2)).expect("rotate");
-        append_log_line(&blog_log, "PHP Warning: newest error", LogRotationPolicy::default())
-            .expect("write active");
+        append_log_line(
+            &blog_log,
+            "PHP Warning: newest error",
+            LogRotationPolicy::default(),
+        )
+        .expect("write active");
 
         assert!(rotated_backup_path(&blog_log, 1).exists());
 

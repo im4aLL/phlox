@@ -173,7 +173,8 @@ impl ProjectLifecycleController {
             match outcome.result {
                 Ok(state) => {
                     if state.state == ProjectRunState::Running {
-                        self.running_projects.insert(outcome.project_id, state.clone());
+                        self.running_projects
+                            .insert(outcome.project_id, state.clone());
                     } else {
                         self.running_projects.remove(&outcome.project_id);
                     }

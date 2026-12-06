@@ -309,7 +309,10 @@ mod tests {
         #[cfg(not(target_os = "macos"))]
         {
             assert_eq!(program, "xdg-open");
-            assert_eq!(args, vec![OsString::from("/Users/dev/.phlox/config/php/8.4.23")]);
+            assert_eq!(
+                args,
+                vec![OsString::from("/Users/dev/.phlox/config/php/8.4.23")]
+            );
         }
     }
 

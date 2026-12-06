@@ -175,9 +175,10 @@ impl HostsController {
         let should_show = self.inspect_error.is_some()
             || self.last_error.is_some()
             || self.last_notice.is_some()
-            || self.status.as_ref().is_some_and(|status| {
-                status.needs_sync || !status.desired_domains.is_empty()
-            });
+            || self
+                .status
+                .as_ref()
+                .is_some_and(|status| status.needs_sync || !status.desired_domains.is_empty());
 
         if !should_show {
             return;
@@ -230,10 +231,7 @@ impl HostsController {
                         self.refresh(projects);
                     }
 
-                    let needs_sync = self
-                        .status
-                        .as_ref()
-                        .is_some_and(|status| status.needs_sync);
+                    let needs_sync = self.status.as_ref().is_some_and(|status| status.needs_sync);
                     let sync_label = if self.is_syncing {
                         "Syncing /etc/hosts..."
                     } else if needs_sync {
@@ -364,10 +362,7 @@ mod tests {
 
     #[test]
     fn detects_unsynced_custom_tlds_and_executes_elevated_plan_via_runner() {
-        let dir = std::env::temp_dir().join(format!(
-            "phlox-gui-hosts-test-{}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("phlox-gui-hosts-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("create temp dir");
 

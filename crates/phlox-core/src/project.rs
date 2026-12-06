@@ -254,7 +254,9 @@ impl Project {
 
     /// Parses the configured [`DbEngine`], returning `None` for `None`/SQLite projects.
     pub fn parsed_db_engine(&self) -> Option<DbEngine> {
-        normalize_db_engine(self.db_engine.as_deref()).ok().flatten()
+        normalize_db_engine(self.db_engine.as_deref())
+            .ok()
+            .flatten()
     }
 
     /// Returns the effective database name for managed database projects, falling back to
@@ -609,7 +611,9 @@ pub fn normalize_db_name(raw: &str) -> Result<String, RegistryError> {
 pub fn is_reserved_domain(domain: &str) -> bool {
     let normalized = domain.trim().to_ascii_lowercase();
 
-    RESERVED_DOMAINS.iter().any(|reserved| *reserved == normalized)
+    RESERVED_DOMAINS
+        .iter()
+        .any(|reserved| *reserved == normalized)
 }
 
 /// Returns `true` if `domain` uses the wildcard `.test` TLD handled by Phlox's embedded DNS.
@@ -707,7 +711,8 @@ pub fn normalize_domain(raw: &str) -> Result<String, RegistryError> {
     if labels.len() < 2 {
         return Err(RegistryError::InvalidDomain {
             domain: raw.to_string(),
-            reason: "domain must include a TLD (for example, myapp.test or myapp.local)".to_string(),
+            reason: "domain must include a TLD (for example, myapp.test or myapp.local)"
+                .to_string(),
         });
     }
 
@@ -899,7 +904,10 @@ mod tests {
 
     #[test]
     fn derives_default_project_name_from_path() {
-        assert_eq!(default_project_name(Path::new("/Users/hadi/code/my-blog")), "my-blog");
+        assert_eq!(
+            default_project_name(Path::new("/Users/hadi/code/my-blog")),
+            "my-blog"
+        );
         assert_eq!(default_project_name(Path::new("/")), "project");
     }
 
@@ -910,7 +918,10 @@ mod tests {
             "api.myapp.test"
         );
         assert_eq!(normalize_domain("myapp.local").unwrap(), "myapp.local");
-        assert_eq!(normalize_domain("sub.my-app.dev").unwrap(), "sub.my-app.dev");
+        assert_eq!(
+            normalize_domain("sub.my-app.dev").unwrap(),
+            "sub.my-app.dev"
+        );
 
         assert!(is_test_tld("api.myapp.test"));
         assert!(!requires_hosts_fallback("api.myapp.test"));
@@ -977,7 +988,10 @@ mod tests {
         assert_eq!(normalize_db_engine(Some("")).unwrap(), None);
         assert_eq!(normalize_db_engine(Some("none")).unwrap(), None);
         assert_eq!(normalize_db_engine(Some("SQLite")).unwrap(), None);
-        assert_eq!(normalize_db_engine(Some("MySQL")).unwrap(), Some(DbEngine::Mysql));
+        assert_eq!(
+            normalize_db_engine(Some("MySQL")).unwrap(),
+            Some(DbEngine::Mysql)
+        );
         assert_eq!(
             normalize_db_engine(Some("mariadb")).unwrap(),
             Some(DbEngine::Mariadb)
@@ -1008,10 +1022,8 @@ mod tests {
 
     #[test]
     fn checks_project_path_health_for_missing_root_subfolder_and_recovery() {
-        let base = std::env::temp_dir().join(format!(
-            "phlox-path-health-test-{}",
-            std::process::id()
-        ));
+        let base =
+            std::env::temp_dir().join(format!("phlox-path-health-test-{}", std::process::id()));
         let root = base.join("my-app");
         let public = root.join("public");
         let moved_root = base.join("my-app-moved");

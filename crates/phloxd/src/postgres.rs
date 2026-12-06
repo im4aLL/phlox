@@ -71,9 +71,7 @@ impl PostgresSupervisor {
 
     /// Returns the bound loopback TCP port of the running PostgreSQL `version` instance, if active.
     pub fn port(&self, version: &str) -> Option<u16> {
-        self.instances
-            .get(version)
-            .map(|instance| instance.port)
+        self.instances.get(version).map(|instance| instance.port)
     }
 
     /// Returns the Unix socket directory of the running PostgreSQL `version` instance, if active.
@@ -170,9 +168,13 @@ impl PostgresSupervisor {
         version: &str,
         port: u16,
     ) -> Result<(PathBuf, PathBuf), SupervisorError> {
-        let install_dir =
-            runtime_install_dir(&config.runtimes_dir, RuntimeKind::Postgres.as_str(), version);
-        let server_binary = resolve_postgres_binary(&install_dir, version, "bin/postgres", "server")?;
+        let install_dir = runtime_install_dir(
+            &config.runtimes_dir,
+            RuntimeKind::Postgres.as_str(),
+            version,
+        );
+        let server_binary =
+            resolve_postgres_binary(&install_dir, version, "bin/postgres", "server")?;
         let initdb_binary = resolve_postgres_binary(&install_dir, version, "bin/initdb", "initdb")?;
         let psql_binary = resolve_postgres_binary(&install_dir, version, "bin/psql", "client")?;
 
