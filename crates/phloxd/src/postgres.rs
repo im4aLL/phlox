@@ -10,13 +10,15 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use phlox_core::{
-    normalize_db_name, postgres_data_dir, postgres_socket_dir, postgres_socket_file,
-    runtime_install_dir, DbEngine, Project, RunningDbInstance, RuntimeKind,
+    db_service_log_path, normalize_db_name, postgres_data_dir, postgres_socket_dir,
+    postgres_socket_file, runtime_install_dir, DbEngine, LogRotationPolicy, Project,
+    RunningDbInstance, RuntimeKind,
 };
 
 use crate::config::DaemonConfig;
 use crate::process::{
-    remove_file_if_exists, stop_all_processes, ManagedProcess, DEFAULT_STOP_GRACE_PERIOD,
+    open_log_stdio, remove_file_if_exists, stop_all_processes, ManagedProcess,
+    DEFAULT_STOP_GRACE_PERIOD,
 };
 use crate::supervisor::SupervisorError;
 
@@ -210,6 +212,14 @@ impl PostgresSupervisor {
 
             let socket_lock_file = PathBuf::from(format!("{}.lock", socket_file.display()));
             let pid_file = data_dir.join("postmaster.pid");
+            let log_path = db_service_log_path(&config.phlox_dir, "postgres", version);
+            let (stdout_stdio, stderr_stdio) =
+                open_log_stdio(&log_path, LogRotationPolicy::default()).map_err(|source| {
+                    SupervisorError::Io {
+                        path: log_path.clone(),
+                        source,
+                    }
+                })?;
 
             remove_file_if_exists(&socket_file);
             remove_file_if_exists(&socket_lock_file);
@@ -225,8 +235,8 @@ impl PostgresSupervisor {
                 .arg("-k")
                 .arg(&socket_dir)
                 .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::inherit())
+                .stdout(stdout_stdio)
+                .stderr(stderr_stdio)
                 .spawn()
                 .map_err(|source| SupervisorError::Spawn {
                     service: service_label.clone(),

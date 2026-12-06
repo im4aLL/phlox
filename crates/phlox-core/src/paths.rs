@@ -36,6 +36,12 @@ pub const CONFIG_DIR_NAME: &str = "config";
 /// Subdirectory under `~/.phlox` for service and project log files.
 pub const LOGS_DIR_NAME: &str = "logs";
 
+/// Subdirectory under `~/.phlox/logs` for per-project PHP error logs (`~/.phlox/logs/projects`).
+pub const PROJECT_LOGS_DIR_NAME: &str = "projects";
+
+/// Subdirectory under `~/.phlox/logs` for managed service and daemon logs (`~/.phlox/logs/services`).
+pub const SERVICE_LOGS_DIR_NAME: &str = "services";
+
 /// Subdirectory under `~/.phlox` for extracted runtime binaries (`~/.phlox/runtimes`).
 pub const RUNTIMES_DIR_NAME: &str = "runtimes";
 
@@ -128,6 +134,51 @@ pub fn config_dir_from_phlox_dir(phlox_dir: &Path) -> PathBuf {
 /// Returns the logs directory (`<phlox_dir>/logs`).
 pub fn logs_dir_from_phlox_dir(phlox_dir: &Path) -> PathBuf {
     phlox_dir.join(LOGS_DIR_NAME)
+}
+
+/// Returns the per-project PHP error logs directory (`<phlox_dir>/logs/projects`).
+pub fn project_logs_dir(phlox_dir: &Path) -> PathBuf {
+    logs_dir_from_phlox_dir(phlox_dir).join(PROJECT_LOGS_DIR_NAME)
+}
+
+/// Returns the managed service diagnostic logs directory (`<phlox_dir>/logs/services`).
+pub fn service_logs_dir(phlox_dir: &Path) -> PathBuf {
+    logs_dir_from_phlox_dir(phlox_dir).join(SERVICE_LOGS_DIR_NAME)
+}
+
+/// Returns the per-project PHP error log path (`<phlox_dir>/logs/projects/<project_slug>.log`).
+pub fn project_error_log_path(phlox_dir: &Path, project_slug: &str) -> PathBuf {
+    project_logs_dir(phlox_dir).join(format!("{project_slug}.log"))
+}
+
+/// Returns a service diagnostic log path (`<phlox_dir>/logs/services/<service_name>.log`).
+pub fn service_log_path(phlox_dir: &Path, service_name: &str) -> PathBuf {
+    service_logs_dir(phlox_dir).join(format!("{service_name}.log"))
+}
+
+/// Returns the Caddy service diagnostic log path (`<phlox_dir>/logs/services/caddy.log`).
+pub fn caddy_log_path(phlox_dir: &Path) -> PathBuf {
+    service_log_path(phlox_dir, "caddy")
+}
+
+/// Returns the Apache `httpd` service diagnostic log path (`<phlox_dir>/logs/services/httpd.log`).
+pub fn httpd_log_path(phlox_dir: &Path) -> PathBuf {
+    service_log_path(phlox_dir, "httpd")
+}
+
+/// Returns the `php-fpm` diagnostic log path (`<phlox_dir>/logs/services/php-fpm-<php_version>.log`).
+pub fn php_fpm_log_path(phlox_dir: &Path, php_version: &str) -> PathBuf {
+    service_log_path(phlox_dir, &format!("php-fpm-{php_version}"))
+}
+
+/// Returns the database service diagnostic log path (`<phlox_dir>/logs/services/<engine>-<version>.log`).
+pub fn db_service_log_path(phlox_dir: &Path, engine: &str, version: &str) -> PathBuf {
+    service_log_path(phlox_dir, &format!("{engine}-{version}"))
+}
+
+/// Returns the `phloxd` daemon diagnostic log path (`<phlox_dir>/logs/services/phloxd.log`).
+pub fn phloxd_log_path(phlox_dir: &Path) -> PathBuf {
+    service_log_path(phlox_dir, "phloxd")
 }
 
 /// Returns Caddy's persistent data directory (`<phlox_dir>/caddy`).
@@ -574,6 +625,46 @@ mod tests {
         assert_eq!(
             logs_dir_from_phlox_dir(phlox_dir),
             PathBuf::from("/tmp/phlox-state/logs")
+        );
+        assert_eq!(
+            project_logs_dir(phlox_dir),
+            PathBuf::from("/tmp/phlox-state/logs/projects")
+        );
+        assert_eq!(
+            service_logs_dir(phlox_dir),
+            PathBuf::from("/tmp/phlox-state/logs/services")
+        );
+        assert_eq!(
+            project_error_log_path(phlox_dir, "my-blog"),
+            PathBuf::from("/tmp/phlox-state/logs/projects/my-blog.log")
+        );
+        assert_eq!(
+            caddy_log_path(phlox_dir),
+            PathBuf::from("/tmp/phlox-state/logs/services/caddy.log")
+        );
+        assert_eq!(
+            httpd_log_path(phlox_dir),
+            PathBuf::from("/tmp/phlox-state/logs/services/httpd.log")
+        );
+        assert_eq!(
+            php_fpm_log_path(phlox_dir, "8.4.23"),
+            PathBuf::from("/tmp/phlox-state/logs/services/php-fpm-8.4.23.log")
+        );
+        assert_eq!(
+            db_service_log_path(phlox_dir, "mysql", "8.4.13.1"),
+            PathBuf::from("/tmp/phlox-state/logs/services/mysql-8.4.13.1.log")
+        );
+        assert_eq!(
+            db_service_log_path(phlox_dir, "mariadb", "11.8.10"),
+            PathBuf::from("/tmp/phlox-state/logs/services/mariadb-11.8.10.log")
+        );
+        assert_eq!(
+            db_service_log_path(phlox_dir, "postgres", "18.7.0"),
+            PathBuf::from("/tmp/phlox-state/logs/services/postgres-18.7.0.log")
+        );
+        assert_eq!(
+            phloxd_log_path(phlox_dir),
+            PathBuf::from("/tmp/phlox-state/logs/services/phloxd.log")
         );
         assert_eq!(
             php_fpm_socket_path(&run_dir, "8.4.23"),

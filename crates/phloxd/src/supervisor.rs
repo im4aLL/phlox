@@ -11,15 +11,16 @@ use std::time::{Duration, Instant};
 
 use phlox_core::{
     build_adminer_url, build_caddy_bootstrap_config_with_storage, build_caddy_config,
-    build_phpmyadmin_url, check_caddy_ports, current_target, discover_installed_php_fpm_versions,
-    ensure_php_ini, httpd_pid_path, php_fpm_pid_path, php_fpm_socket_path, phpmyadmin_temp_dir,
-    project_url, render_httpd_conf, render_php_fpm_conf, runtime_install_dir,
-    select_compatible_php_version, write_adminer_wrapper, write_phpmyadmin_config,
-    ApacheHttpdConfig, ApacheVhostConfig, CaddyConfig, CaddyRouteConfig, CoreError, DbEngine,
-    DbWebUiStatus, DbWebUiTarget, DbWebUiTool, DropDatabaseStatus, PhpFpmConfig, PhpReloadStatus,
-    PhpSelection, PortCheckOptions, PortConflict, Project, ProjectRegistry, ProjectRunState,
-    ProjectRuntimeState, RegistryError, RunningDbInstance, RuntimeCatalog, RuntimeKind,
-    PROTOCOL_HTTP,
+    build_phpmyadmin_url, caddy_log_path, check_caddy_ports, current_target,
+    discover_installed_php_fpm_versions, ensure_php_ini, httpd_log_path, httpd_pid_path,
+    php_fpm_log_path, php_fpm_pid_path, php_fpm_socket_path, phpmyadmin_temp_dir,
+    project_error_log_path, project_url, render_httpd_conf, render_php_fpm_conf, rotate_all_logs,
+    runtime_install_dir, select_compatible_php_version, write_adminer_wrapper,
+    write_phpmyadmin_config, ApacheHttpdConfig, ApacheVhostConfig, CaddyConfig, CaddyRouteConfig,
+    CoreError, DbEngine, DbWebUiStatus, DbWebUiTarget, DbWebUiTool, DropDatabaseStatus,
+    LogRotationPolicy, PhpFpmConfig, PhpReloadStatus, PhpSelection, PortCheckOptions, PortConflict,
+    Project, ProjectRegistry, ProjectRunState, ProjectRuntimeState, RegistryError,
+    RunningDbInstance, RuntimeCatalog, RuntimeKind, PROTOCOL_HTTP,
 };
 use thiserror::Error;
 
@@ -28,7 +29,8 @@ use crate::config::DaemonConfig;
 use crate::mysql::{project_mysql_socket_path, MysqlSupervisor};
 use crate::postgres::PostgresSupervisor;
 use crate::process::{
-    remove_file_if_exists, stop_all_processes, ManagedProcess, DEFAULT_STOP_GRACE_PERIOD,
+    append_daemon_log, open_log_stdio, remove_file_if_exists, stop_all_processes, ManagedProcess,
+    DEFAULT_STOP_GRACE_PERIOD,
 };
 
 /// Maximum time to wait for a newly spawned service (`php-fpm`, `httpd`, `caddy`) to become ready.
@@ -295,11 +297,19 @@ impl ProcessSupervisor {
 
         self.validate_project_dirs(&project)?;
         self.ensure_state_dirs()?;
+        let _ = rotate_all_logs(&self.config.phlox_dir, LogRotationPolicy::default());
 
         let was_active = self.active_projects.contains_key(&project_id);
         let previous = self.active_projects.insert(project_id, project.clone());
 
         if let Err(err) = self.reconcile_for_start(&project) {
+            append_daemon_log(
+                &self.config.phlox_dir,
+                &format!(
+                    "failed to start project {} ({}): {err}",
+                    project.slug, project.domain
+                ),
+            );
             match previous {
                 Some(prev) => {
                     self.active_projects.insert(project_id, prev);
@@ -315,6 +325,13 @@ impl ProcessSupervisor {
         }
 
         self.refresh_active_db_web_ui_configs();
+        append_daemon_log(
+            &self.config.phlox_dir,
+            &format!(
+                "started project {} ({}) on PHP {}",
+                project.slug, project.domain, project.php_version
+            ),
+        );
 
         Ok(self.project_state(&project, ProjectRunState::Running))
     }
@@ -344,6 +361,11 @@ impl ProcessSupervisor {
             self.postgres.prune_unused(&self.active_projects);
             self.refresh_active_db_web_ui_configs();
         }
+
+        append_daemon_log(
+            &self.config.phlox_dir,
+            &format!("stopped project {} ({})", project.slug, project.domain),
+        );
 
         Ok(self.project_state(&project, ProjectRunState::Stopped))
     }
@@ -783,10 +805,14 @@ impl ProcessSupervisor {
         let binary = self.resolve_php_fpm_binary(php_version)?;
         let ini_path = ensure_php_ini(&self.config.phlox_dir, php_version)?;
         let pid_path = php_fpm_pid_path(&run_dir, php_version);
-        let log_path = self
-            .config
-            .logs_dir()
-            .join(format!("php-fpm-{php_version}.log"));
+        let log_path = php_fpm_log_path(&self.config.phlox_dir, php_version);
+        let (stdout_stdio, stderr_stdio) =
+            open_log_stdio(&log_path, LogRotationPolicy::default()).map_err(|source| {
+                SupervisorError::Io {
+                    path: log_path.clone(),
+                    source,
+                }
+            })?;
         let conf_path = self
             .config
             .config_dir()
@@ -812,8 +838,8 @@ impl ProcessSupervisor {
             .arg("-c")
             .arg(&ini_path)
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::inherit())
+            .stdout(stdout_stdio)
+            .stderr(stderr_stdio)
             .spawn()
             .map_err(|source| SupervisorError::Spawn {
                 service: service_label.clone(),
@@ -890,6 +916,7 @@ impl ProcessSupervisor {
                 document_root: project.document_root(),
                 php_fpm_socket: php_fpm_socket_path(&run_dir, &project.php_version),
                 mysql_socket: project_mysql_socket_path(&run_dir, project),
+                php_error_log: Some(project_error_log_path(&self.config.phlox_dir, &project.slug)),
             })
             .collect();
 
@@ -900,6 +927,7 @@ impl ProcessSupervisor {
                 document_root: web_ui.document_root.clone(),
                 php_fpm_socket: php_fpm_socket_path(&run_dir, &web_ui.php_version),
                 mysql_socket: None,
+                php_error_log: None,
             });
         }
 
@@ -908,7 +936,7 @@ impl ProcessSupervisor {
             listen_port: self.config.apache_port,
             pid_path: pid_path.clone(),
             run_dir,
-            logs_dir: self.config.logs_dir(),
+            logs_dir: self.config.service_logs_dir(),
             vhosts,
             modules: None,
         });
@@ -921,13 +949,22 @@ impl ProcessSupervisor {
 
         remove_file_if_exists(&pid_path);
 
+        let log_path = httpd_log_path(&self.config.phlox_dir);
+        let (stdout_stdio, stderr_stdio) =
+            open_log_stdio(&log_path, LogRotationPolicy::default()).map_err(|source| {
+                SupervisorError::Io {
+                    path: log_path.clone(),
+                    source,
+                }
+            })?;
+
         let child = Command::new(&binary)
             .arg("-f")
             .arg(&conf_path)
             .arg("-DFOREGROUND")
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::inherit())
+            .stdout(stdout_stdio)
+            .stderr(stderr_stdio)
             .spawn()
             .map_err(|source| SupervisorError::Spawn {
                 service: "httpd".to_string(),
@@ -1059,6 +1096,15 @@ impl ProcessSupervisor {
 
         write_text_file(&bootstrap_path, &bootstrap_text)?;
 
+        let log_path = caddy_log_path(&self.config.phlox_dir);
+        let (stdout_stdio, stderr_stdio) =
+            open_log_stdio(&log_path, LogRotationPolicy::default()).map_err(|source| {
+                SupervisorError::Io {
+                    path: log_path.clone(),
+                    source,
+                }
+            })?;
+
         let child = Command::new(&binary)
             .arg("run")
             .arg("--config")
@@ -1066,8 +1112,8 @@ impl ProcessSupervisor {
             .env("XDG_DATA_HOME", &self.config.phlox_dir)
             .env("XDG_CONFIG_HOME", self.config.config_dir())
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::inherit())
+            .stdout(stdout_stdio)
+            .stderr(stderr_stdio)
             .spawn()
             .map_err(|source| SupervisorError::Spawn {
                 service: "caddy".to_string(),
@@ -1141,13 +1187,15 @@ impl ProcessSupervisor {
         Ok(())
     }
 
-    /// Ensures `<phlox_dir>/run`, `<phlox_dir>/config`, `<phlox_dir>/logs`, `<phlox_dir>/caddy`,
-    /// and `<phlox_dir>/data` exist.
+    /// Ensures `<phlox_dir>/run`, `<phlox_dir>/config`, `<phlox_dir>/logs/{projects,services}`,
+    /// `<phlox_dir>/caddy`, and `<phlox_dir>/data` exist.
     fn ensure_state_dirs(&self) -> Result<(), SupervisorError> {
         for dir in [
             self.config.run_dir(),
             self.config.config_dir(),
             self.config.logs_dir(),
+            self.config.project_logs_dir(),
+            self.config.service_logs_dir(),
             self.config.caddy_data_dir(),
             self.config.data_dir(),
         ] {

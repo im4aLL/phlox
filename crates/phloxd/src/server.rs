@@ -14,15 +14,19 @@ use phlox_core::ipc::{
     LIFECYCLE_IPC_TIMEOUT,
 };
 use phlox_core::paths::ensure_parent_dir;
-use phlox_core::CoreError;
+use phlox_core::{rotate_all_logs, CoreError, LogRotationPolicy};
 use thiserror::Error;
 
 use crate::config::{ConfigError, DaemonConfig, DaemonConfigOverrides};
 use crate::dns::DnsResponder;
+use crate::process::append_daemon_log;
 use crate::supervisor::ProcessSupervisor;
 
 /// Poll interval used by the non-blocking accept loop to check for shutdown signals.
 const ACCEPT_POLL_INTERVAL: Duration = Duration::from_millis(20);
+
+/// Periodic interval for background size-capped log rotation while `phloxd` is running.
+const LOG_ROTATION_CHECK_INTERVAL: Duration = Duration::from_secs(60);
 
 /// Timeout used when probing an existing socket file to detect a live daemon.
 const LIVE_DAEMON_PROBE_TIMEOUT: Duration = Duration::from_millis(200);
@@ -106,14 +110,22 @@ struct ManagedDns {
 impl ManagedDns {
     /// Attempts to start [`DnsResponder`] on `bind_addr`, capturing any bind error without
     /// aborting daemon startup.
-    fn start(bind_addr: &str) -> Self {
+    fn start(bind_addr: &str, phlox_dir: &Path) -> Self {
         match DnsResponder::start(bind_addr) {
-            Ok(responder) => Self {
-                responder: Some(responder),
-                error: None,
-            },
+            Ok(responder) => {
+                append_daemon_log(
+                    phlox_dir,
+                    &format!("embedded DNS responder listening on {}", responder.listen_addr()),
+                );
+                Self {
+                    responder: Some(responder),
+                    error: None,
+                }
+            }
             Err(err) => {
-                eprintln!("phloxd: embedded DNS responder failed to start on {bind_addr}: {err}");
+                let message = format!("embedded DNS responder failed to start on {bind_addr}: {err}");
+                eprintln!("phloxd: {message}");
+                append_daemon_log(phlox_dir, &message);
                 Self {
                     responder: None,
                     error: Some(err.to_string()),
@@ -147,6 +159,7 @@ impl ManagedDns {
 pub struct DaemonServer {
     listener: UnixListener,
     socket_path: PathBuf,
+    phlox_dir: PathBuf,
     started_at: Instant,
     supervisor: Mutex<ProcessSupervisor>,
     dns: Mutex<ManagedDns>,
@@ -178,6 +191,7 @@ impl DaemonServer {
     /// or another [`DaemonError`] if directory creation, stale cleanup, or binding fails.
     pub fn bind_with_config(config: DaemonConfig) -> Result<Self, DaemonError> {
         let socket_path = config.socket_path.clone();
+        let phlox_dir = config.phlox_dir.clone();
 
         ensure_parent_dir(&socket_path)?;
         prepare_socket_path(&socket_path)?;
@@ -189,13 +203,24 @@ impl DaemonServer {
 
         listener.set_nonblocking(true)?;
 
+        let _ = rotate_all_logs(&phlox_dir, LogRotationPolicy::default());
+        append_daemon_log(
+            &phlox_dir,
+            &format!(
+                "daemon started (pid {}, socket {})",
+                std::process::id(),
+                socket_path.display()
+            ),
+        );
+
         let socket_guard = SocketGuard::new(socket_path.clone());
-        let dns = Mutex::new(ManagedDns::start(&config.dns_addr));
+        let dns = Mutex::new(ManagedDns::start(&config.dns_addr, &phlox_dir));
         let supervisor = Mutex::new(ProcessSupervisor::new(config));
 
         Ok(Self {
             listener,
             socket_path,
+            phlox_dir,
             started_at: Instant::now(),
             supervisor,
             dns,
@@ -216,9 +241,16 @@ impl DaemonServer {
     ///
     /// Returns [`DaemonError::ListenerIo`] if `accept()` fails with a non-recoverable I/O error.
     pub fn run(&self, shutdown_flag: Arc<AtomicBool>) -> Result<(), DaemonError> {
+        let mut last_rotation_check = Instant::now();
+
         let result = loop {
             if shutdown_flag.load(Ordering::SeqCst) {
                 break Ok(());
+            }
+
+            if last_rotation_check.elapsed() >= LOG_ROTATION_CHECK_INTERVAL {
+                let _ = rotate_all_logs(&self.phlox_dir, LogRotationPolicy::default());
+                last_rotation_check = Instant::now();
             }
 
             match self.listener.accept() {
@@ -232,12 +264,14 @@ impl DaemonServer {
                     continue;
                 }
                 Err(err) => {
+                    append_daemon_log(&self.phlox_dir, &format!("listener error: {err}"));
                     break Err(DaemonError::ListenerIo(err));
                 }
             }
         };
 
         self.shutdown_services();
+        append_daemon_log(&self.phlox_dir, "daemon stopped cleanly");
 
         result
     }
@@ -268,7 +302,9 @@ impl DaemonServer {
     /// Reads one JSON request line from `stream`, dispatches it, and writes the JSON response.
     fn handle_connection(&self, stream: UnixStream, shutdown_flag: &AtomicBool) {
         if let Err(err) = stream.set_nonblocking(false) {
-            eprintln!("phloxd: failed to configure client stream blocking mode: {err}");
+            let msg = format!("failed to configure client stream blocking mode: {err}");
+            eprintln!("phloxd: {msg}");
+            append_daemon_log(&self.phlox_dir, &msg);
             return;
         }
 
@@ -278,7 +314,9 @@ impl DaemonServer {
         let mut writer = match stream.try_clone() {
             Ok(cloned) => cloned,
             Err(err) => {
-                eprintln!("phloxd: failed to clone client stream: {err}");
+                let msg = format!("failed to clone client stream: {err}");
+                eprintln!("phloxd: {msg}");
+                append_daemon_log(&self.phlox_dir, &msg);
                 return;
             }
         };
@@ -290,7 +328,9 @@ impl DaemonServer {
             Ok(0) => return,
             Ok(_) => {}
             Err(err) => {
-                eprintln!("phloxd: failed to read IPC request: {err}");
+                let msg = format!("failed to read IPC request: {err}");
+                eprintln!("phloxd: {msg}");
+                append_daemon_log(&self.phlox_dir, &msg);
                 return;
             }
         }
@@ -298,7 +338,9 @@ impl DaemonServer {
         let response = self.dispatch_raw_request(request_line.trim_end(), shutdown_flag);
 
         if let Err(err) = write_response(&mut writer, &response) {
-            eprintln!("phloxd: failed to write IPC response: {err}");
+            let msg = format!("failed to write IPC response: {err}");
+            eprintln!("phloxd: {msg}");
+            append_daemon_log(&self.phlox_dir, &msg);
         }
     }
 

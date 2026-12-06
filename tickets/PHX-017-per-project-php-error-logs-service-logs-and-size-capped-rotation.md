@@ -1,6 +1,6 @@
 # PHX-017 - Per-Project PHP Error Logs, Service Logs & Size-Capped Rotation
 
-- **Status:** `Todo`
+- **Status:** `Done`
 - **Milestone:** Milestone 5 - Logs, System Tray, Hardening & Diagnostics
 
 ## Summary

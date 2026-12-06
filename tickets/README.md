@@ -6,9 +6,9 @@ Tracks all v1 work derived from [product.md](../product.md), sequenced in observ
 
 | Status | Count |
 | --- | --- |
-| Done | 16 |
+| Done | 17 |
 | In Progress | 0 |
-| Todo | 8 |
+| Todo | 7 |
 | Blocked | 0 |
 
 ## Milestone 0 - Product & Technical Foundation
@@ -56,7 +56,7 @@ Tracks all v1 work derived from [product.md](../product.md), sequenced in observ
 
 | Ticket | Title | Status |
 | --- | --- | --- |
-| [PHX-017](./PHX-017-per-project-php-error-logs-service-logs-and-size-capped-rotation.md) | Per-Project PHP Error Logs, Service Logs & Size-Capped Rotation | `Todo` |
+| [PHX-017](./PHX-017-per-project-php-error-logs-service-logs-and-size-capped-rotation.md) | Per-Project PHP Error Logs, Service Logs & Size-Capped Rotation | `Done` |
 | [PHX-018](./PHX-018-system-tray-tray-icon-and-clean-quit-confirmation.md) | System Tray (`tray-icon`) & Clean Quit Confirmation | `Todo` |
 | [PHX-019](./PHX-019-crashorphan-process-recovery-and-filesystem-resilience.md) | Crash/Orphan Process Recovery & Filesystem Resilience | `Todo` |
 | [PHX-020](./PHX-020-built-in-diagnostics-doctor-view.md) | Built-in Diagnostics / Doctor View | `Todo` |

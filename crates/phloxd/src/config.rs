@@ -7,8 +7,9 @@ use phlox_core::config::{
 };
 use phlox_core::paths::{
     caddy_data_dir_from_phlox_dir, caddy_local_ca_cert_path, config_dir_from_phlox_dir,
-    data_dir_from_phlox_dir, logs_dir_from_phlox_dir, resolve_db_path, resolve_phlox_dir,
-    resolve_runtimes_dir, resolve_socket_path, run_dir_from_phlox_dir,
+    data_dir_from_phlox_dir, logs_dir_from_phlox_dir, phloxd_log_path, project_logs_dir,
+    resolve_db_path, resolve_phlox_dir, resolve_runtimes_dir, resolve_socket_path,
+    run_dir_from_phlox_dir, service_logs_dir,
 };
 use phlox_core::setup::DEFAULT_DNS_ADDR;
 use phlox_core::CoreError;
@@ -150,6 +151,21 @@ impl DaemonConfig {
     /// Returns the service logs directory (`<phlox_dir>/logs`).
     pub fn logs_dir(&self) -> PathBuf {
         logs_dir_from_phlox_dir(&self.phlox_dir)
+    }
+
+    /// Returns the per-project PHP error logs directory (`<phlox_dir>/logs/projects`).
+    pub fn project_logs_dir(&self) -> PathBuf {
+        project_logs_dir(&self.phlox_dir)
+    }
+
+    /// Returns the managed service diagnostic logs directory (`<phlox_dir>/logs/services`).
+    pub fn service_logs_dir(&self) -> PathBuf {
+        service_logs_dir(&self.phlox_dir)
+    }
+
+    /// Returns the `phloxd` daemon diagnostic log path (`<phlox_dir>/logs/services/phloxd.log`).
+    pub fn phloxd_log_path(&self) -> PathBuf {
+        phloxd_log_path(&self.phlox_dir)
     }
 
     /// Returns Caddy's persistent data directory (`<phlox_dir>/caddy`).

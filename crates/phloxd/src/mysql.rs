@@ -10,13 +10,14 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use phlox_core::{
-    db_data_dir, db_pid_path, db_socket_path, normalize_db_name, runtime_install_dir, DbEngine,
-    Project, RunningDbInstance,
+    db_data_dir, db_pid_path, db_service_log_path, db_socket_path, normalize_db_name,
+    runtime_install_dir, DbEngine, LogRotationPolicy, Project, RunningDbInstance,
 };
 
 use crate::config::DaemonConfig;
 use crate::process::{
-    remove_file_if_exists, stop_all_processes, ManagedProcess, DEFAULT_STOP_GRACE_PERIOD,
+    open_log_stdio, remove_file_if_exists, stop_all_processes, ManagedProcess,
+    DEFAULT_STOP_GRACE_PERIOD,
 };
 use crate::supervisor::SupervisorError;
 
@@ -199,9 +200,14 @@ impl MysqlSupervisor {
             }
 
             let pid_path = db_pid_path(&run_dir, engine.as_str(), version);
-            let log_path = config
-                .logs_dir()
-                .join(format!("{}-{version}.log", engine.as_str()));
+            let log_path = db_service_log_path(&config.phlox_dir, engine.as_str(), version);
+            let (stdout_stdio, stderr_stdio) =
+                open_log_stdio(&log_path, LogRotationPolicy::default()).map_err(|source| {
+                    SupervisorError::Io {
+                        path: log_path.clone(),
+                        source,
+                    }
+                })?;
 
             remove_file_if_exists(&socket_path);
             remove_file_if_exists(&pid_path);
@@ -219,8 +225,8 @@ impl MysqlSupervisor {
                 .arg(format!("--port={port}"))
                 .arg(format!("--log-error={}", log_path.display()))
                 .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::inherit());
+                .stdout(stdout_stdio)
+                .stderr(stderr_stdio);
 
             if engine == DbEngine::Mysql {
                 // Disable MySQL X plugin so multiple MySQL 8.x instances never collide on host port 33060.

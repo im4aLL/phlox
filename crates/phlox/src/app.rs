@@ -8,6 +8,7 @@ use phlox_core::{DaemonStatus, DnsResponderStatus, IpcClient, PortConflict};
 
 use crate::db_webui_actions::DbWebUiController;
 use crate::hosts_panel::HostsController;
+use crate::logs_panel::LogsPanel;
 use crate::php_ini::PhpIniController;
 use crate::project_actions::ProjectLifecycleController;
 use crate::projects_panel::ProjectsPanel;
@@ -44,6 +45,8 @@ pub enum ActiveTab {
     Projects,
     /// Runtime Manager view for installing, inspecting disk usage of, and uninstalling runtimes.
     Runtimes,
+    /// Per-project PHP error logs and service diagnostic logs viewer.
+    Logs,
 }
 
 /// Root `eframe::App` implementation for the Phlox desktop window.
@@ -52,6 +55,7 @@ pub struct PhloxApp {
     active_tab: ActiveTab,
     projects: ProjectsPanel,
     runtimes: RuntimesPanel,
+    logs: LogsPanel,
     runtime_downloads: RuntimeDownloadController,
     lifecycle: ProjectLifecycleController,
     db_webui: DbWebUiController,
@@ -84,6 +88,7 @@ impl PhloxApp {
             active_tab: ActiveTab::Projects,
             projects,
             runtimes: RuntimesPanel::new(),
+            logs: LogsPanel::open_default(),
             runtime_downloads: RuntimeDownloadController::open_default(),
             lifecycle,
             db_webui: DbWebUiController::new(),
@@ -104,6 +109,7 @@ impl PhloxApp {
             active_tab: ActiveTab::Projects,
             projects,
             runtimes: RuntimesPanel::new(),
+            logs: LogsPanel::open_default(),
             runtime_downloads: RuntimeDownloadController::open_default(),
             lifecycle: ProjectLifecycleController::new(),
             db_webui: DbWebUiController::new(),
@@ -200,6 +206,12 @@ impl PhloxApp {
                 {
                     self.runtimes.mark_dirty();
                 }
+                if ui
+                    .selectable_value(&mut self.active_tab, ActiveTab::Logs, "Logs")
+                    .clicked()
+                {
+                    self.logs.mark_dirty();
+                }
 
                 ui.separator();
 
@@ -245,6 +257,7 @@ impl PhloxApp {
                         self.projects.reload();
                         self.hosts.refresh(self.projects.projects());
                         self.runtimes.mark_dirty();
+                        self.logs.mark_dirty();
                     }
                 });
             });
@@ -344,6 +357,9 @@ impl eframe::App for PhloxApp {
                         self.projects.projects(),
                         &self.lifecycle,
                     );
+                }
+                ActiveTab::Logs => {
+                    self.logs.show(ctx, ui, self.projects.projects());
                 }
             }
         });

@@ -3,9 +3,11 @@
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ExitStatus};
+use std::process::{Child, ExitStatus, Stdio};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use phlox_core::{append_log_line, open_log_file_append, phloxd_log_path, LogRotationPolicy};
 
 /// Poll interval used while waiting for a child process to terminate.
 const STOP_POLL_INTERVAL: Duration = Duration::from_millis(20);
@@ -138,6 +140,37 @@ pub fn remove_file_if_exists(path: &Path) {
             eprintln!("phloxd: failed to remove {}: {err}", path.display());
         }
     }
+}
+
+/// Opens `log_path` in append mode (rotating first if it exceeds `policy`) and returns
+/// `(stdout, stderr)` [`Stdio`] handles pointing to the same log file.
+///
+/// # Errors
+///
+/// Returns an [`std::io::Error`] if creating parent directories, rotating, opening, or cloning
+/// the file descriptor fails.
+pub fn open_log_stdio(
+    log_path: &Path,
+    policy: LogRotationPolicy,
+) -> Result<(Stdio, Stdio), std::io::Error> {
+    let stdout_file = open_log_file_append(log_path, policy).map_err(std::io::Error::other)?;
+    let stderr_file = stdout_file.try_clone()?;
+
+    Ok((Stdio::from(stdout_file), Stdio::from(stderr_file)))
+}
+
+/// Appends a timestamped diagnostic message to `<phlox_dir>/logs/services/phloxd.log`.
+///
+/// Failures to write the daemon log are ignored so diagnostic logging never crashes supervision.
+pub fn append_daemon_log(phlox_dir: &Path, message: &str) {
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let line = format!("[{timestamp}] phloxd: {message}");
+    let log_path = phloxd_log_path(phlox_dir);
+
+    let _ = append_log_line(&log_path, &line, LogRotationPolicy::default());
 }
 
 /// Sends a POSIX `signal` to `pid`.
