@@ -292,13 +292,33 @@ fn render_project_form(app: &PhloxApp, cx: &mut Context<PhloxApp>) -> AnyElement
                         .label("Browse")
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.sync_form_from_inputs(cx);
-                            if let Some(folder) = rfd::FileDialog::new().pick_folder() {
-                                if let Some(f) = this.projects.active_form_mut() {
-                                    f.apply_selected_folder(&folder);
-                                }
-                                this.load_form_inputs(window, cx);
-                            }
-                            cx.notify();
+                            let paths_rx = cx.prompt_for_paths(PathPromptOptions {
+                                files: false,
+                                directories: true,
+                                multiple: false,
+                                prompt: Some("Select Project Folder".into()),
+                            });
+                            let window_handle = window.window_handle();
+                            cx.spawn(async move |weak, cx| {
+                                let Ok(Ok(Some(paths))) = paths_rx.await else {
+                                    return;
+                                };
+                                let Some(folder) = paths.into_iter().next() else {
+                                    return;
+                                };
+                                let _ = cx.update_window(window_handle, |_, window, cx| {
+                                    if let Some(entity) = weak.upgrade() {
+                                        entity.update(cx, |this, cx| {
+                                            if let Some(f) = this.projects.active_form_mut() {
+                                                f.apply_selected_folder(&folder);
+                                            }
+                                            this.load_form_inputs(window, cx);
+                                            cx.notify();
+                                        });
+                                    }
+                                });
+                            })
+                            .detach();
                         })),
                 )
                 .child(

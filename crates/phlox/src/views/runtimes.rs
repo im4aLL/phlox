@@ -308,46 +308,68 @@ fn render_custom_php_form(app: &PhloxApp, cx: &mut Context<PhloxApp>) -> impl In
                 .small()
                 .icon(Icon::new(LucideIcon::FolderOpen))
                 .label("Browse...")
-                .on_click(cx.listener(|this, _, window, cx| {
-                    if let Some(path) = rfd::FileDialog::new().pick_file() {
-                        let path_str = path.to_string_lossy().to_string();
-                        this.custom_php_inputs
-                            .cli_url
-                            .update(cx, |s, cx| s.set_value(path_str.clone(), window, cx));
+                .on_click(cx.listener(|_, _, window, cx| {
+                    let paths_rx = cx.prompt_for_paths(PathPromptOptions {
+                        files: true,
+                        directories: false,
+                        multiple: false,
+                        prompt: Some("Select PHP CLI Binary or Archive".into()),
+                    });
+                    let window_handle = window.window_handle();
+                    cx.spawn(async move |weak, cx| {
+                        let Ok(Ok(Some(paths))) = paths_rx.await else {
+                            return;
+                        };
+                        let Some(path) = paths.into_iter().next() else {
+                            return;
+                        };
+                        let _ = cx.update_window(window_handle, |_, window, cx| {
+                            if let Some(entity) = weak.upgrade() {
+                                entity.update(cx, |this, cx| {
+                                    let path_str = path.to_string_lossy().to_string();
+                                    this.custom_php_inputs.cli_url.update(cx, |s, cx| {
+                                        s.set_value(path_str.clone(), window, cx)
+                                    });
 
-                        if this
-                            .custom_php_inputs
-                            .version
-                            .read(cx)
-                            .value()
-                            .trim()
-                            .is_empty()
-                        {
-                            if let Some(inferred) = infer_php_version_from_source(&path_str) {
-                                this.custom_php_inputs
-                                    .version
-                                    .update(cx, |s, cx| s.set_value(inferred, window, cx));
-                            }
-                        }
+                                    if this
+                                        .custom_php_inputs
+                                        .version
+                                        .read(cx)
+                                        .value()
+                                        .trim()
+                                        .is_empty()
+                                    {
+                                        if let Some(inferred) =
+                                            infer_php_version_from_source(&path_str)
+                                        {
+                                            this.custom_php_inputs.version.update(cx, |s, cx| {
+                                                s.set_value(inferred, window, cx)
+                                            });
+                                        }
+                                    }
 
-                        if !is_archive_source(&path_str)
-                            && this
-                                .custom_php_inputs
-                                .fpm_url
-                                .read(cx)
-                                .value()
-                                .trim()
-                                .is_empty()
-                        {
-                            if let Some(fpm_path) = detect_sibling_php_fpm(&path) {
-                                let fpm_str = fpm_path.to_string_lossy().to_string();
-                                this.custom_php_inputs
-                                    .fpm_url
-                                    .update(cx, |s, cx| s.set_value(fpm_str, window, cx));
+                                    if !is_archive_source(&path_str)
+                                        && this
+                                            .custom_php_inputs
+                                            .fpm_url
+                                            .read(cx)
+                                            .value()
+                                            .trim()
+                                            .is_empty()
+                                    {
+                                        if let Some(fpm_path) = detect_sibling_php_fpm(&path) {
+                                            let fpm_str = fpm_path.to_string_lossy().to_string();
+                                            this.custom_php_inputs.fpm_url.update(cx, |s, cx| {
+                                                s.set_value(fpm_str, window, cx)
+                                            });
+                                        }
+                                    }
+                                    cx.notify();
+                                });
                             }
-                        }
-                        cx.notify();
-                    }
+                        });
+                    })
+                    .detach();
                 })),
         )
         .into_any_element();
@@ -368,29 +390,51 @@ fn render_custom_php_form(app: &PhloxApp, cx: &mut Context<PhloxApp>) -> impl In
                 .small()
                 .icon(Icon::new(LucideIcon::FolderOpen))
                 .label("Browse...")
-                .on_click(cx.listener(|this, _, window, cx| {
-                    if let Some(path) = rfd::FileDialog::new().pick_file() {
-                        let path_str = path.to_string_lossy().to_string();
-                        this.custom_php_inputs
-                            .fpm_url
-                            .update(cx, |s, cx| s.set_value(path_str.clone(), window, cx));
+                .on_click(cx.listener(|_, _, window, cx| {
+                    let paths_rx = cx.prompt_for_paths(PathPromptOptions {
+                        files: true,
+                        directories: false,
+                        multiple: false,
+                        prompt: Some("Select PHP-FPM Binary or Archive".into()),
+                    });
+                    let window_handle = window.window_handle();
+                    cx.spawn(async move |weak, cx| {
+                        let Ok(Ok(Some(paths))) = paths_rx.await else {
+                            return;
+                        };
+                        let Some(path) = paths.into_iter().next() else {
+                            return;
+                        };
+                        let _ = cx.update_window(window_handle, |_, window, cx| {
+                            if let Some(entity) = weak.upgrade() {
+                                entity.update(cx, |this, cx| {
+                                    let path_str = path.to_string_lossy().to_string();
+                                    this.custom_php_inputs.fpm_url.update(cx, |s, cx| {
+                                        s.set_value(path_str.clone(), window, cx)
+                                    });
 
-                        if this
-                            .custom_php_inputs
-                            .version
-                            .read(cx)
-                            .value()
-                            .trim()
-                            .is_empty()
-                        {
-                            if let Some(inferred) = infer_php_version_from_source(&path_str) {
-                                this.custom_php_inputs
-                                    .version
-                                    .update(cx, |s, cx| s.set_value(inferred, window, cx));
+                                    if this
+                                        .custom_php_inputs
+                                        .version
+                                        .read(cx)
+                                        .value()
+                                        .trim()
+                                        .is_empty()
+                                    {
+                                        if let Some(inferred) =
+                                            infer_php_version_from_source(&path_str)
+                                        {
+                                            this.custom_php_inputs.version.update(cx, |s, cx| {
+                                                s.set_value(inferred, window, cx)
+                                            });
+                                        }
+                                    }
+                                    cx.notify();
+                                });
                             }
-                        }
-                        cx.notify();
-                    }
+                        });
+                    })
+                    .detach();
                 })),
         )
         .into_any_element();

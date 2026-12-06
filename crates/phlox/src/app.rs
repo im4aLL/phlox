@@ -375,21 +375,22 @@ impl PhloxApp {
         let weak = cx.weak_entity();
         self._poll_task = Some(cx.spawn(async move |_, cx| loop {
             cx.background_executor().timer(TICK_POLL_INTERVAL).await;
-            let keep_going = cx
-                .update_window(window_handle, |_, window, cx| {
-                    if let Some(entity) = weak.upgrade() {
-                        entity.update(cx, |this, cx| {
-                            this.tick(window, cx);
-                        });
-                        true
-                    } else {
-                        false
-                    }
-                })
-                .unwrap_or(false);
-
-            if !keep_going {
-                break;
+            match cx.update_window(window_handle, |_, window, cx| {
+                if let Some(entity) = weak.upgrade() {
+                    entity.update(cx, |this, cx| {
+                        this.tick(window, cx);
+                    });
+                    true
+                } else {
+                    false
+                }
+            }) {
+                Ok(true) => {}
+                Ok(false) => break,
+                // Skip this tick if `App` is transiently borrowed (for example during a nested
+                // native event loop) instead of permanently terminating the polling loop.
+                Err(err) if err.downcast_ref::<std::cell::BorrowMutError>().is_some() => continue,
+                Err(_) => break,
             }
         }));
     }

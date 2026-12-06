@@ -3,8 +3,12 @@
 use std::collections::BTreeMap;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use phlox_core::{IpcClient, ProjectRunState, ProjectRuntimeState};
+
+/// Duration before transient project lifecycle success notices auto-dismiss.
+pub const NOTICE_AUTO_DISMISS_AFTER: Duration = Duration::from_secs(30);
 
 /// Lifecycle action triggered by the user for a single project.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,6 +47,7 @@ struct ProjectActionOutcome {
     project_name: String,
     action: ProjectActionKind,
     result: Result<ProjectRuntimeState, String>,
+    custom_notice: Option<String>,
 }
 
 /// Tracks live running project states and executes Start/Stop/Restart IPC calls off the UI thread.
@@ -53,6 +58,7 @@ pub struct ProjectLifecycleController {
     rx: Receiver<ProjectActionOutcome>,
     last_error: Option<String>,
     last_notice: Option<String>,
+    last_notice_at: Option<Instant>,
 }
 
 impl ProjectLifecycleController {
@@ -67,6 +73,7 @@ impl ProjectLifecycleController {
             rx,
             last_error: None,
             last_notice: None,
+            last_notice_at: None,
         }
     }
 
@@ -116,6 +123,13 @@ impl ProjectLifecycleController {
         self.pending_actions.get(&project_id).copied()
     }
 
+    /// Returns `true` if any project currently has an in-flight [`ProjectActionKind::Stop`] action.
+    pub fn has_pending_stop(&self) -> bool {
+        self.pending_actions
+            .values()
+            .any(|action| *action == ProjectActionKind::Stop)
+    }
+
     /// Returns the latest lifecycle error message, if any.
     pub fn last_error(&self) -> Option<&str> {
         self.last_error.as_deref()
@@ -134,6 +148,7 @@ impl ProjectLifecycleController {
     /// Clears the latest lifecycle success notice.
     pub fn clear_last_notice(&mut self) {
         self.last_notice = None;
+        self.last_notice_at = None;
     }
 
     /// Dispatches a Start, Stop, or Restart IPC request on a background thread.
@@ -153,6 +168,7 @@ impl ProjectLifecycleController {
         self.pending_actions.insert(project_id, action);
         self.last_error = None;
         self.last_notice = None;
+        self.last_notice_at = None;
 
         let tx = self.tx.clone();
 
@@ -169,15 +185,84 @@ impl ProjectLifecycleController {
                 project_name,
                 action,
                 result,
+                custom_notice: None,
             });
         });
     }
 
-    /// Drains completed background lifecycle actions and updates cached project states.
+    /// Dispatches sequential `Stop` IPC requests for all `targets` (`(project_id, project_name)`)
+    /// on a single background thread.
     ///
-    /// Returns `true` if at least one action is still in flight so the UI repaints promptly.
+    /// Skips any project that already has an action in flight.
+    pub fn dispatch_stop_all(&mut self, client: IpcClient, targets: Vec<(i64, String)>) {
+        let to_stop: Vec<(i64, String)> = targets
+            .into_iter()
+            .filter(|(project_id, _)| !self.pending_actions.contains_key(project_id))
+            .collect();
+
+        if to_stop.is_empty() {
+            return;
+        }
+
+        for (project_id, _) in &to_stop {
+            self.pending_actions
+                .insert(*project_id, ProjectActionKind::Stop);
+        }
+
+        self.last_error = None;
+        self.last_notice = None;
+        self.last_notice_at = None;
+
+        let tx = self.tx.clone();
+        let total = to_stop.len();
+
+        thread::spawn(move || {
+            let mut stopped_count = 0usize;
+            let mut failed_count = 0usize;
+
+            for (idx, (project_id, project_name)) in to_stop.into_iter().enumerate() {
+                let result = client
+                    .stop_project(project_id)
+                    .map_err(|err| err.to_string());
+
+                if result.is_ok() {
+                    stopped_count += 1;
+                } else {
+                    failed_count += 1;
+                }
+
+                let custom_notice =
+                    if total > 1 && idx + 1 == total && failed_count == 0 && stopped_count > 0 {
+                        Some(format!(
+                            "Stopped {} project{}.",
+                            stopped_count,
+                            if stopped_count == 1 { "" } else { "s" }
+                        ))
+                    } else {
+                        None
+                    };
+
+                let _ = tx.send(ProjectActionOutcome {
+                    project_id,
+                    project_name,
+                    action: ProjectActionKind::Stop,
+                    result,
+                    custom_notice,
+                });
+            }
+        });
+    }
+
+    /// Drains completed background lifecycle actions, updates cached project states, and
+    /// auto-dismisses expired lifecycle notices.
+    ///
+    /// Returns `true` if any state changed or at least one action is still in flight so the UI
+    /// repaints promptly.
     pub fn poll(&mut self) -> bool {
+        let mut changed = false;
+
         while let Ok(outcome) = self.rx.try_recv() {
+            changed = true;
             self.pending_actions.remove(&outcome.project_id);
 
             match outcome.result {
@@ -190,15 +275,19 @@ impl ProjectLifecycleController {
                     }
 
                     self.last_error = None;
-                    self.last_notice = Some(format!(
-                        "{} \"{}\" ({}).",
-                        outcome.action.completed_verb(),
-                        outcome.project_name,
-                        state.url
-                    ));
+                    self.last_notice = Some(outcome.custom_notice.unwrap_or_else(|| {
+                        format!(
+                            "{} \"{}\" ({}).",
+                            outcome.action.completed_verb(),
+                            outcome.project_name,
+                            state.url
+                        )
+                    }));
+                    self.last_notice_at = Some(Instant::now());
                 }
                 Err(err) => {
                     self.last_notice = None;
+                    self.last_notice_at = None;
                     self.last_error = Some(format!(
                         "Failed to {} \"{}\": {err}",
                         match outcome.action {
@@ -212,7 +301,15 @@ impl ProjectLifecycleController {
             }
         }
 
-        !self.pending_actions.is_empty()
+        if let Some(shown_at) = self.last_notice_at {
+            if shown_at.elapsed() >= NOTICE_AUTO_DISMISS_AFTER {
+                self.last_notice = None;
+                self.last_notice_at = None;
+                changed = true;
+            }
+        }
+
+        changed || !self.pending_actions.is_empty()
     }
 }
 
@@ -276,5 +373,29 @@ mod tests {
 
         controller.clear_last_error();
         assert!(controller.last_error().is_none());
+    }
+
+    #[test]
+    fn auto_dismisses_notice_after_timeout() {
+        let mut controller = ProjectLifecycleController::new();
+        controller.last_notice = Some("Started \"blog\" (http://blog.test).".to_string());
+        controller.last_notice_at = Some(Instant::now() - NOTICE_AUTO_DISMISS_AFTER);
+
+        assert!(controller.poll());
+        assert!(controller.last_notice().is_none());
+        assert!(controller.last_notice_at.is_none());
+    }
+
+    #[test]
+    fn keeps_fresh_notice_until_timeout_elapses() {
+        let mut controller = ProjectLifecycleController::new();
+        controller.last_notice = Some("Stopped \"blog\" (http://blog.test).".to_string());
+        controller.last_notice_at = Some(Instant::now());
+
+        assert!(!controller.poll());
+        assert_eq!(
+            controller.last_notice(),
+            Some("Stopped \"blog\" (http://blog.test).")
+        );
     }
 }

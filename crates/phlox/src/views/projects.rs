@@ -75,8 +75,42 @@ pub fn render_projects_view(app: &PhloxApp, cx: &mut Context<PhloxApp>) -> impl 
         )
 }
 
+/// Renders the `Stop All` button when at least one project is running or currently stopping.
+fn render_stop_all_button(app: &PhloxApp, cx: &mut Context<PhloxApp>) -> Option<AnyElement> {
+    let has_running = app.lifecycle.has_running_projects();
+    let is_stopping = app.lifecycle.has_pending_stop();
+
+    if !has_running && !is_stopping {
+        return None;
+    }
+
+    let has_ipc = app.ipc_client().is_some();
+
+    Some(
+        Button::new("stop-all-projects-cta")
+            .danger()
+            .xsmall()
+            .icon(Icon::new(LucideIcon::Square))
+            .label("Stop All")
+            .loading(is_stopping)
+            .disabled(is_stopping || !has_ipc)
+            .on_click(cx.listener(|this, _, _, cx| {
+                if let Some(client) = this.ipc_client() {
+                    let targets: Vec<(i64, String)> = this
+                        .active_project_summaries()
+                        .into_iter()
+                        .map(|summary| (summary.id, summary.name))
+                        .collect();
+                    this.lifecycle.dispatch_stop_all(client, targets);
+                    cx.notify();
+                }
+            }))
+            .into_any_element(),
+    )
+}
+
 /// Renders the quiet one-time DNS & Local CA trust status strip (or expanded setup card when
-/// system action is required).
+/// system action is required), aligned with the right-hand `Stop All` button.
 fn render_setup_strip(app: &PhloxApp, cx: &mut Context<PhloxApp>) -> AnyElement {
     let dns = app.dns_status();
     let dns_running = dns.as_ref().is_some_and(|d| d.running);
@@ -88,6 +122,7 @@ fn render_setup_strip(app: &PhloxApp, cx: &mut Context<PhloxApp>) -> AnyElement 
         || app.setup.last_error().is_some()
         || app.setup.ca_last_notice().is_some()
         || app.setup.ca_last_error().is_some();
+    let stop_all_btn = render_stop_all_button(app, cx);
 
     // Quiet single-line status strip when healthy so projects remain the focus.
     // Full DNS and Local CA configuration lives on the Settings page.
@@ -96,6 +131,7 @@ fn render_setup_strip(app: &PhloxApp, cx: &mut Context<PhloxApp>) -> AnyElement 
             .id("setup-strip-quiet")
             .w_full()
             .items_center()
+            .justify_between()
             .gap_2()
             .py_1()
             .child(
@@ -112,10 +148,21 @@ fn render_setup_strip(app: &PhloxApp, cx: &mut Context<PhloxApp>) -> AnyElement 
                         theme::status_tag("HTTPS CA Trusted", StatusTone::Success)
                     }),
             )
+            .when_some(stop_all_btn, |el, btn| el.child(btn))
             .into_any_element();
     }
 
-    render_system_setup_card(app, cx)
+    let setup_card = render_system_setup_card(app, cx);
+
+    match stop_all_btn {
+        Some(btn) => v_flex()
+            .w_full()
+            .gap_2()
+            .child(setup_card)
+            .child(h_flex().w_full().justify_end().child(btn))
+            .into_any_element(),
+        None => setup_card,
+    }
 }
 
 /// Renders the interactive Wildcard DNS (`*.test`) and Local CA Trust configuration card with
