@@ -1,0 +1,111 @@
+name: Build Legacy PHP Runtimes
+
+on:
+  workflow_dispatch:
+    inputs:
+      php_version:
+        description: "PHP version to build (e.g. 7.4.33)"
+        required: true
+        default: "7.4.33"
+      spc_version:
+        description: "static-php-cli (spc) release version"
+        required: true
+        default: "2.5.1"
+      extensions:
+        description: "Comma-separated PHP extensions to compile"
+        required: true
+        default: "bcmath,bz2,curl,exif,fileinfo,gd,gmp,intl,mbstring,mysqli,opcache,openssl,pcntl,pdo,pdo_mysql,pdo_pgsql,pdo_sqlite,pgsql,soap,sodium,sqlite3,xml,xsl,zip"
+      publish_release:
+        description: "Publish tarballs to GitHub Release legacy-php-<version>"
+        type: boolean
+        required: true
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build PHP ${{ inputs.php_version }} (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x86_64
+            os: ubuntu-24.04
+          - target: linux-aarch64
+            os: ubuntu-24.04-arm
+          - target: macos-x86_64
+            os: macos-13
+          - target: macos-aarch64
+            os: macos-14
+
+    steps:
+      - name: Install static-php-cli (spc)
+        run: |
+          mkdir -p spc-bin dist
+          curl -fsSL "https://github.com/crazywhalecc/static-php-cli/releases/download/${{ inputs.spc_version }}/spc-${{ matrix.target }}.tar.gz" -o spc.tar.gz
+          tar -xzf spc.tar.gz -C spc-bin
+          chmod +x spc-bin/spc
+
+      - name: Download sources and compile PHP CLI + PHP-FPM
+        run: |
+          ./spc-bin/spc doctor --auto-fix
+          ./spc-bin/spc download --with-php="${{ inputs.php_version }}" --for-extensions="${{ inputs.extensions }}"
+          ./spc-bin/spc build --build-cli --build-fpm "${{ inputs.extensions }}"
+
+      - name: Package flat tarballs for Phlox catalog
+        run: |
+          VER="${{ inputs.php_version }}"
+          TARGET="${{ matrix.target }}"
+          test -x buildroot/bin/php
+          test -x buildroot/bin/php-fpm
+          tar -C buildroot/bin -czf "dist/php-${VER}-cli-${TARGET}.tar.gz" ./php
+          tar -C buildroot/bin -czf "dist/php-${VER}-fpm-${TARGET}.tar.gz" ./php-fpm
+          (
+            cd dist
+            shasum -a 256 "php-${VER}-cli-${TARGET}.tar.gz" "php-${VER}-fpm-${TARGET}.tar.gz" > "checksums-${TARGET}.sha256"
+          )
+          cat "dist/checksums-${TARGET}.sha256"
+
+      - name: Upload target archives
+        uses: actions/upload-artifact@v4
+        with:
+          name: php-${{ inputs.php_version }}-${{ matrix.target }}
+          path: dist/*
+
+  publish:
+    name: Aggregate checksums & publish release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all target archives
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Generate catalog JSON snippet
+        run: |
+          VER="${{ inputs.php_version }}"
+          REPO="${{ github.repository }}"
+          TAG="legacy-php-${VER}"
+          echo "### SHA-256 Checksums" >> "$GITHUB_STEP_SUMMARY"
+          cat artifacts/checksums-*.sha256 | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "Release base URL: https://github.com/${REPO}/releases/download/${TAG}" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish GitHub Release
+        if: ${{ inputs.publish_release }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="legacy-php-${{ inputs.php_version }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" artifacts/*.tar.gz artifacts/checksums-*.sha256 --clobber
+          else
+            gh release create "$TAG" artifacts/*.tar.gz artifacts/checksums-*.sha256 \
+              --title "Legacy PHP ${{ inputs.php_version }}" \
+              --notes "Relocatable PHP ${{ inputs.php_version }} CLI and PHP-FPM builds for Phlox."
+          fi

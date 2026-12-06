@@ -13,8 +13,8 @@ use thiserror::Error;
 
 use crate::archive::{extract_archive, ArchiveError};
 use crate::catalog::{
-    current_target, CatalogError, DownloadArtifact, RuntimeCatalog, RuntimeDownloadPlan,
-    RuntimeKind,
+    current_target, is_archive_source, CatalogError, DownloadArtifact, RuntimeCatalog,
+    RuntimeDownloadPlan, RuntimeKind,
 };
 use crate::db_webui::write_adminer_wrapper;
 use crate::error::CoreError;
@@ -613,6 +613,22 @@ impl RuntimeManager {
         F: FnMut(DownloadProgress),
     {
         let file_name = filename_from_url(&artifact.url, &artifact.label);
+
+        if let Some(local_path_str) = artifact.url.strip_prefix("file://") {
+            if !is_archive_source(&artifact.url) {
+                return self.link_local_binary(
+                    plan,
+                    artifact,
+                    artifact_index,
+                    artifact_count,
+                    Path::new(local_path_str),
+                    &file_name,
+                    extracted_dir,
+                    on_progress,
+                );
+            }
+        }
+
         let archive_path = downloads_dir.join(&file_name);
 
         let (actual_sha256, bytes_downloaded, total_bytes) = self.download_and_hash(
@@ -679,6 +695,99 @@ impl RuntimeManager {
         Ok(())
     }
 
+    /// Links a local executable binary (such as Homebrew or system `php` / `php-fpm`) into the
+    /// staging directory after computing and verifying its optional SHA-256 checksum.
+    #[allow(clippy::too_many_arguments)]
+    fn link_local_binary<F>(
+        &self,
+        plan: &RuntimeDownloadPlan,
+        artifact: &DownloadArtifact,
+        artifact_index: usize,
+        artifact_count: usize,
+        local_path: &Path,
+        file_name: &str,
+        extracted_dir: &Path,
+        on_progress: &mut F,
+    ) -> Result<(), RuntimeError>
+    where
+        F: FnMut(DownloadProgress),
+    {
+        if !local_path.is_file() {
+            return Err(RuntimeError::Io {
+                path: local_path.to_path_buf(),
+                source: io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!("local binary `{}` does not exist", local_path.display()),
+                ),
+            });
+        }
+
+        let (actual_sha256, total_bytes) = hash_local_file(local_path)?;
+
+        on_progress(DownloadProgress {
+            runtime: plan.runtime,
+            version: plan.version.clone(),
+            artifact_label: artifact.label.clone(),
+            artifact_index,
+            artifact_count,
+            phase: DownloadPhase::Verifying,
+            bytes_downloaded: total_bytes,
+            total_bytes: Some(total_bytes),
+            message: None,
+        });
+
+        self.verify_checksum(artifact, file_name, &actual_sha256)?;
+
+        on_progress(DownloadProgress {
+            runtime: plan.runtime,
+            version: plan.version.clone(),
+            artifact_label: artifact.label.clone(),
+            artifact_index,
+            artifact_count,
+            phase: DownloadPhase::Extracting,
+            bytes_downloaded: total_bytes,
+            total_bytes: Some(total_bytes),
+            message: None,
+        });
+
+        for rel_binary in &artifact.expected_binaries {
+            let dest_path = extracted_dir.join(rel_binary);
+            if let Some(parent) = dest_path.parent() {
+                fs::create_dir_all(parent).map_err(|source| RuntimeError::Io {
+                    path: parent.to_path_buf(),
+                    source,
+                })?;
+            }
+
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(local_path, &dest_path).map_err(|source| {
+                RuntimeError::Io {
+                    path: dest_path.clone(),
+                    source,
+                }
+            })?;
+
+            #[cfg(not(unix))]
+            fs::copy(local_path, &dest_path).map_err(|source| RuntimeError::Io {
+                path: dest_path.clone(),
+                source,
+            })?;
+
+            if !dest_path.is_file() {
+                return Err(RuntimeError::MissingBinary {
+                    artifact: artifact.label.clone(),
+                    expected_path: dest_path,
+                });
+            }
+
+            if !plan.runtime.is_web_tool() {
+                ensure_executable(&dest_path)?;
+            }
+        }
+
+        Ok(())
+    }
+
     /// Streams `artifact.url` to `archive_path` while computing its lowercase hex SHA-256 digest.
     fn download_and_hash<F>(
         &self,
@@ -692,6 +801,38 @@ impl RuntimeManager {
     where
         F: FnMut(DownloadProgress),
     {
+        if let Some(local_path_str) = artifact.url.strip_prefix("file://") {
+            let local_path = Path::new(local_path_str);
+            let mut reader = File::open(local_path).map_err(|source| RuntimeError::Io {
+                path: local_path.to_path_buf(),
+                source,
+            })?;
+            let total_bytes = reader.metadata().ok().map(|meta| meta.len());
+
+            on_progress(DownloadProgress {
+                runtime: plan.runtime,
+                version: plan.version.clone(),
+                artifact_label: artifact.label.clone(),
+                artifact_index,
+                artifact_count,
+                phase: DownloadPhase::Downloading,
+                bytes_downloaded: 0,
+                total_bytes,
+                message: None,
+            });
+
+            return copy_and_hash_reader(
+                plan,
+                artifact,
+                artifact_index,
+                artifact_count,
+                &mut reader,
+                total_bytes,
+                archive_path,
+                on_progress,
+            );
+        }
+
         let response = self
             .agent
             .get(&artifact.url)
@@ -718,60 +859,16 @@ impl RuntimeManager {
         });
 
         let mut reader = response.into_reader();
-        let mut out_file = File::create(archive_path).map_err(|source| RuntimeError::Io {
-            path: archive_path.to_path_buf(),
-            source,
-        })?;
-
-        let mut hasher = Sha256::new();
-        let mut buffer = vec![0u8; DOWNLOAD_CHUNK_BYTES];
-        let mut bytes_downloaded: u64 = 0;
-
-        loop {
-            let read_count = reader
-                .read(&mut buffer)
-                .map_err(|source| RuntimeError::Io {
-                    path: archive_path.to_path_buf(),
-                    source,
-                })?;
-
-            if read_count == 0 {
-                break;
-            }
-
-            let chunk = &buffer[..read_count];
-
-            out_file
-                .write_all(chunk)
-                .map_err(|source| RuntimeError::Io {
-                    path: archive_path.to_path_buf(),
-                    source,
-                })?;
-
-            hasher.update(chunk);
-            bytes_downloaded += read_count as u64;
-
-            on_progress(DownloadProgress {
-                runtime: plan.runtime,
-                version: plan.version.clone(),
-                artifact_label: artifact.label.clone(),
-                artifact_index,
-                artifact_count,
-                phase: DownloadPhase::Downloading,
-                bytes_downloaded,
-                total_bytes,
-                message: None,
-            });
-        }
-
-        out_file.flush().map_err(|source| RuntimeError::Io {
-            path: archive_path.to_path_buf(),
-            source,
-        })?;
-
-        let digest = hex_encode(&hasher.finalize());
-
-        Ok((digest, bytes_downloaded, total_bytes))
+        copy_and_hash_reader(
+            plan,
+            artifact,
+            artifact_index,
+            artifact_count,
+            &mut reader,
+            total_bytes,
+            archive_path,
+            on_progress,
+        )
     }
 
     /// Verifies `actual_sha256` against pinned catalog `sha256`, upstream `sha256_url`, or policy.
@@ -906,6 +1003,105 @@ fn build_installed_runtime(plan: &RuntimeDownloadPlan, install_dir: PathBuf) -> 
         install_dir,
         binaries,
     }
+}
+
+/// Streams `reader` into `archive_path` while computing its lowercase hex SHA-256 digest.
+#[allow(clippy::too_many_arguments)]
+fn copy_and_hash_reader<R, F>(
+    plan: &RuntimeDownloadPlan,
+    artifact: &DownloadArtifact,
+    artifact_index: usize,
+    artifact_count: usize,
+    reader: &mut R,
+    total_bytes: Option<u64>,
+    archive_path: &Path,
+    on_progress: &mut F,
+) -> Result<(String, u64, Option<u64>), RuntimeError>
+where
+    R: Read,
+    F: FnMut(DownloadProgress),
+{
+    let mut out_file = File::create(archive_path).map_err(|source| RuntimeError::Io {
+        path: archive_path.to_path_buf(),
+        source,
+    })?;
+
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; DOWNLOAD_CHUNK_BYTES];
+    let mut bytes_downloaded: u64 = 0;
+
+    loop {
+        let read_count = reader
+            .read(&mut buffer)
+            .map_err(|source| RuntimeError::Io {
+                path: archive_path.to_path_buf(),
+                source,
+            })?;
+
+        if read_count == 0 {
+            break;
+        }
+
+        let chunk = &buffer[..read_count];
+
+        out_file
+            .write_all(chunk)
+            .map_err(|source| RuntimeError::Io {
+                path: archive_path.to_path_buf(),
+                source,
+            })?;
+
+        hasher.update(chunk);
+        bytes_downloaded += read_count as u64;
+
+        on_progress(DownloadProgress {
+            runtime: plan.runtime,
+            version: plan.version.clone(),
+            artifact_label: artifact.label.clone(),
+            artifact_index,
+            artifact_count,
+            phase: DownloadPhase::Downloading,
+            bytes_downloaded,
+            total_bytes,
+            message: None,
+        });
+    }
+
+    out_file.flush().map_err(|source| RuntimeError::Io {
+        path: archive_path.to_path_buf(),
+        source,
+    })?;
+
+    let digest = hex_encode(&hasher.finalize());
+
+    Ok((digest, bytes_downloaded, total_bytes))
+}
+
+/// Computes the lowercase hex SHA-256 digest and byte size of a local file.
+fn hash_local_file(path: &Path) -> Result<(String, u64), RuntimeError> {
+    let mut file = File::open(path).map_err(|source| RuntimeError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; DOWNLOAD_CHUNK_BYTES];
+    let mut total_bytes: u64 = 0;
+
+    loop {
+        let read_count = file.read(&mut buffer).map_err(|source| RuntimeError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
+
+        if read_count == 0 {
+            break;
+        }
+
+        hasher.update(&buffer[..read_count]);
+        total_bytes += read_count as u64;
+    }
+
+    Ok((hex_encode(&hasher.finalize()), total_bytes))
 }
 
 /// Ensures an extracted binary file has Unix executable bits set (at least `0o755` if non-executable).

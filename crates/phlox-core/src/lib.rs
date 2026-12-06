@@ -32,10 +32,11 @@ pub use ca_trust::{
     MACOS_SYSTEM_KEYCHAIN_PATH, PHLOX_CA_NICKNAME,
 };
 pub use catalog::{
-    current_target, detect_archive_format_from_url, load_custom_php_runtimes,
-    remove_custom_php_runtime, save_custom_php_runtimes, upsert_custom_php_runtime,
-    validate_custom_php_runtime, ArchiveFormat, CatalogError, CustomPhpRuntime, DownloadArtifact,
-    RuntimeCatalog, RuntimeDownloadPlan, RuntimeKind,
+    current_target, detect_archive_format_from_url, infer_php_version_from_source,
+    is_archive_source, load_custom_php_runtimes, remove_custom_php_runtime,
+    save_custom_php_runtimes, upsert_custom_php_runtime, validate_custom_php_runtime,
+    ArchiveFormat, CatalogError, CustomPhpRuntime, DownloadArtifact, RuntimeCatalog,
+    RuntimeDownloadPlan, RuntimeKind,
 };
 pub use config::{
     build_caddy_bootstrap_config, build_caddy_bootstrap_config_with_storage, build_caddy_config,

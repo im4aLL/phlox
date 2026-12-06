@@ -1,6 +1,8 @@
 //! GPUI Runtime Manager view for inspecting, installing, uninstalling, and registering custom
 //! PHP runtime archives.
 
+use std::path::{Path, PathBuf};
+
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
@@ -14,7 +16,10 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use phlox_core::{CustomPhpRuntime, DownloadPhase, RuntimeKind, RuntimeVersionInfo};
+use phlox_core::{
+    infer_php_version_from_source, is_archive_source, CustomPhpRuntime, DownloadPhase, RuntimeKind,
+    RuntimeVersionInfo,
+};
 
 use crate::app::PhloxApp;
 use crate::runtime_downloads::format_bytes;
@@ -43,14 +48,18 @@ impl CustomPhpFormInputs {
     pub fn new(window: &mut Window, cx: &mut App) -> Self {
         Self {
             open: false,
-            version: cx.new(|cx| InputState::new(window, cx).placeholder("e.g. 7.4.33 or 5.6.40")),
+            version: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder("e.g. 7.4.33 or 5.6.40 (auto-detected if blank)")
+            }),
             cli_url: cx.new(|cx| {
                 InputState::new(window, cx)
-                    .placeholder("https://.../php-7.4.33-cli-macos-aarch64.tar.gz")
+                    .placeholder("https://.../php-7.4.33-cli.tar.gz or /path/to/php")
             }),
             fpm_url: cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder("https://.../php-7.4.33-fpm-macos-aarch64.tar.gz (optional)")
+                InputState::new(window, cx).placeholder(
+                    "https://.../php-7.4.33-fpm.tar.gz or /path/to/php-fpm (optional for combined archives)",
+                )
             }),
             cli_sha256: cx.new(|cx| {
                 InputState::new(window, cx).placeholder("64-character hex checksum (optional)")
@@ -61,17 +70,29 @@ impl CustomPhpFormInputs {
         }
     }
 
-    /// Reads the current form fields into a [`CustomPhpRuntime`] payload.
+    /// Reads the current form fields into a [`CustomPhpRuntime`] payload, inferring the version
+    /// from the CLI or FPM source when the version field is left blank.
     pub fn read_entry(&self, cx: &App) -> CustomPhpRuntime {
         let opt = |entity: &Entity<InputState>| {
             let val = entity.read(cx).value().to_string();
             (!val.trim().is_empty()).then_some(val)
         };
 
+        let cli_url = self.cli_url.read(cx).value().to_string();
+        let fpm_url = opt(&self.fpm_url);
+        let raw_version = self.version.read(cx).value().to_string();
+        let version = if raw_version.trim().is_empty() {
+            infer_php_version_from_source(&cli_url)
+                .or_else(|| fpm_url.as_deref().and_then(infer_php_version_from_source))
+                .unwrap_or(raw_version)
+        } else {
+            raw_version
+        };
+
         CustomPhpRuntime {
-            version: self.version.read(cx).value().to_string(),
-            cli_url: self.cli_url.read(cx).value().to_string(),
-            fpm_url: opt(&self.fpm_url),
+            version,
+            cli_url,
+            fpm_url,
             cli_sha256: opt(&self.cli_sha256),
             fpm_sha256: opt(&self.fpm_sha256),
         }
@@ -206,7 +227,7 @@ pub fn render_runtimes_view(app: &mut PhloxApp, cx: &mut Context<PhloxApp>) -> i
                         .label(if form_open {
                             "Close Custom PHP"
                         } else {
-                            "Custom PHP URL"
+                            "Add Custom PHP"
                         })
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.custom_php_inputs.open = !this.custom_php_inputs.open;
@@ -251,7 +272,7 @@ fn render_custom_php_form(app: &PhloxApp, cx: &mut Context<PhloxApp>) -> impl In
     let muted = cx.theme().muted_foreground;
     let inputs = &app.custom_php_inputs;
 
-    let form_row = |label: &'static str, input: Input| {
+    let form_row = |label: &'static str, field: AnyElement| {
         h_flex()
             .w_full()
             .items_center()
@@ -264,11 +285,114 @@ fn render_custom_php_form(app: &PhloxApp, cx: &mut Context<PhloxApp>) -> impl In
                     .text_color(muted)
                     .child(label),
             )
-            .child(div().flex_1().min_w_0().child(input))
+            .child(div().flex_1().min_w_0().child(field))
     };
 
     let surface_bg = cx.theme().secondary;
     let radius = cx.theme().radius;
+
+    let cli_field = h_flex()
+        .w_full()
+        .items_center()
+        .gap_2()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(Input::new(&inputs.cli_url).small()),
+        )
+        .child(
+            Button::new("custom-php-browse-cli")
+                .outline()
+                .small()
+                .icon(Icon::new(LucideIcon::FolderOpen))
+                .label("Browse...")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    if let Some(path) = rfd::FileDialog::new().pick_file() {
+                        let path_str = path.to_string_lossy().to_string();
+                        this.custom_php_inputs
+                            .cli_url
+                            .update(cx, |s, cx| s.set_value(path_str.clone(), window, cx));
+
+                        if this
+                            .custom_php_inputs
+                            .version
+                            .read(cx)
+                            .value()
+                            .trim()
+                            .is_empty()
+                        {
+                            if let Some(inferred) = infer_php_version_from_source(&path_str) {
+                                this.custom_php_inputs
+                                    .version
+                                    .update(cx, |s, cx| s.set_value(inferred, window, cx));
+                            }
+                        }
+
+                        if !is_archive_source(&path_str)
+                            && this
+                                .custom_php_inputs
+                                .fpm_url
+                                .read(cx)
+                                .value()
+                                .trim()
+                                .is_empty()
+                        {
+                            if let Some(fpm_path) = detect_sibling_php_fpm(&path) {
+                                let fpm_str = fpm_path.to_string_lossy().to_string();
+                                this.custom_php_inputs
+                                    .fpm_url
+                                    .update(cx, |s, cx| s.set_value(fpm_str, window, cx));
+                            }
+                        }
+                        cx.notify();
+                    }
+                })),
+        )
+        .into_any_element();
+
+    let fpm_field = h_flex()
+        .w_full()
+        .items_center()
+        .gap_2()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(Input::new(&inputs.fpm_url).small()),
+        )
+        .child(
+            Button::new("custom-php-browse-fpm")
+                .outline()
+                .small()
+                .icon(Icon::new(LucideIcon::FolderOpen))
+                .label("Browse...")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    if let Some(path) = rfd::FileDialog::new().pick_file() {
+                        let path_str = path.to_string_lossy().to_string();
+                        this.custom_php_inputs
+                            .fpm_url
+                            .update(cx, |s, cx| s.set_value(path_str.clone(), window, cx));
+
+                        if this
+                            .custom_php_inputs
+                            .version
+                            .read(cx)
+                            .value()
+                            .trim()
+                            .is_empty()
+                        {
+                            if let Some(inferred) = infer_php_version_from_source(&path_str) {
+                                this.custom_php_inputs
+                                    .version
+                                    .update(cx, |s, cx| s.set_value(inferred, window, cx));
+                            }
+                        }
+                        cx.notify();
+                    }
+                })),
+        )
+        .into_any_element();
 
     v_flex()
         .id("custom-php-form")
@@ -281,31 +405,26 @@ fn render_custom_php_form(app: &PhloxApp, cx: &mut Context<PhloxApp>) -> impl In
             div()
                 .text_sm()
                 .font_semibold()
-                .child("Add Custom PHP Runtime URL"),
+                .child("Add Custom PHP Runtime (5.x / 7.x / Custom)"),
         )
         .child(div().text_xs().text_color(muted).child(
-            "Register a custom static-php-cli archive URL (such as PHP 7.4 or 5.6) \
-             to download and select in projects.",
+            "Paste an HTTP(S) archive URL (.tar.gz, .tar.xz, .zip) or browse for a local archive \
+             or local php / php-fpm binaries (such as Homebrew shivammathur/php or static-php-cli builds). \
+             Archives must contain `php` and `php-fpm` executables.",
         ))
         .child(form_row(
             "Version label",
-            Input::new(&inputs.version).small(),
+            Input::new(&inputs.version).small().into_any_element(),
         ))
-        .child(form_row(
-            "PHP CLI archive URL",
-            Input::new(&inputs.cli_url).small(),
-        ))
-        .child(form_row(
-            "PHP-FPM archive URL",
-            Input::new(&inputs.fpm_url).small(),
-        ))
+        .child(form_row("PHP CLI URL / path", cli_field))
+        .child(form_row("PHP-FPM URL / path", fpm_field))
         .child(form_row(
             "CLI SHA-256",
-            Input::new(&inputs.cli_sha256).small(),
+            Input::new(&inputs.cli_sha256).small().into_any_element(),
         ))
         .child(form_row(
             "FPM SHA-256",
-            Input::new(&inputs.fpm_sha256).small(),
+            Input::new(&inputs.fpm_sha256).small().into_any_element(),
         ))
         .child(
             h_flex()
@@ -529,7 +648,7 @@ fn render_runtime_row(
                     entry.version
                 )))
                 .when(is_custom_php, |el| {
-                    el.child(theme::status_tag("Custom URL", StatusTone::Accent))
+                    el.child(theme::status_tag("Custom", StatusTone::Accent))
                 })
                 .child(if entry.installed {
                     theme::status_tag("Installed", StatusTone::Success)
@@ -550,4 +669,20 @@ fn render_runtime_row(
                 .when_some(usage_badge, |el, badge| el.child(badge)),
         )
         .child(right_actions.flex_shrink_0())
+}
+
+/// Attempts to locate a matching `php-fpm` binary next to a selected `php` CLI binary
+/// (e.g. `<prefix>/bin/php` -> `<prefix>/sbin/php-fpm` for Homebrew or same-directory builds).
+fn detect_sibling_php_fpm(cli_path: &Path) -> Option<PathBuf> {
+    let same_dir = cli_path.with_file_name("php-fpm");
+    if same_dir.is_file() {
+        return Some(same_dir);
+    }
+
+    let sbin_sibling = cli_path.parent()?.parent()?.join("sbin").join("php-fpm");
+    if sbin_sibling.is_file() {
+        return Some(sbin_sibling);
+    }
+
+    None
 }

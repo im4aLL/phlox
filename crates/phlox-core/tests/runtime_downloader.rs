@@ -1188,3 +1188,79 @@ fn inspects_installed_runtimes_and_uninstalls_only_unused_versions() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn installs_custom_php_from_local_archive_and_local_binaries() {
+    let root = create_temp_root("local-custom-php");
+    let phlox_dir = root.join("phlox");
+    let runtimes_root = phlox_dir.join("runtimes");
+    let sources_dir = root.join("sources");
+    fs::create_dir_all(&runtimes_root).expect("create runtimes_root");
+    fs::create_dir_all(&sources_dir).expect("create sources_dir");
+
+    // 1. Local .tar.gz archive via file:// URL.
+    let combined_archive = build_tar_gz(&[
+        ("./php", b"#!/bin/sh\necho PHP-7.4.33-cli\n", 0o755),
+        ("./php-fpm", b"#!/bin/sh\necho PHP-7.4.33-fpm\n", 0o755),
+    ]);
+    let archive_path = sources_dir.join("php-7.4.33.tar.gz");
+    fs::write(&archive_path, &combined_archive).expect("write local archive");
+
+    phlox_core::upsert_custom_php_runtime(
+        &phlox_dir,
+        "macos-aarch64",
+        phlox_core::CustomPhpRuntime {
+            version: "7.4.33".to_string(),
+            cli_url: archive_path.to_string_lossy().to_string(),
+            fpm_url: None,
+            cli_sha256: Some(sha256_hex(&combined_archive)),
+            fpm_sha256: None,
+        },
+    )
+    .expect("register local archive");
+
+    // 2. Local raw php + php-fpm binaries (e.g. Homebrew or system PHP).
+    let local_cli = sources_dir.join("php-5.6");
+    let local_fpm = sources_dir.join("php-fpm-5.6");
+    fs::write(&local_cli, b"#!/bin/sh\necho PHP-5.6.40-cli\n").expect("write local php");
+    fs::write(&local_fpm, b"#!/bin/sh\necho PHP-5.6.40-fpm\n").expect("write local php-fpm");
+
+    phlox_core::upsert_custom_php_runtime(
+        &phlox_dir,
+        "macos-aarch64",
+        phlox_core::CustomPhpRuntime {
+            version: "5.6.40".to_string(),
+            cli_url: local_cli.to_string_lossy().to_string(),
+            fpm_url: Some(local_fpm.to_string_lossy().to_string()),
+            cli_sha256: None,
+            fpm_sha256: None,
+        },
+    )
+    .expect("register local binaries");
+
+    let catalog = RuntimeCatalog::embedded_for_phlox_dir(&phlox_dir, "macos-aarch64")
+        .expect("merged catalog");
+    let manager = RuntimeManager::new(runtimes_root.clone(), catalog)
+        .with_checksum_policy(ChecksumPolicy::VerifyIfPresent);
+
+    let installed_74 = manager
+        .install(RuntimeKind::Php, "7.4.33", "macos-aarch64", &mut |_| {})
+        .expect("install local 7.4.33 archive");
+    assert!(installed_74.binaries["php"].is_file());
+    assert!(installed_74.binaries["php-fpm"].is_file());
+
+    let installed_56 = manager
+        .install(RuntimeKind::Php, "5.6.40", "macos-aarch64", &mut |_| {})
+        .expect("install local 5.6.40 binaries");
+    assert!(installed_56.binaries["php"].is_file());
+    assert!(installed_56.binaries["php-fpm"].is_file());
+
+    // Uninstalling linked local binary version must not delete the original binaries.
+    manager
+        .uninstall_runtime(RuntimeKind::Php, "5.6.40", &[])
+        .expect("uninstall 5.6.40");
+    assert!(local_cli.is_file());
+    assert!(local_fpm.is_file());
+
+    let _ = fs::remove_dir_all(&root);
+}

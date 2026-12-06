@@ -207,137 +207,140 @@ fn render_setup_strip(app: &PhloxApp, cx: &mut Context<PhloxApp>) -> AnyElement 
         .map(|p| p.render_full_script_preview())
         .unwrap_or_else(|e| format!("CA trust plan pending: {e}"));
 
-    let setup_header = v_flex()
-        .w_full()
-        .gap_2p5()
-        .child(
-            h_flex()
-                .w_full()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .child(
-                    h_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_2()
-                        .child(div().text_sm().font_medium().child("Wildcard DNS (*.test)"))
-                        .child(dns_badge)
-                        .child(sys_badge),
-                )
-                .child(
-                    h_flex()
-                        .flex_shrink_0()
-                        .items_center()
-                        .gap_1p5()
-                        .child(
-                            Button::new("setup-run-btn")
-                                .when(!setup_status.is_dns_ready(), |b| b.primary())
-                                .when(setup_status.is_dns_ready(), |b| b.outline())
-                                .xsmall()
-                                .label(setup_btn_label)
-                                .loading(app.setup.is_setup_running())
-                                .disabled(app.setup.is_setup_running())
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.setup.trigger_setup();
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            Button::new("setup-recheck-btn")
-                                .outline()
-                                .xsmall()
-                                .label("Recheck")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.setup.refresh_status();
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            Button::new("setup-details-toggle")
-                                .ghost()
-                                .xsmall()
-                                .label(if show_details { "Collapse" } else { "Details" })
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.setup.toggle_details();
-                                    cx.notify();
-                                })),
-                        ),
-                ),
-        )
-        .child(
-            h_flex()
-                .w_full()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .child(
-                    h_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_medium()
-                                .child("Local CA Trust (HTTPS)"),
-                        )
-                        .child(ca_badge),
-                )
-                .child(
-                    Button::new("setup-trust-ca-btn")
-                        .when(needs_ca_trust, |b| b.primary())
-                        .when(!needs_ca_trust, |b| b.outline())
-                        .xsmall()
-                        .label(ca_btn_label)
-                        .loading(app.setup.is_ca_trust_running())
-                        .disabled(!can_trust_ca)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.setup.trigger_ca_trust();
+    let setup_header =
+        v_flex()
+            .w_full()
+            .gap_2p5()
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .child(div().text_sm().font_medium().child("Wildcard DNS (*.test)"))
+                            .child(dns_badge)
+                            .child(sys_badge),
+                    )
+                    .child(
+                        h_flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .gap_1p5()
+                            .child(
+                                Button::new("setup-run-btn")
+                                    .when(!setup_status.is_dns_ready(), |b| b.primary())
+                                    .when(setup_status.is_dns_ready(), |b| b.outline())
+                                    .xsmall()
+                                    .label(setup_btn_label)
+                                    .loading(app.setup.is_setup_running())
+                                    .disabled(app.setup.is_setup_running())
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.setup.trigger_setup();
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("setup-recheck-btn")
+                                    .outline()
+                                    .xsmall()
+                                    .label("Recheck")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.setup.refresh_status();
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("setup-details-toggle")
+                                    .ghost()
+                                    .xsmall()
+                                    .label(if show_details { "Collapse" } else { "Details" })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.setup.toggle_details();
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_medium()
+                                    .child("Local CA Trust (HTTPS)"),
+                            )
+                            .child(ca_badge),
+                    )
+                    .child(
+                        Button::new("setup-trust-ca-btn")
+                            .when(needs_ca_trust, |b| b.primary())
+                            .when(!needs_ca_trust, |b| b.outline())
+                            .xsmall()
+                            .label(ca_btn_label)
+                            .loading(app.setup.is_ca_trust_running())
+                            .disabled(!can_trust_ca)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.setup.trigger_ca_trust();
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .when_some(app.setup.last_notice(), |el, msg| {
+                el.child(
+                    theme::status_alert("setup-notice", StatusTone::Success, msg.to_string())
+                        .on_close(cx.listener(|this, _, _, cx| {
+                            this.setup.clear_last_notice();
                             cx.notify();
                         })),
-                ),
-        )
-        .when_some(app.setup.last_notice(), |el, msg| {
-            el.child(
-                theme::status_alert("setup-notice", StatusTone::Success, msg.to_string())
-                    .on_close(cx.listener(|this, _, _, cx| {
-                        this.setup.clear_last_notice();
-                        cx.notify();
-                    })),
-            )
-        })
-        .when_some(app.setup.last_error(), |el, msg| {
-            el.child(
-                theme::status_alert("setup-err", StatusTone::Danger, msg.to_string())
-                    .on_close(cx.listener(|this, _, _, cx| {
-                        this.setup.clear_last_error();
-                        cx.notify();
-                    })),
-            )
-        })
-        .when_some(app.setup.ca_last_notice(), |el, msg| {
-            el.child(
-                theme::status_alert("ca-notice", StatusTone::Success, msg.to_string())
-                    .on_close(cx.listener(|this, _, _, cx| {
-                        this.setup.clear_ca_last_notice();
-                        cx.notify();
-                    })),
-            )
-        })
-        .when_some(app.setup.ca_last_error(), |el, msg| {
-            el.child(
-                theme::status_alert("ca-err", StatusTone::Danger, msg.to_string())
-                    .on_close(cx.listener(|this, _, _, cx| {
-                        this.setup.clear_ca_last_error();
-                        cx.notify();
-                    })),
-            )
-        });
+                )
+            })
+            .when_some(app.setup.last_error(), |el, msg| {
+                el.child(
+                    theme::status_alert("setup-err", StatusTone::Danger, msg.to_string()).on_close(
+                        cx.listener(|this, _, _, cx| {
+                            this.setup.clear_last_error();
+                            cx.notify();
+                        }),
+                    ),
+                )
+            })
+            .when_some(app.setup.ca_last_notice(), |el, msg| {
+                el.child(
+                    theme::status_alert("ca-notice", StatusTone::Success, msg.to_string())
+                        .on_close(cx.listener(|this, _, _, cx| {
+                            this.setup.clear_ca_last_notice();
+                            cx.notify();
+                        })),
+                )
+            })
+            .when_some(app.setup.ca_last_error(), |el, msg| {
+                el.child(
+                    theme::status_alert("ca-err", StatusTone::Danger, msg.to_string()).on_close(
+                        cx.listener(|this, _, _, cx| {
+                            this.setup.clear_ca_last_error();
+                            cx.notify();
+                        }),
+                    ),
+                )
+            });
 
     let surface_bg = cx.theme().secondary;
     let radius = cx.theme().radius;
@@ -463,92 +466,93 @@ fn render_hosts_strip(app: &PhloxApp, cx: &mut Context<PhloxApp>) -> Option<AnyE
         .map(|p| p.render_shell_script())
         .unwrap_or_else(|e| format!("Error planning hosts sync: {e}"));
 
-    let hosts_header = v_flex()
-        .w_full()
-        .gap_2()
-        .child(
-            h_flex()
-                .w_full()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .child(
-                    h_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_medium()
-                                .child("Custom TLD (/etc/hosts)"),
-                        )
-                        .child(status_tag),
+    let hosts_header =
+        v_flex()
+            .w_full()
+            .gap_2()
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_medium()
+                                    .child("Custom TLD (/etc/hosts)"),
+                            )
+                            .child(status_tag),
+                    )
+                    .child(
+                        h_flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .gap_1p5()
+                            .child(
+                                Button::new("hosts-sync-btn")
+                                    .when(needs_sync, |b| b.primary())
+                                    .when(!needs_sync, |b| b.outline())
+                                    .xsmall()
+                                    .label(sync_label)
+                                    .loading(is_syncing)
+                                    .disabled(is_syncing)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.hosts.trigger_sync(this.projects.projects());
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("hosts-recheck-btn")
+                                    .outline()
+                                    .xsmall()
+                                    .label("Recheck")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.hosts.refresh(this.projects.projects());
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("hosts-details-btn")
+                                    .ghost()
+                                    .xsmall()
+                                    .label(if show_details {
+                                        "Hide Details"
+                                    } else {
+                                        "Details"
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.hosts.toggle_details();
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            )
+            .when_some(app.hosts.last_notice(), |el, msg| {
+                el.child(
+                    theme::status_alert("hosts-notice", StatusTone::Success, msg.to_string())
+                        .on_close(cx.listener(|this, _, _, cx| {
+                            this.hosts.clear_last_notice();
+                            cx.notify();
+                        })),
                 )
-                .child(
-                    h_flex()
-                        .flex_shrink_0()
-                        .items_center()
-                        .gap_1p5()
-                        .child(
-                            Button::new("hosts-sync-btn")
-                                .when(needs_sync, |b| b.primary())
-                                .when(!needs_sync, |b| b.outline())
-                                .xsmall()
-                                .label(sync_label)
-                                .loading(is_syncing)
-                                .disabled(is_syncing)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.hosts.trigger_sync(this.projects.projects());
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            Button::new("hosts-recheck-btn")
-                                .outline()
-                                .xsmall()
-                                .label("Recheck")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.hosts.refresh(this.projects.projects());
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            Button::new("hosts-details-btn")
-                                .ghost()
-                                .xsmall()
-                                .label(if show_details {
-                                    "Hide Details"
-                                } else {
-                                    "Details"
-                                })
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.hosts.toggle_details();
-                                    cx.notify();
-                                })),
-                        ),
-                ),
-        )
-        .when_some(app.hosts.last_notice(), |el, msg| {
-            el.child(
-                theme::status_alert("hosts-notice", StatusTone::Success, msg.to_string())
-                    .on_close(cx.listener(|this, _, _, cx| {
-                        this.hosts.clear_last_notice();
-                        cx.notify();
-                    })),
-            )
-        })
-        .when_some(app.hosts.last_error(), |el, msg| {
-            el.child(
-                theme::status_alert("hosts-error", StatusTone::Danger, msg.to_string())
-                    .on_close(cx.listener(|this, _, _, cx| {
-                        this.hosts.clear_last_error();
-                        cx.notify();
-                    })),
-            )
-        });
+            })
+            .when_some(app.hosts.last_error(), |el, msg| {
+                el.child(
+                    theme::status_alert("hosts-error", StatusTone::Danger, msg.to_string())
+                        .on_close(cx.listener(|this, _, _, cx| {
+                            this.hosts.clear_last_error();
+                            cx.notify();
+                        })),
+                )
+            });
 
     let surface_bg = cx.theme().secondary;
     let radius = cx.theme().radius;
@@ -775,86 +779,87 @@ pub fn render_download_jobs(
         let surface_bg = cx.theme().secondary;
         let radius = cx.theme().radius;
 
-        stack = stack.child(
-            v_flex()
-                .id(format!("{id_prefix}-job-{}-{}", runtime.as_str(), version))
-                .w_full()
-                .p_3()
-                .rounded(radius)
-                .bg(surface_bg)
-                .gap_2()
-                .child(
-                    h_flex()
-                        .w_full()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .child(
-                            h_flex()
-                                .items_center()
-                                .gap_2()
-                                .child(div().text_sm().font_medium().child(format!(
-                                    "{} {}",
-                                    runtime.display_name(),
-                                    version
-                                )))
-                                .when(progress.artifact_count > 1, |el| {
-                                    el.child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child(format!(
-                                                "({} {}/{})",
-                                                progress.artifact_label,
-                                                progress.artifact_index,
-                                                progress.artifact_count
-                                            )),
-                                    )
-                                })
-                                .child(theme::status_tag(progress.phase.label(), phase_tone)),
-                        )
-                        .child(
-                            h_flex()
-                                .items_center()
-                                .gap_1()
-                                .when(is_failed, |el| {
-                                    el.child(
-                                        Button::new(format!(
-                                            "{id_prefix}-retry-{}-{}",
-                                            runtime.as_str(),
-                                            retry_version
-                                        ))
-                                        .outline()
-                                        .xsmall()
-                                        .label("Retry")
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.runtime_downloads
-                                                .start_install(runtime, retry_version.clone());
-                                            cx.notify();
-                                        })),
-                                    )
-                                })
-                                .when(is_terminal, |el| {
-                                    el.child(
-                                        Button::new(format!(
-                                            "{id_prefix}-dismiss-{}-{}",
-                                            runtime.as_str(),
-                                            dismiss_version
-                                        ))
-                                        .ghost()
-                                        .xsmall()
-                                        .label("Dismiss")
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.runtime_downloads
-                                                .dismiss_job(runtime, &dismiss_version);
-                                            cx.notify();
-                                        })),
-                                    )
-                                }),
-                        ),
-                )
-                .child(progress_body),
-        );
+        stack =
+            stack.child(
+                v_flex()
+                    .id(format!("{id_prefix}-job-{}-{}", runtime.as_str(), version))
+                    .w_full()
+                    .p_3()
+                    .rounded(radius)
+                    .bg(surface_bg)
+                    .gap_2()
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(div().text_sm().font_medium().child(format!(
+                                        "{} {}",
+                                        runtime.display_name(),
+                                        version
+                                    )))
+                                    .when(progress.artifact_count > 1, |el| {
+                                        el.child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(cx.theme().muted_foreground)
+                                                .child(format!(
+                                                    "({} {}/{})",
+                                                    progress.artifact_label,
+                                                    progress.artifact_index,
+                                                    progress.artifact_count
+                                                )),
+                                        )
+                                    })
+                                    .child(theme::status_tag(progress.phase.label(), phase_tone)),
+                            )
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .when(is_failed, |el| {
+                                        el.child(
+                                            Button::new(format!(
+                                                "{id_prefix}-retry-{}-{}",
+                                                runtime.as_str(),
+                                                retry_version
+                                            ))
+                                            .outline()
+                                            .xsmall()
+                                            .label("Retry")
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.runtime_downloads
+                                                    .start_install(runtime, retry_version.clone());
+                                                cx.notify();
+                                            })),
+                                        )
+                                    })
+                                    .when(is_terminal, |el| {
+                                        el.child(
+                                            Button::new(format!(
+                                                "{id_prefix}-dismiss-{}-{}",
+                                                runtime.as_str(),
+                                                dismiss_version
+                                            ))
+                                            .ghost()
+                                            .xsmall()
+                                            .label("Dismiss")
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.runtime_downloads
+                                                    .dismiss_job(runtime, &dismiss_version);
+                                                cx.notify();
+                                            })),
+                                        )
+                                    }),
+                            ),
+                    )
+                    .child(progress_body),
+            );
     }
 
     Some(stack.into_any_element())
@@ -1444,7 +1449,11 @@ fn render_project_details_drawer(
         ));
         rows.push((
             "Host & Port".to_string(),
-            render_detail_text(format!("{} (port {})", db.host_display(), db.port), true, cx),
+            render_detail_text(
+                format!("{} (port {})", db.host_display(), db.port),
+                true,
+                cx,
+            ),
         ));
         rows.push((
             "Credentials".to_string(),

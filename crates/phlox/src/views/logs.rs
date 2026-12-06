@@ -140,12 +140,8 @@ pub fn render_logs_view(app: &mut PhloxApp, cx: &mut Context<PhloxApp>) -> impl 
                             .child(div().size_full().pr_3().child(render_sources_pane(app, cx))),
                     )
                     .child(
-                        resizable_panel().child(
-                            div()
-                                .size_full()
-                                .pl_2()
-                                .child(render_viewer_pane(app, cx)),
-                        ),
+                        resizable_panel()
+                            .child(div().size_full().pl_2().child(render_viewer_pane(app, cx))),
                     ),
             ),
         )

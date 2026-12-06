@@ -995,11 +995,19 @@ pub fn validate_custom_php_runtime(
         ));
     }
 
-    let cli_url = validate_http_url(entry.cli_url.trim(), "PHP CLI URL")?;
+    let cli_url = validate_custom_php_source(entry.cli_url.trim(), "PHP CLI URL or path")?;
     let fpm_url = match entry.fpm_url.as_deref().map(str::trim) {
         Some("") | None => None,
-        Some(url) => Some(validate_http_url(url, "PHP-FPM URL")?),
+        Some(url) => Some(validate_custom_php_source(url, "PHP-FPM URL or path")?),
     };
+
+    if cli_url.starts_with("file://") && !is_archive_source(&cli_url) && fpm_url.is_none() {
+        return Err(CatalogError::InvalidCustomPhp(
+            "PHP-FPM binary path or archive is required when registering a local PHP CLI binary"
+                .to_string(),
+        ));
+    }
+
     let cli_sha256 = normalize_optional_sha256(entry.cli_sha256.as_deref(), "CLI SHA-256")?;
     let fpm_sha256 = normalize_optional_sha256(entry.fpm_sha256.as_deref(), "FPM SHA-256")?;
 
@@ -1010,6 +1018,82 @@ pub fn validate_custom_php_runtime(
         cli_sha256,
         fpm_sha256,
     })
+}
+
+/// Returns `true` when `source` ends with a supported archive extension (`.tar.gz`, `.tgz`,
+/// `.tar.xz`, `.txz`, or `.zip`), ignoring URL query parameters or fragments.
+pub fn is_archive_source(source: &str) -> bool {
+    let path_part = source
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(source)
+        .to_ascii_lowercase();
+
+    path_part.ends_with(".tar.gz")
+        || path_part.ends_with(".tgz")
+        || path_part.ends_with(".tar.xz")
+        || path_part.ends_with(".txz")
+        || path_part.ends_with(".zip")
+}
+
+/// Infers a PHP version label (such as `7.4.33` or `5.6.40`) from an archive URL or local path.
+pub fn infer_php_version_from_source(source: &str) -> Option<String> {
+    let trimmed = source.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let path_part = trimmed.split(['?', '#']).next().unwrap_or(trimmed);
+    let bytes = path_part.as_bytes();
+    let mut best_two_part: Option<String> = None;
+
+    for idx in 0..bytes.len() {
+        if !bytes[idx].is_ascii_digit() {
+            continue;
+        }
+        // Only start at a boundary so we don't match mid-number (e.g. `17.4`).
+        if idx > 0 && bytes[idx - 1].is_ascii_digit() {
+            continue;
+        }
+
+        let rest = &path_part[idx..];
+        let mut parts = Vec::new();
+        let mut consumed = 0;
+
+        for seg in rest.split('.') {
+            let digits_len = seg.bytes().take_while(|b| b.is_ascii_digit()).count();
+            if digits_len == 0 {
+                break;
+            }
+            parts.push(&seg[..digits_len]);
+            consumed += digits_len;
+            if digits_len < seg.len() || parts.len() == 3 {
+                break;
+            }
+            consumed += 1; // '.'
+        }
+
+        if parts.len() == 3 {
+            let major: u32 = parts[0].parse().ok()?;
+            if (4..=9).contains(&major) {
+                let candidate = format!("{}.{}.{}", parts[0], parts[1], parts[2]);
+                let end_idx = idx + consumed;
+                let next_ok =
+                    end_idx >= path_part.len() || !path_part.as_bytes()[end_idx].is_ascii_digit();
+                if next_ok {
+                    return Some(candidate);
+                }
+            }
+        } else if parts.len() == 2 && best_two_part.is_none() {
+            if let Ok(major) = parts[0].parse::<u32>() {
+                if (4..=9).contains(&major) {
+                    best_two_part = Some(format!("{}.{}", parts[0], parts[1]));
+                }
+            }
+        }
+    }
+
+    best_two_part
 }
 
 /// Infers the [`ArchiveFormat`] from a download URL's path extension (defaulting to `.tar.gz`).
@@ -1121,12 +1205,27 @@ pub fn remove_custom_php_runtime(
     Ok(entries)
 }
 
-/// Validates that `raw` is a non-empty `http://` or `https://` URL without whitespace.
-fn validate_http_url(raw: &str, field_name: &str) -> Result<String, CatalogError> {
+/// Validates that `raw` is a non-empty `http://`, `https://`, `file://`, or absolute local path.
+///
+/// Absolute local paths (`/path/to/file`) are normalized to `file:///path/to/file`.
+fn validate_custom_php_source(raw: &str, field_name: &str) -> Result<String, CatalogError> {
     if raw.is_empty() {
         return Err(CatalogError::InvalidCustomPhp(format!(
             "{field_name} is required"
         )));
+    }
+
+    if let Some(local_path) = raw.strip_prefix("file://") {
+        if local_path.is_empty() || !local_path.starts_with('/') {
+            return Err(CatalogError::InvalidCustomPhp(format!(
+                "{field_name} file:// URL must be an absolute path"
+            )));
+        }
+        return Ok(raw.to_string());
+    }
+
+    if raw.starts_with('/') {
+        return Ok(format!("file://{raw}"));
     }
 
     if raw.chars().any(char::is_whitespace) {
@@ -1140,7 +1239,7 @@ fn validate_http_url(raw: &str, field_name: &str) -> Result<String, CatalogError
         .or_else(|| raw.strip_prefix("http://"))
         .ok_or_else(|| {
             CatalogError::InvalidCustomPhp(format!(
-                "{field_name} must start with https:// or http://"
+                "{field_name} must start with https://, http://, file://, or /"
             ))
         })?;
 
@@ -1563,5 +1662,65 @@ mod tests {
         assert!(after_remove.is_php_version_available("7.4.33", "macos-aarch64"));
 
         let _ = fs::remove_dir_all(&phlox_dir);
+    }
+
+    #[test]
+    fn custom_php_supports_local_paths_file_urls_and_version_inference() {
+        let normalized_archive = validate_custom_php_runtime(&CustomPhpRuntime {
+            version: "7.4.33".to_string(),
+            cli_url: "/tmp/php-7.4.33-cli.tar.gz".to_string(),
+            fpm_url: None,
+            cli_sha256: None,
+            fpm_sha256: None,
+        })
+        .expect("local archive path should normalize to file://");
+        assert_eq!(
+            normalized_archive.cli_url,
+            "file:///tmp/php-7.4.33-cli.tar.gz"
+        );
+
+        // Local binary without FPM path should be rejected.
+        assert!(validate_custom_php_runtime(&CustomPhpRuntime {
+            version: "7.4.33".to_string(),
+            cli_url: "/opt/homebrew/opt/php@7.4/bin/php".to_string(),
+            fpm_url: None,
+            cli_sha256: None,
+            fpm_sha256: None,
+        })
+        .is_err());
+
+        // Local binary with FPM path succeeds.
+        let local_bins = validate_custom_php_runtime(&CustomPhpRuntime {
+            version: "5.6.40".to_string(),
+            cli_url: "/usr/local/bin/php".to_string(),
+            fpm_url: Some("file:///usr/local/sbin/php-fpm".to_string()),
+            cli_sha256: None,
+            fpm_sha256: None,
+        })
+        .expect("local binaries with fpm should validate");
+        assert_eq!(local_bins.cli_url, "file:///usr/local/bin/php");
+        assert_eq!(
+            local_bins.fpm_url.as_deref(),
+            Some("file:///usr/local/sbin/php-fpm")
+        );
+
+        assert_eq!(
+            infer_php_version_from_source(
+                "https://github.com/org/repo/releases/download/v1/php-7.4.33-cli-macos-aarch64.tar.gz"
+            ),
+            Some("7.4.33".to_string())
+        );
+        assert_eq!(
+            infer_php_version_from_source("/opt/homebrew/Cellar/php@7.4/7.4.33_1/bin/php"),
+            Some("7.4.33".to_string())
+        );
+        assert_eq!(
+            infer_php_version_from_source("/opt/homebrew/opt/php@5.6/bin/php"),
+            Some("5.6".to_string())
+        );
+        assert_eq!(
+            infer_php_version_from_source("https://example.com/php.tar.gz"),
+            None
+        );
     }
 }
