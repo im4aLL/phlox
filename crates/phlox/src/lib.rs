@@ -3,6 +3,7 @@
 pub mod app;
 pub mod db_connection;
 pub mod db_webui_actions;
+pub mod doctor_panel;
 pub mod hosts_panel;
 pub mod logs_panel;
 pub mod php_ini;

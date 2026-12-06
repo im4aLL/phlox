@@ -5,6 +5,7 @@ pub mod ca_trust;
 pub mod catalog;
 pub mod config;
 pub mod db_webui;
+pub mod doctor;
 pub mod error;
 pub mod hosts;
 pub mod ipc;
@@ -44,6 +45,12 @@ pub use db_webui::{
     select_compatible_php_from_runtimes, select_compatible_php_version, write_adminer_wrapper,
     write_phpmyadmin_config, DbWebUiTarget, DbWebUiTool, PhpSelection, RunningDbInstance,
     ADMINER_DOMAIN, MAX_COMPATIBLE_PHP, MIN_COMPATIBLE_PHP, PMA_DOMAIN,
+};
+pub use doctor::{
+    check_ca_trust, check_daemon_and_services, check_path_and_shims, check_ports,
+    check_wildcard_dns, probe_dns_responder, run_doctor, DiagnosticCheck, DiagnosticReport,
+    DiagnosticStatus, DoctorContext, CHECK_ID_CA_TRUST, CHECK_ID_DAEMON_SERVICES,
+    CHECK_ID_PATH_SHIMS, CHECK_ID_PORTS, CHECK_ID_WILDCARD_DNS, DEFAULT_DNS_PROBE_TIMEOUT,
 };
 pub use error::{CoreError, IpcError};
 pub use hosts::{

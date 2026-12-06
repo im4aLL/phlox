@@ -7,6 +7,7 @@ use eframe::egui;
 use phlox_core::{DaemonStatus, DnsResponderStatus, IpcClient, PortConflict};
 
 use crate::db_webui_actions::DbWebUiController;
+use crate::doctor_panel::{DoctorPanel, DoctorPanelAction};
 use crate::hosts_panel::HostsController;
 use crate::logs_panel::LogsPanel;
 use crate::php_ini::PhpIniController;
@@ -51,6 +52,8 @@ pub enum ActiveTab {
     Runtimes,
     /// Per-project PHP error logs and service diagnostic logs viewer.
     Logs,
+    /// Built-in Diagnostics / Doctor health checks view.
+    Doctor,
 }
 
 /// Root `eframe::App` implementation for the Phlox desktop window.
@@ -60,6 +63,7 @@ pub struct PhloxApp {
     projects: ProjectsPanel,
     runtimes: RuntimesPanel,
     logs: LogsPanel,
+    doctor: DoctorPanel,
     runtime_downloads: RuntimeDownloadController,
     lifecycle: ProjectLifecycleController,
     db_webui: DbWebUiController,
@@ -95,6 +99,7 @@ impl PhloxApp {
             projects,
             runtimes: RuntimesPanel::new(),
             logs: LogsPanel::open_default(),
+            doctor: DoctorPanel::open_default(),
             runtime_downloads: RuntimeDownloadController::open_default(),
             lifecycle,
             db_webui: DbWebUiController::new(),
@@ -118,6 +123,7 @@ impl PhloxApp {
             projects,
             runtimes: RuntimesPanel::new(),
             logs: LogsPanel::open_default(),
+            doctor: DoctorPanel::open_default(),
             runtime_downloads: RuntimeDownloadController::open_default(),
             lifecycle: ProjectLifecycleController::new(),
             db_webui: DbWebUiController::new(),
@@ -333,6 +339,12 @@ impl PhloxApp {
                 {
                     self.logs.mark_dirty();
                 }
+                if ui
+                    .selectable_value(&mut self.active_tab, ActiveTab::Doctor, "Doctor")
+                    .clicked()
+                {
+                    self.doctor.mark_dirty();
+                }
 
                 ui.separator();
 
@@ -386,6 +398,7 @@ impl PhloxApp {
                         self.hosts.refresh(self.projects.projects());
                         self.runtimes.mark_dirty();
                         self.logs.mark_dirty();
+                        self.doctor.mark_dirty();
                     }
                 });
             });
@@ -490,6 +503,42 @@ impl eframe::App for PhloxApp {
                 }
                 ActiveTab::Logs => {
                     self.logs.show(ctx, ui, self.projects.projects());
+                }
+                ActiveTab::Doctor => {
+                    let (daemon_connected, daemon_status, daemon_error) = match &self.state {
+                        DaemonState::Running {
+                            status,
+                            last_error: None,
+                            ..
+                        } => (true, Some(status.as_ref()), None),
+                        DaemonState::Running {
+                            last_error: Some(err),
+                            ..
+                        } => (false, None, Some(err.as_str())),
+                        DaemonState::StartupFailed { error, .. } => {
+                            (false, None, Some(error.as_str()))
+                        }
+                    };
+
+                    if let Some(action) = self.doctor.show(
+                        ctx,
+                        ui,
+                        daemon_connected,
+                        daemon_status,
+                        daemon_error,
+                        self.lifecycle.running_count(),
+                        self.projects.projects(),
+                    ) {
+                        match action {
+                            DoctorPanelAction::OpenLogsTab => {
+                                self.active_tab = ActiveTab::Logs;
+                                self.logs.mark_dirty();
+                            }
+                            DoctorPanelAction::OpenProjectsTab => {
+                                self.active_tab = ActiveTab::Projects;
+                            }
+                        }
+                    }
                 }
             }
         });

@@ -1,6 +1,6 @@
 # PHX-020 - Built-in Diagnostics / Doctor View
 
-- **Status:** `Todo`
+- **Status:** `Done`
 - **Milestone:** Milestone 5 - Logs, System Tray, Hardening & Diagnostics
 
 ## Summary
