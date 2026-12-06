@@ -31,6 +31,8 @@ pub enum DoctorPanelAction {
     OpenProjectsTab,
     /// Open the First-Run Setup Wizard to configure CLI shims, shell PATH, DNS, or CA trust.
     OpenSetupWizard,
+    /// Open the Clean Uninstall modal and manual uninstall guide.
+    OpenCleanUninstall,
 }
 
 /// State and `egui` renderer for the dedicated Diagnostics / Doctor tab.
@@ -205,7 +207,7 @@ impl DoctorPanel {
 
         let mut action = None;
 
-        self.render_header(
+        if self.render_header(
             ctx,
             ui,
             daemon_connected,
@@ -213,7 +215,9 @@ impl DoctorPanel {
             daemon_error,
             running_project_count,
             projects,
-        );
+        ) {
+            action = Some(DoctorPanelAction::OpenCleanUninstall);
+        }
 
         if let Some(notice) = &self.last_notice {
             ui.add_space(4.0);
@@ -244,6 +248,8 @@ impl DoctorPanel {
     }
 
     /// Renders the Doctor header bar with overall health counts and toolbar buttons.
+    ///
+    /// Returns `true` when the user clicks the "Clean Uninstall..." button.
     #[allow(clippy::too_many_arguments)]
     fn render_header(
         &mut self,
@@ -254,7 +260,9 @@ impl DoctorPanel {
         daemon_error: Option<&str>,
         running_project_count: usize,
         projects: &[Project],
-    ) {
+    ) -> bool {
+        let mut open_uninstall = false;
+
         ui.horizontal(|ui| {
             ui.heading("Diagnostics / Doctor");
             ui.separator();
@@ -272,6 +280,10 @@ impl DoctorPanel {
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Clean Uninstall...").clicked() {
+                    open_uninstall = true;
+                }
+
                 if let Some(report) = &self.report {
                     if ui.button("Copy Plain Text").clicked() {
                         ctx.copy_text(report.to_plain_text());
@@ -301,6 +313,8 @@ impl DoctorPanel {
         if let Some(last_run) = self.last_run {
             ui.small(format!("Last checked {}s ago", last_run.elapsed().as_secs()));
         }
+
+        open_uninstall
     }
 
     /// Renders a single [`DiagnosticCheck`] card with badge, summary, details, and fix hints.

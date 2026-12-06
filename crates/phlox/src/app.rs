@@ -22,6 +22,7 @@ use crate::tray::{
     render_quit_confirmation_dialog, ActiveProjectSummary, QuitDialogChoice, SystemTray,
     TrayQuitStateMachine, WindowLifecycleEffect,
 };
+use crate::uninstall_modal::{UninstallModal, UninstallModalAction};
 
 /// Interval between automatic daemon status refreshes in the GUI.
 const STATUS_POLL_INTERVAL: Duration = Duration::from_secs(1);
@@ -72,6 +73,7 @@ pub struct PhloxApp {
     setup: SetupController,
     hosts: HostsController,
     onboarding: OnboardingWizard,
+    uninstall: UninstallModal,
     tray: Option<SystemTray>,
     tray_state: TrayQuitStateMachine,
     last_poll: Instant,
@@ -109,6 +111,7 @@ impl PhloxApp {
             setup,
             hosts,
             onboarding: OnboardingWizard::open_default(),
+            uninstall: UninstallModal::open_default(),
             tray: None,
             tray_state: TrayQuitStateMachine::new(false),
             last_poll: Instant::now(),
@@ -134,6 +137,7 @@ impl PhloxApp {
             setup: SetupController::open_default(),
             hosts,
             onboarding: OnboardingWizard::open_default(),
+            uninstall: UninstallModal::open_default(),
             tray: None,
             tray_state: TrayQuitStateMachine::new(false),
             last_poll: Instant::now(),
@@ -409,6 +413,10 @@ impl PhloxApp {
                         self.setup.refresh_status();
                         self.onboarding.open();
                     }
+
+                    if ui.button("Uninstall").clicked() {
+                        self.uninstall.open();
+                    }
                 });
             });
             ui.add_space(4.0);
@@ -550,6 +558,9 @@ impl eframe::App for PhloxApp {
                                 self.setup.refresh_status();
                                 self.onboarding.open();
                             }
+                            DoctorPanelAction::OpenCleanUninstall => {
+                                self.uninstall.open();
+                            }
                         }
                     }
                 }
@@ -561,6 +572,21 @@ impl eframe::App for PhloxApp {
             .show(ctx, &mut self.setup, dns_status.as_ref())
         {
             self.doctor.mark_dirty();
+        }
+
+        if let Some(uninstall_action) = self.uninstall.show(ctx) {
+            match uninstall_action {
+                UninstallModalAction::ExecuteRequested => {
+                    self.shutdown_sidecar();
+                    self.lifecycle.clear_running_states();
+                    self.uninstall.execute_confirmed_on_host();
+                    self.doctor.mark_dirty();
+                }
+                UninstallModalAction::QuitRequested => {
+                    self.shutdown_sidecar();
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
         }
 
         self.render_quit_confirmation_if_open(ctx);

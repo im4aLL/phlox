@@ -1,6 +1,6 @@
 # PHX-022 - Clean Uninstall Action & Guide
 
-- **Status:** `Todo`
+- **Status:** `Done`
 - **Milestone:** Milestone 6 - Onboarding, Uninstall, Tests & Packaging
 
 ## Summary

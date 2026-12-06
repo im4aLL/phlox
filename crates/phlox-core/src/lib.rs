@@ -20,6 +20,7 @@ pub mod runtime_inventory;
 pub mod setup;
 pub mod shell_path;
 pub mod shim;
+pub mod uninstall;
 
 pub use archive::{extract_archive, ArchiveError};
 pub use ca_trust::{
@@ -134,4 +135,10 @@ pub use shim::{
     install_shims_for_phlox_dir, load_projects_readonly, lookup_db_port_readonly,
     match_project_for_dir, resolve_project_for_dir, resolve_shim_execution, ShimContext, ShimError,
     ShimExecutionPlan, ShimTool, PHLOX_SHIM_TOOL_ENV, PHLOX_SHIM_TOOL_FLAG_PREFIX,
+};
+pub use uninstall::{
+    apply_uninstall_plan_to_root, build_elevated_uninstall_command, build_uninstall_plan,
+    execute_uninstall_plan, ServiceStopOutcome, UninstallChecklistItem, UninstallConfig,
+    UninstallError, UninstallFileRemoval, UninstallPlan, UninstallReport, UninstallStepResult,
+    CADDY_LOCAL_AUTHORITY_CN, PROJECT_FILES_PRESERVED_NOTICE,
 };
