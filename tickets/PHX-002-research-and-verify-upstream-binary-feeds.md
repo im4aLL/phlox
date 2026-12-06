@@ -1,6 +1,6 @@
 # PHX-002 - Research & Verify Upstream Binary Feeds
 
-- **Status:** `Todo`
+- **Status:** `Done`
 - **Milestone:** Milestone 0 - Product & Technical Foundation
 
 ## Summary
