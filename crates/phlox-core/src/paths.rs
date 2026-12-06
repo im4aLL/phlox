@@ -118,6 +118,21 @@ pub fn db_pid_path(run_dir: &Path, engine: &str, version: &str) -> PathBuf {
     run_dir.join(format!("{engine}-{version}.pid"))
 }
 
+/// Returns the isolated PostgreSQL `PGDATA` directory (`<phlox_dir>/data/postgres-<version>`).
+pub fn postgres_data_dir(phlox_dir: &Path, version: &str) -> PathBuf {
+    db_data_dir(phlox_dir, "postgres", version)
+}
+
+/// Returns the isolated PostgreSQL Unix socket directory (`<run_dir>/postgres-<version>`).
+pub fn postgres_socket_dir(run_dir: &Path, version: &str) -> PathBuf {
+    run_dir.join(format!("postgres-{version}"))
+}
+
+/// Returns the Unix domain socket file path (`<run_dir>/postgres-<version>/.s.PGSQL.<port>`).
+pub fn postgres_socket_file(run_dir: &Path, version: &str, port: u16) -> PathBuf {
+    postgres_socket_dir(run_dir, version).join(format!(".s.PGSQL.{port}"))
+}
+
 /// Returns Caddy's local root CA certificate path (`<phlox_dir>/caddy/pki/authorities/local/root.crt`).
 pub fn caddy_local_ca_cert_path(phlox_dir: &Path) -> PathBuf {
     caddy_data_dir_from_phlox_dir(phlox_dir).join(CADDY_LOCAL_CA_REL_PATH)
@@ -532,6 +547,18 @@ mod tests {
         assert_eq!(
             db_pid_path(&run_dir, "mariadb", "11.8.10"),
             PathBuf::from("/tmp/phlox-state/run/mariadb-11.8.10.pid")
+        );
+        assert_eq!(
+            postgres_data_dir(phlox_dir, "18.7.0"),
+            PathBuf::from("/tmp/phlox-state/data/postgres-18.7.0")
+        );
+        assert_eq!(
+            postgres_socket_dir(&run_dir, "18.7.0"),
+            PathBuf::from("/tmp/phlox-state/run/postgres-18.7.0")
+        );
+        assert_eq!(
+            postgres_socket_file(&run_dir, "18.7.0", 54321),
+            PathBuf::from("/tmp/phlox-state/run/postgres-18.7.0/.s.PGSQL.54321")
         );
 
         let explicit = Some(PathBuf::from("/tmp/explicit-phlox"));

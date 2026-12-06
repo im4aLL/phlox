@@ -1,6 +1,6 @@
 # PHX-012 - PostgreSQL Runtime Manager & `postgres` Supervision
 
-- **Status:** `Todo`
+- **Status:** `Done`
 - **Milestone:** Milestone 3 - Managed Databases & Web UIs
 
 ## Summary

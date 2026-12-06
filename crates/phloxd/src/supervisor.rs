@@ -21,7 +21,8 @@ use thiserror::Error;
 
 use crate::caddy_client::{CaddyAdminClient, CaddyApiError};
 use crate::config::DaemonConfig;
-use crate::mysql::{project_mysql_key, project_mysql_socket_path, MysqlSupervisor};
+use crate::mysql::{project_mysql_socket_path, MysqlSupervisor};
+use crate::postgres::PostgresSupervisor;
 use crate::process::{
     remove_file_if_exists, stop_all_processes, ManagedProcess, DEFAULT_STOP_GRACE_PERIOD,
 };
@@ -138,7 +139,7 @@ pub enum SupervisorError {
     },
 }
 
-/// Supervises shared `php-fpm` pools, shared MySQL/MariaDB servers, Apache `httpd`, and Caddy.
+/// Supervises shared `php-fpm` pools, shared MySQL/MariaDB/PostgreSQL servers, Apache `httpd`, and Caddy.
 ///
 /// Starts with zero running projects and zero spawned child processes (projects never auto-start).
 /// Dropping [`ProcessSupervisor`] cleanly stops all child processes and cleans up sockets/PIDs.
@@ -148,6 +149,7 @@ pub struct ProcessSupervisor {
     active_projects: BTreeMap<i64, Project>,
     php_fpm_masters: BTreeMap<String, ManagedProcess>,
     mysql: MysqlSupervisor,
+    postgres: PostgresSupervisor,
     httpd: Option<ManagedProcess>,
     caddy: Option<ManagedProcess>,
     caddy_listening_http: bool,
@@ -165,6 +167,7 @@ impl ProcessSupervisor {
             active_projects: BTreeMap::new(),
             php_fpm_masters: BTreeMap::new(),
             mysql: MysqlSupervisor::new(),
+            postgres: PostgresSupervisor::new(),
             httpd: None,
             caddy: None,
             caddy_listening_http: false,
@@ -212,14 +215,25 @@ impl ProcessSupervisor {
         self.caddy.as_ref().map(ManagedProcess::id)
     }
 
-    /// Returns the PID of the running shared MySQL/MariaDB server for `(engine, version)`, if active.
+    /// Returns the PID of the running shared database server for `(engine, version)`, if active.
     pub fn db_pid(&self, engine: DbEngine, version: &str) -> Option<u32> {
-        self.mysql.pid(engine, version)
+        match engine {
+            DbEngine::Mysql | DbEngine::Mariadb => self.mysql.pid(engine, version),
+            DbEngine::Postgresql => self.postgres.pid(version),
+        }
     }
 
-    /// Returns the bound loopback TCP port of the running MySQL/MariaDB server, if active.
+    /// Returns the bound loopback TCP port of the running shared database server, if active.
     pub fn db_port(&self, engine: DbEngine, version: &str) -> Option<u16> {
-        self.mysql.port(engine, version)
+        match engine {
+            DbEngine::Mysql | DbEngine::Mariadb => self.mysql.port(engine, version),
+            DbEngine::Postgresql => self.postgres.port(version),
+        }
+    }
+
+    /// Returns the Unix socket directory of the running PostgreSQL `version` server, if active.
+    pub fn postgres_socket_dir(&self, version: &str) -> Option<&Path> {
+        self.postgres.socket_dir(version)
     }
 
     /// Lists live runtime states for all currently active projects.
@@ -289,6 +303,7 @@ impl ProcessSupervisor {
             self.sync_httpd()?;
             self.prune_unused_php_fpm();
             self.mysql.prune_unused(&self.active_projects);
+            self.postgres.prune_unused(&self.active_projects);
         }
 
         Ok(self.project_state(&project, ProjectRunState::Stopped))
@@ -329,6 +344,7 @@ impl ProcessSupervisor {
 
         self.prune_unused_php_fpm();
         self.mysql.prune_unused(&self.active_projects);
+        self.postgres.prune_unused(&self.active_projects);
 
         Ok(self.project_state(&project, ProjectRunState::Running))
     }
@@ -421,6 +437,7 @@ impl ProcessSupervisor {
         }
 
         processes.extend(self.mysql.take_all_processes());
+        processes.extend(self.postgres.take_all_processes());
 
         stop_all_processes(processes, DEFAULT_STOP_GRACE_PERIOD);
     }
@@ -435,17 +452,34 @@ impl ProcessSupervisor {
         Ok(())
     }
 
-    /// Ensures any configured MySQL/MariaDB server for `project` is running on its persisted port.
+    /// Ensures any configured MySQL, MariaDB, or PostgreSQL server for `project` is running on its persisted port.
     fn ensure_project_database(&mut self, project: &Project) -> Result<(), SupervisorError> {
-        let Some((engine, version)) = project_mysql_key(project) else {
+        let Some(engine) = project.parsed_db_engine() else {
+            return Ok(());
+        };
+
+        let Some(version) = project
+            .db_version
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        else {
             return Ok(());
         };
 
         let registry = ProjectRegistry::open(&self.config.db_path)?;
-        let port = registry.get_or_allocate_db_port(engine.as_str(), &version)?;
+        let port = registry.get_or_allocate_db_port(engine.as_str(), version)?;
 
-        self.mysql
-            .ensure_project_database(&self.config, project, engine, &version, port)?;
+        match engine {
+            DbEngine::Mysql | DbEngine::Mariadb => {
+                self.mysql
+                    .ensure_project_database(&self.config, project, engine, version, port)?;
+            }
+            DbEngine::Postgresql => {
+                self.postgres
+                    .ensure_project_database(&self.config, project, version, port)?;
+            }
+        }
 
         Ok(())
     }
@@ -459,6 +493,7 @@ impl ProcessSupervisor {
 
         self.prune_unused_php_fpm();
         self.mysql.prune_unused(&self.active_projects);
+        self.postgres.prune_unused(&self.active_projects);
     }
 
     /// Ensures one shared `php-fpm` master is running for `php_version`.
@@ -789,6 +824,7 @@ impl ProcessSupervisor {
         }
 
         self.mysql.reap_exited();
+        self.postgres.reap_exited();
     }
 
     /// Loads a single project record from the configured SQLite registry.

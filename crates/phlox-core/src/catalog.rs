@@ -23,6 +23,9 @@ pub enum RuntimeKind {
     Mysql,
     /// MariaDB Server (`mariadbd` + `mariadb`).
     Mariadb,
+    /// PostgreSQL Server (`postgres` + `psql` + `initdb`).
+    #[serde(alias = "postgresql")]
+    Postgres,
 }
 
 impl RuntimeKind {
@@ -34,6 +37,7 @@ impl RuntimeKind {
             Self::Httpd => "httpd",
             Self::Mysql => "mysql",
             Self::Mariadb => "mariadb",
+            Self::Postgres => "postgres",
         }
     }
 
@@ -45,6 +49,7 @@ impl RuntimeKind {
             Self::Httpd => "Apache httpd",
             Self::Mysql => "MySQL",
             Self::Mariadb => "MariaDB",
+            Self::Postgres => "PostgreSQL",
         }
     }
 }
@@ -129,6 +134,9 @@ pub struct CatalogRuntimes {
     /// MariaDB Server feed metadata and version matrix.
     #[serde(default)]
     pub mariadb: StandardRuntimeCatalog,
+    /// PostgreSQL Server feed metadata and version matrix.
+    #[serde(default)]
+    pub postgresql: StandardRuntimeCatalog,
 }
 
 /// PHP runtime feed definition in `feeds/catalog.json`.
@@ -153,7 +161,7 @@ pub struct PhpVersionTargets {
     pub fpm: BTreeMap<String, CatalogArtifact>,
 }
 
-/// Standard target-matrix runtime feed definition (used by Caddy, Apache `httpd`, MySQL, and MariaDB).
+/// Standard target-matrix runtime feed definition (used by Caddy, Apache `httpd`, MySQL, MariaDB, and PostgreSQL).
 #[derive(Debug, Clone, Deserialize)]
 pub struct StandardRuntimeCatalog {
     /// Default archive format for this runtime's tarballs.
@@ -324,6 +332,14 @@ impl RuntimeCatalog {
                 .filter(|(_version, entry)| entry.targets.contains_key(target))
                 .map(|(version, _entry)| version.clone())
                 .collect(),
+            RuntimeKind::Postgres => self
+                .runtimes
+                .postgresql
+                .versions
+                .iter()
+                .filter(|(_version, entry)| entry.targets.contains_key(target))
+                .map(|(version, _entry)| version.clone())
+                .collect(),
         };
 
         sort_versions_descending(&mut versions);
@@ -376,6 +392,11 @@ impl RuntimeCatalog {
     /// Returns MariaDB versions available for `target`, sorted from newest to oldest.
     pub fn available_mariadb_versions(&self, target: &str) -> Vec<String> {
         self.available_versions(RuntimeKind::Mariadb, target)
+    }
+
+    /// Returns PostgreSQL versions available for `target`, sorted from newest to oldest.
+    pub fn available_postgres_versions(&self, target: &str) -> Vec<String> {
+        self.available_versions(RuntimeKind::Postgres, target)
     }
 
     /// Resolves the ordered [`RuntimeDownloadPlan`] for `(runtime, version, target)`.
@@ -492,6 +513,21 @@ impl RuntimeCatalog {
                     artifact,
                     self.runtimes.mariadb.archive_format,
                     self.runtimes.mariadb.strip_components,
+                )]
+            }
+            RuntimeKind::Postgres => {
+                let artifact = resolve_standard_artifact(
+                    &self.runtimes.postgresql,
+                    runtime,
+                    version,
+                    target,
+                )?;
+
+                vec![build_download_artifact(
+                    "postgres",
+                    artifact,
+                    self.runtimes.postgresql.archive_format,
+                    self.runtimes.postgresql.strip_components,
                 )]
             }
         };
@@ -736,6 +772,39 @@ mod tests {
         assert!(catalog.available_mariadb_versions("macos-aarch64").is_empty());
         assert!(catalog
             .resolve_download_plan(RuntimeKind::Mariadb, "11.8.10", "macos-aarch64")
+            .is_err());
+    }
+
+    #[test]
+    fn resolves_postgres_download_plans() {
+        let catalog = RuntimeCatalog::embedded().expect("parse embedded catalog");
+
+        for target in ["linux-x86_64", "linux-aarch64", "macos-x86_64", "macos-aarch64"] {
+            assert_eq!(
+                catalog.available_postgres_versions(target),
+                vec!["18.7.0", "17.12.0"],
+                "expected PostgreSQL versions for {target}"
+            );
+
+            let plan = catalog
+                .resolve_download_plan(RuntimeKind::Postgres, "18.7.0", target)
+                .expect("resolve postgres 18.7.0 plan");
+            assert_eq!(plan.artifacts.len(), 1);
+            assert_eq!(plan.artifacts[0].label, "postgres");
+            assert_eq!(plan.artifacts[0].archive_format, ArchiveFormat::TarGz);
+            assert_eq!(plan.artifacts[0].strip_components, 1);
+            assert!(plan.artifacts[0].sha256.is_some());
+            assert!(plan.artifacts[0].sha256_url.is_some());
+
+            let binaries = plan.expected_binaries();
+            assert!(binaries.contains(&"bin/postgres".to_string()));
+            assert!(binaries.contains(&"bin/psql".to_string()));
+            assert!(binaries.contains(&"bin/initdb".to_string()));
+            assert!(binaries.contains(&"bin/pg_ctl".to_string()));
+        }
+
+        assert!(catalog
+            .resolve_download_plan(RuntimeKind::Postgres, "9.6.0", "macos-aarch64")
             .is_err());
     }
 }

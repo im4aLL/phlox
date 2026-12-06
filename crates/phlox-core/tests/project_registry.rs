@@ -969,3 +969,97 @@ fn migrates_v1_database_without_db_name_or_database_instances() {
         .expect("allocate port on migrated db");
     assert_ne!(port, 3306);
 }
+
+#[test]
+fn validates_postgres_versions_and_persists_ports_avoiding_5432() {
+    let temp = TempDir::new("pg-registry");
+    let db_path = temp.path().join("phlox.db");
+    let pg_site = temp.path().join("pg-app");
+    let bad_site = temp.path().join("pg-bad");
+
+    fs::create_dir_all(&pg_site).expect("create pg site");
+    fs::create_dir_all(&bad_site).expect("create bad site");
+
+    let (project_id, port_18, port_17) = {
+        let registry =
+            ProjectRegistry::open_with_target(&db_path, "macos-aarch64").expect("open registry");
+
+        assert_eq!(registry.available_postgres_versions(), &["18.7.0", "17.12.0"]);
+
+        let created = registry
+            .add_project(NewProject {
+                name: Some("Analytics API".to_string()),
+                domain: None,
+                protocol: None,
+                root_path: pg_site.clone(),
+                public_subfolder: None,
+                php_version: "8.4.23".to_string(),
+                db_engine: Some("postgres".to_string()),
+                db_version: Some("18.7.0".to_string()),
+                db_name: None,
+            })
+            .expect("add postgres project");
+
+        assert_eq!(created.db_engine.as_deref(), Some("postgresql"));
+        assert_eq!(created.db_version.as_deref(), Some("18.7.0"));
+        assert_eq!(created.db_name.as_deref(), Some("analytics_api"));
+
+        let unsupported = registry.add_project(NewProject {
+            name: Some("Unsupported PG".to_string()),
+            domain: None,
+            protocol: None,
+            root_path: bad_site.clone(),
+            public_subfolder: None,
+            php_version: "8.4.23".to_string(),
+            db_engine: Some("postgresql".to_string()),
+            db_version: Some("12.0.0".to_string()),
+            db_name: None,
+        });
+        assert!(matches!(
+            unsupported,
+            Err(RegistryError::UnsupportedDbVersion { .. })
+        ));
+
+        let p18 = registry
+            .get_or_allocate_db_port("postgresql", "18.7.0")
+            .expect("allocate pg 18.7.0 port");
+        let p18_alias = registry
+            .get_or_allocate_db_port("postgres", "18.7.0")
+            .expect("allocate pg 18.7.0 port via alias");
+        let p17 = registry
+            .get_or_allocate_db_port("postgresql", "17.12.0")
+            .expect("allocate pg 17.12.0 port");
+
+        assert_eq!(p18, p18_alias);
+        assert_ne!(p18, 5432);
+        assert_ne!(p18, 3306);
+        assert_ne!(p17, 5432);
+        assert_ne!(p17, 3306);
+        assert_ne!(p18, p17);
+
+        (created.id, p18, p17)
+    };
+
+    let reopened =
+        ProjectRegistry::open_with_target(&db_path, "macos-aarch64").expect("reopen registry");
+    let loaded = reopened
+        .get_project(project_id)
+        .expect("get postgres project")
+        .expect("postgres project exists");
+
+    assert_eq!(loaded.db_engine.as_deref(), Some("postgresql"));
+    assert_eq!(loaded.db_version.as_deref(), Some("18.7.0"));
+    assert_eq!(loaded.db_name.as_deref(), Some("analytics_api"));
+    assert_eq!(
+        reopened
+            .get_or_allocate_db_port("postgresql", "18.7.0")
+            .expect("persisted pg 18.7.0 port"),
+        port_18
+    );
+    assert_eq!(
+        reopened
+            .get_or_allocate_db_port("postgresql", "17.12.0")
+            .expect("persisted pg 17.12.0 port"),
+        port_17
+    );
+}

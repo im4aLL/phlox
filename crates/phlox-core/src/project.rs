@@ -75,6 +75,11 @@ impl DbEngine {
         matches!(self, Self::Mysql | Self::Mariadb)
     }
 
+    /// Returns `true` if this engine is PostgreSQL (`postgres`).
+    pub fn is_postgres(self) -> bool {
+        matches!(self, Self::Postgresql)
+    }
+
     /// Returns the conventional host default port that Phlox must never collide with.
     pub fn default_host_port(self) -> u16 {
         match self {

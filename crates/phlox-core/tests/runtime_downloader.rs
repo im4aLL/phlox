@@ -681,3 +681,94 @@ fn downloads_verifies_and_extracts_mysql_and_mariadb_from_catalog() {
 
     let _ = fs::remove_dir_all(&runtimes_root);
 }
+
+#[test]
+fn downloads_verifies_and_extracts_postgres_from_catalog() {
+    let pg_archive = build_tar_gz(&[
+        (
+            "postgresql-18.7.0-aarch64-apple-darwin/bin/postgres",
+            b"#!/bin/sh\necho postgres\n",
+            0o755,
+        ),
+        (
+            "postgresql-18.7.0-aarch64-apple-darwin/bin/psql",
+            b"#!/bin/sh\necho psql\n",
+            0o755,
+        ),
+        (
+            "postgresql-18.7.0-aarch64-apple-darwin/bin/initdb",
+            b"#!/bin/sh\necho initdb\n",
+            0o755,
+        ),
+        (
+            "postgresql-18.7.0-aarch64-apple-darwin/bin/pg_ctl",
+            b"#!/bin/sh\necho pg_ctl\n",
+            0o755,
+        ),
+    ]);
+
+    let pg_sha = sha256_hex(&pg_archive);
+    let sha_sidecar = format!("{pg_sha}  postgresql-18.7.0.tar.gz\n");
+
+    let mut routes = HashMap::new();
+    routes.insert(
+        "/postgresql-18.7.0.tar.gz".to_string(),
+        RouteResponse::Ok(pg_archive),
+    );
+    routes.insert(
+        "/postgresql-18.7.0.tar.gz.sha256".to_string(),
+        RouteResponse::Ok(sha_sidecar.into_bytes()),
+    );
+
+    let server = TestHttpServer::start(routes);
+    let catalog_json = format!(
+        r#"{{
+          "schema_version": 1,
+          "targets": ["macos-aarch64"],
+          "runtimes": {{
+            "php": {{ "versions": {{}} }},
+            "caddy": {{ "versions": {{}} }},
+            "httpd": {{ "versions": {{}} }},
+            "postgresql": {{
+              "archive_format": "tar.gz",
+              "strip_components": 1,
+              "versions": {{
+                "18.7.0": {{
+                  "targets": {{
+                    "macos-aarch64": {{
+                      "url": "{pg_url}",
+                      "sha256_url": "{pg_sha_url}",
+                      "binaries": {{
+                        "server": "bin/postgres",
+                        "client": "bin/psql",
+                        "initdb": "bin/initdb",
+                        "pg_ctl": "bin/pg_ctl"
+                      }}
+                    }}
+                  }}
+                }}
+              }}
+            }}
+          }}
+        }}"#,
+        pg_url = server.url("/postgresql-18.7.0.tar.gz"),
+        pg_sha_url = server.url("/postgresql-18.7.0.tar.gz.sha256"),
+    );
+
+    let catalog = RuntimeCatalog::from_json(&catalog_json).expect("parse postgres catalog");
+    let runtimes_root = create_temp_root("postgres");
+    let manager = RuntimeManager::new(runtimes_root.clone(), catalog);
+
+    let installed = manager
+        .install(RuntimeKind::Postgres, "18.7.0", "macos-aarch64", |_| {})
+        .expect("install postgres");
+
+    assert_eq!(installed.install_dir, runtimes_root.join("postgres/18.7.0"));
+    assert!(installed.binaries["bin/postgres"].is_file());
+    assert!(installed.binaries["bin/psql"].is_file());
+    assert!(installed.binaries["bin/initdb"].is_file());
+    assert!(installed.binaries["bin/pg_ctl"].is_file());
+    assert!(manager.is_installed(RuntimeKind::Postgres, "18.7.0", "macos-aarch64"));
+
+    let _ = fs::remove_dir_all(&runtimes_root);
+}

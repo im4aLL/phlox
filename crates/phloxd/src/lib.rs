@@ -4,6 +4,7 @@ pub mod caddy_client;
 pub mod config;
 pub mod dns;
 pub mod mysql;
+pub mod postgres;
 pub mod process;
 pub mod server;
 pub mod supervisor;

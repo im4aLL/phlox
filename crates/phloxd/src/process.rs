@@ -18,16 +18,27 @@ pub struct ManagedProcess {
     label: String,
     child: Child,
     cleanup_paths: Vec<PathBuf>,
+    stop_signal: libc::c_int,
 }
 
 impl ManagedProcess {
     /// Wraps a freshly spawned `child` process with its display `label` and `cleanup_paths`.
+    ///
+    /// Defaults to sending `SIGTERM` for graceful shutdown; use [`Self::with_stop_signal`] to
+    /// override (for example, `SIGINT` for PostgreSQL fast shutdown).
     pub fn new(label: impl Into<String>, child: Child, cleanup_paths: Vec<PathBuf>) -> Self {
         Self {
             label: label.into(),
             child,
             cleanup_paths,
+            stop_signal: libc::SIGTERM,
         }
+    }
+
+    /// Configures the POSIX signal sent during graceful shutdown (e.g. `libc::SIGINT` for `postgres`).
+    pub fn with_stop_signal(mut self, signal: libc::c_int) -> Self {
+        self.stop_signal = signal;
+        self
     }
 
     /// Returns the OS process ID of the supervised child.
@@ -55,6 +66,11 @@ impl ManagedProcess {
         let _ = send_signal_to_pid(self.child.id(), libc::SIGTERM);
     }
 
+    /// Sends the configured graceful shutdown signal (`SIGTERM` by default, or `SIGINT` for `postgres`).
+    pub fn send_stop_signal(&self) {
+        let _ = send_signal_to_pid(self.child.id(), self.stop_signal);
+    }
+
     /// Sends `SIGUSR2` to the child process to trigger a graceful reload (e.g. `php-fpm`).
     ///
     /// # Errors
@@ -64,10 +80,10 @@ impl ManagedProcess {
         send_signal_to_pid(self.child.id(), libc::SIGUSR2)
     }
 
-    /// Gracefully stops the child process (`SIGTERM` -> wait -> `SIGKILL`) and removes cleanup paths.
+    /// Gracefully stops the child process (stop signal -> wait -> `SIGKILL`) and removes cleanup paths.
     pub fn stop(mut self, grace_period: Duration) {
         if self.is_alive() {
-            self.send_sigterm();
+            self.send_stop_signal();
 
             if !wait_for_exit(&mut self.child, grace_period) {
                 let _ = self.child.kill();
@@ -91,14 +107,14 @@ impl ManagedProcess {
     }
 }
 
-/// Sends `SIGTERM` to all `processes` in parallel, waits within a shared `grace_period`, and cleans up.
+/// Sends each process's configured stop signal in parallel, waits within `grace_period`, and cleans up.
 pub fn stop_all_processes(processes: Vec<ManagedProcess>, grace_period: Duration) {
     if processes.is_empty() {
         return;
     }
 
     for process in &processes {
-        process.send_sigterm();
+        process.send_stop_signal();
     }
 
     let deadline = Instant::now() + grace_period;

@@ -36,6 +36,7 @@ pub struct ProjectRegistry {
     allowed_php_versions: Vec<String>,
     allowed_mysql_versions: Vec<String>,
     allowed_mariadb_versions: Vec<String>,
+    allowed_postgres_versions: Vec<String>,
 }
 
 impl ProjectRegistry {
@@ -102,6 +103,11 @@ impl ProjectRegistry {
     /// Returns the catalog MariaDB versions available for this registry's target platform.
     pub fn available_mariadb_versions(&self) -> &[String] {
         &self.allowed_mariadb_versions
+    }
+
+    /// Returns the catalog PostgreSQL versions available for this registry's target platform.
+    pub fn available_postgres_versions(&self) -> &[String] {
+        &self.allowed_postgres_versions
     }
 
     /// Returns the target platform identifier used to validate runtime versions.
@@ -484,6 +490,7 @@ impl ProjectRegistry {
         let allowed_php_versions = catalog.available_php_versions(target);
         let allowed_mysql_versions = catalog.available_mysql_versions(target);
         let allowed_mariadb_versions = catalog.available_mariadb_versions(target);
+        let allowed_postgres_versions = catalog.available_postgres_versions(target);
 
         Ok(Self {
             conn,
@@ -491,6 +498,7 @@ impl ProjectRegistry {
             allowed_php_versions,
             allowed_mysql_versions,
             allowed_mariadb_versions,
+            allowed_postgres_versions,
         })
     }
 
@@ -530,7 +538,15 @@ impl ProjectRegistry {
                     });
                 }
             }
-            DbEngine::Postgresql => {}
+            DbEngine::Postgresql => {
+                if !self.allowed_postgres_versions.iter().any(|v| v == version) {
+                    return Err(RegistryError::UnsupportedDbVersion {
+                        engine: engine.display_name().to_string(),
+                        version: version.to_string(),
+                        target: self.target.clone(),
+                    });
+                }
+            }
         }
 
         let db_name = match raw_db_name.map(str::trim).filter(|name| !name.is_empty()) {
