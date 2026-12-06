@@ -1,7 +1,7 @@
 //! Runtime Manager view for inspecting, installing, and uninstalling managed Phlox runtimes.
 
 use eframe::egui;
-use phlox_core::{Project, RuntimeKind, RuntimeProjectRef, RuntimeVersionInfo};
+use phlox_core::{CustomPhpRuntime, Project, RuntimeKind, RuntimeProjectRef, RuntimeVersionInfo};
 
 use crate::project_actions::ProjectLifecycleController;
 use crate::runtime_downloads::{format_bytes, RuntimeDownloadController};
@@ -61,13 +61,26 @@ impl RuntimeSection {
 /// Fingerprint of project runtime references used to detect when cached inventory must refresh.
 type ProjectRuntimeFingerprint = (i64, String, Option<String>, Option<String>);
 
+/// Editable form state for adding a custom PHP runtime archive URL (e.g. PHP 7.4 or 5.6).
+#[derive(Debug, Clone, Default)]
+struct CustomPhpFormState {
+    open: bool,
+    version: String,
+    cli_url: String,
+    fpm_url: String,
+    cli_sha256: String,
+    fpm_sha256: String,
+}
+
 /// State and `egui` renderer for the dedicated Runtime Manager tab.
 pub struct RuntimesPanel {
     entries: Vec<RuntimeVersionInfo>,
     dirty: bool,
+    catalog_changed: bool,
     last_projects_fingerprint: Vec<ProjectRuntimeFingerprint>,
     last_notice: Option<String>,
     last_error: Option<String>,
+    custom_php_form: CustomPhpFormState,
 }
 
 impl RuntimesPanel {
@@ -76,10 +89,17 @@ impl RuntimesPanel {
         Self {
             entries: Vec::new(),
             dirty: true,
+            catalog_changed: false,
             last_projects_fingerprint: Vec::new(),
             last_notice: None,
             last_error: None,
+            custom_php_form: CustomPhpFormState::default(),
         }
+    }
+
+    /// Returns `true` once if custom PHP URLs were added or removed since the previous check.
+    pub fn take_catalog_changed_flag(&mut self) -> bool {
+        std::mem::take(&mut self.catalog_changed)
     }
 
     /// Marks the cached runtime inventory as stale so disk usage and install status are re-scanned.
@@ -247,6 +267,8 @@ impl RuntimesPanel {
         let mut refresh_requested = false;
         let mut install_request: Option<(RuntimeKind, String)> = None;
         let mut uninstall_request: Option<(RuntimeKind, String)> = None;
+        let mut remove_custom_php_request: Option<String> = None;
+        let mut submit_custom_php: Option<bool> = None;
 
         ui.horizontal(|ui| {
             ui.heading("Runtimes");
@@ -266,10 +288,25 @@ impl RuntimesPanel {
                 if ui.button("Refresh Disk Usage").clicked() {
                     refresh_requested = true;
                 }
+
+                let toggle_label = if self.custom_php_form.open {
+                    "Close Custom PHP"
+                } else {
+                    "+ Add Custom PHP URL"
+                };
+
+                if ui.button(toggle_label).clicked() {
+                    self.custom_php_form.open = !self.custom_php_form.open;
+                }
             });
         });
 
         ui.add_space(6.0);
+
+        if self.custom_php_form.open {
+            render_custom_php_form(ui, &mut self.custom_php_form, &mut submit_custom_php);
+            ui.add_space(6.0);
+        }
 
         if let Some(notice) = &self.last_notice {
             ui.colored_label(egui::Color32::from_rgb(46, 160, 67), notice);
@@ -295,10 +332,49 @@ impl RuntimesPanel {
                         has_running_projects,
                         &mut install_request,
                         &mut uninstall_request,
+                        &mut remove_custom_php_request,
                     );
                     ui.add_space(8.0);
                 }
             });
+
+        if let Some(install_now) = submit_custom_php {
+            let entry = CustomPhpRuntime {
+                version: self.custom_php_form.version.clone(),
+                cli_url: self.custom_php_form.cli_url.clone(),
+                fpm_url: (!self.custom_php_form.fpm_url.trim().is_empty())
+                    .then(|| self.custom_php_form.fpm_url.clone()),
+                cli_sha256: (!self.custom_php_form.cli_sha256.trim().is_empty())
+                    .then(|| self.custom_php_form.cli_sha256.clone()),
+                fpm_sha256: (!self.custom_php_form.fpm_sha256.trim().is_empty())
+                    .then(|| self.custom_php_form.fpm_sha256.clone()),
+            };
+
+            match downloads.add_custom_php_runtime(entry) {
+                Ok(version) => {
+                    self.custom_php_form = CustomPhpFormState::default();
+                    self.catalog_changed = true;
+                    self.last_error = None;
+                    self.last_notice = Some(format!(
+                        "Added custom PHP {version}.{}",
+                        if install_now {
+                            " Starting download..."
+                        } else {
+                            ""
+                        }
+                    ));
+                    self.refresh(downloads, projects);
+
+                    if install_now {
+                        downloads.start_install(RuntimeKind::Php, version);
+                    }
+                }
+                Err(err) => {
+                    self.last_error = Some(err);
+                    self.last_notice = None;
+                }
+            }
+        }
 
         if refresh_requested {
             self.refresh(downloads, projects);
@@ -313,6 +389,21 @@ impl RuntimesPanel {
         if let Some((runtime, version)) = uninstall_request {
             self.uninstall(runtime, &version, downloads, projects, has_running_projects);
         }
+
+        if let Some(version) = remove_custom_php_request {
+            match downloads.remove_custom_php_runtime(&version) {
+                Ok(()) => {
+                    self.catalog_changed = true;
+                    self.last_error = None;
+                    self.last_notice = Some(format!("Removed custom PHP {version} URL."));
+                    self.refresh(downloads, projects);
+                }
+                Err(err) => {
+                    self.last_error = Some(err);
+                    self.last_notice = None;
+                }
+            }
+        }
     }
 }
 
@@ -322,7 +413,82 @@ impl Default for RuntimesPanel {
     }
 }
 
+/// Renders the inline form for registering a custom PHP runtime archive URL (e.g. PHP 7.4 or 5.6).
+fn render_custom_php_form(
+    ui: &mut egui::Ui,
+    form: &mut CustomPhpFormState,
+    submit_custom_php: &mut Option<bool>,
+) {
+    egui::Frame::group(ui.style()).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.strong("Add Custom PHP Runtime by URL (e.g. PHP 7.4, 7.3, 5.6)");
+        ui.small(
+            "Provide a .tar.gz, .tar.xz, or .zip archive containing `php` and `php-fpm`. Leave the PHP-FPM URL blank if the CLI archive contains both binaries.",
+        );
+        ui.add_space(4.0);
+
+        egui::Grid::new("phlox_custom_php_form_grid")
+            .num_columns(2)
+            .spacing([8.0, 4.0])
+            .show(ui, |ui| {
+                ui.label("Version:");
+                ui.add(
+                    egui::TextEdit::singleline(&mut form.version)
+                        .hint_text("e.g. 7.4.33 or 5.6.40")
+                        .desired_width(220.0),
+                );
+                ui.end_row();
+
+                ui.label("PHP CLI Archive URL:");
+                ui.add(
+                    egui::TextEdit::singleline(&mut form.cli_url)
+                        .hint_text("https://example.com/php-7.4.33-cli.tar.gz")
+                        .desired_width(460.0),
+                );
+                ui.end_row();
+
+                ui.label("PHP-FPM Archive URL (optional):");
+                ui.add(
+                    egui::TextEdit::singleline(&mut form.fpm_url)
+                        .hint_text("Leave blank if CLI archive includes both php and php-fpm")
+                        .desired_width(460.0),
+                );
+                ui.end_row();
+
+                ui.label("CLI SHA-256 (optional):");
+                ui.add(
+                    egui::TextEdit::singleline(&mut form.cli_sha256)
+                        .hint_text("64-char hex digest (optional)")
+                        .desired_width(460.0),
+                );
+                ui.end_row();
+
+                ui.label("FPM SHA-256 (optional):");
+                ui.add(
+                    egui::TextEdit::singleline(&mut form.fpm_sha256)
+                        .hint_text("64-char hex digest (optional)")
+                        .desired_width(460.0),
+                );
+                ui.end_row();
+            });
+
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            if ui.button("Add & Install").clicked() {
+                *submit_custom_php = Some(true);
+            }
+            if ui.button("Add to List").clicked() {
+                *submit_custom_php = Some(false);
+            }
+            if ui.button("Cancel").clicked() {
+                *form = CustomPhpFormState::default();
+            }
+        });
+    });
+}
+
 /// Renders one categorized runtime section card (e.g., PHP, Databases, Composer, Core & Tools).
+#[allow(clippy::too_many_arguments)]
 fn render_section_group(
     ui: &mut egui::Ui,
     section: RuntimeSection,
@@ -331,6 +497,7 @@ fn render_section_group(
     has_running_projects: bool,
     install_request: &mut Option<(RuntimeKind, String)>,
     uninstall_request: &mut Option<(RuntimeKind, String)>,
+    remove_custom_php_request: &mut Option<String>,
 ) {
     egui::Frame::group(ui.style()).show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -359,6 +526,7 @@ fn render_section_group(
                     has_running_projects,
                     install_request,
                     uninstall_request,
+                    remove_custom_php_request,
                 );
             }
         }
@@ -373,8 +541,11 @@ fn render_runtime_row(
     has_running_projects: bool,
     install_request: &mut Option<(RuntimeKind, String)>,
     uninstall_request: &mut Option<(RuntimeKind, String)>,
+    remove_custom_php_request: &mut Option<String>,
 ) {
     let is_downloading = downloads.is_downloading(entry.runtime, &entry.version);
+    let is_custom_php = entry.runtime == RuntimeKind::Php
+        && downloads.is_custom_php_version(&entry.version);
     let block_reason =
         RuntimesPanel::uninstall_block_reason(entry, is_downloading, has_running_projects);
 
@@ -384,6 +555,9 @@ fn render_runtime_row(
             entry.runtime.display_name(),
             entry.version
         ));
+        if is_custom_php {
+            ui.colored_label(egui::Color32::from_rgb(137, 87, 229), "[Custom URL]");
+        }
         ui.separator();
 
         if is_downloading {
@@ -437,6 +611,12 @@ fn render_runtime_row(
 
                 if ui.small_button(label).clicked() {
                     *install_request = Some((entry.runtime, entry.version.clone()));
+                }
+
+                if is_custom_php && entry.referencing_projects.is_empty() {
+                    if ui.small_button("Remove URL").clicked() {
+                        *remove_custom_php_request = Some(entry.version.clone());
+                    }
                 }
             }
         });

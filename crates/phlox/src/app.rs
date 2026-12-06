@@ -516,6 +516,9 @@ impl eframe::App for PhloxApp {
                         self.projects.projects(),
                         &self.lifecycle,
                     );
+                    if self.runtimes.take_catalog_changed_flag() {
+                        self.projects.reload_available_php_versions();
+                    }
                 }
                 ActiveTab::Logs => {
                     self.logs.show(ctx, ui, self.projects.projects());

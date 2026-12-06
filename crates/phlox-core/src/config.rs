@@ -250,7 +250,11 @@ pub fn render_httpd_conf(config: &ApacheHttpdConfig) -> String {
     let _ = writeln!(out, "ServerName localhost");
     let _ = writeln!(out, "ErrorLog {}", quote_apache_path(&error_log));
     let _ = writeln!(out, "LogLevel warn");
-    let _ = writeln!(out, "Mutex file:{}", quote_apache_path(&config.run_dir));
+    let _ = writeln!(
+        out,
+        "Mutex \"file:{}\"",
+        escape_apache_value(&config.run_dir.display().to_string())
+    );
     let _ = writeln!(out);
 
     for (module_name, module_path) in &modules {
@@ -637,6 +641,8 @@ mod tests {
         });
 
         assert!(conf.contains("Listen 127.0.0.1:18080"));
+        assert!(conf.contains("Mutex \"file:/tmp/phlox/run\""));
+        assert!(!conf.contains("Mutex file:\""));
         assert!(conf.contains("LoadModule proxy_fcgi_module modules/mod_proxy_fcgi.so"));
         assert!(conf.contains("LoadModule rewrite_module modules/mod_rewrite.so"));
         assert!(conf.contains("ServerName blog.test"));

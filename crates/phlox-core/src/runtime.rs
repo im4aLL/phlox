@@ -18,7 +18,9 @@ use crate::catalog::{
 };
 use crate::db_webui::write_adminer_wrapper;
 use crate::error::CoreError;
-use crate::paths::{composer_phar_path, resolve_runtimes_dir, runtime_install_dir};
+use crate::paths::{
+    composer_phar_path, resolve_phlox_dir, resolve_runtimes_dir, runtime_install_dir,
+};
 use crate::project::Project;
 use crate::runtime_inventory::{
     inspect_all_runtime_versions, inspect_runtime_versions, sync_composer_phar_link,
@@ -245,15 +247,20 @@ impl RuntimeManager {
         }
     }
 
-    /// Creates a [`RuntimeManager`] backed by the default `~/.phlox/runtimes` root and embedded catalog.
+    /// Creates a [`RuntimeManager`] backed by the default `~/.phlox/runtimes` root and embedded
+    /// catalog merged with any user-defined custom PHP runtimes.
     ///
     /// # Errors
     ///
     /// Returns [`RuntimeError::Core`] if `HOME` is unset or [`RuntimeError::Catalog`] if the
-    /// embedded catalog fails to parse.
+    /// catalog fails to parse.
     pub fn open_default() -> Result<Self, RuntimeError> {
+        let phlox_dir = resolve_phlox_dir(None)?;
         let runtimes_root = resolve_runtimes_dir(None)?;
-        let catalog = RuntimeCatalog::embedded()?;
+        let catalog = match current_target() {
+            Ok(target) => RuntimeCatalog::embedded_for_phlox_dir(&phlox_dir, target)?,
+            Err(_) => RuntimeCatalog::embedded()?,
+        };
 
         Ok(Self::new(runtimes_root, catalog))
     }
@@ -262,6 +269,11 @@ impl RuntimeManager {
     pub fn with_checksum_policy(mut self, policy: ChecksumPolicy) -> Self {
         self.checksum_policy = policy;
         self
+    }
+
+    /// Returns the active [`ChecksumPolicy`] for this manager.
+    pub fn checksum_policy(&self) -> ChecksumPolicy {
+        self.checksum_policy
     }
 
     /// Returns the configured root directory where runtimes are extracted.

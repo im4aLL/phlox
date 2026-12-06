@@ -2,9 +2,13 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::fs;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+
+use crate::paths::{custom_php_runtimes_path, ensure_parent_dir};
 
 /// Embedded copy of `feeds/catalog.json` compiled into `phlox-core`.
 const EMBEDDED_CATALOG_JSON: &str = include_str!("../../../feeds/catalog.json");
@@ -138,6 +142,43 @@ pub enum CatalogError {
         /// Target platform identifier.
         target: String,
     },
+
+    /// A user-defined custom PHP runtime entry failed validation.
+    #[error("invalid custom PHP runtime: {0}")]
+    InvalidCustomPhp(String),
+
+    /// Filesystem I/O failure while loading or saving custom PHP runtimes.
+    #[error("failed to access {path}: {source}")]
+    Io {
+        /// Filesystem path that failed.
+        path: PathBuf,
+        /// Underlying OS error.
+        #[source]
+        source: std::io::Error,
+    },
+}
+
+/// User-defined custom PHP runtime URL entry persisted in `~/.phlox/custom-php-runtimes.json`.
+///
+/// Enables installing legacy or custom PHP builds (such as PHP `5.6.40` or `7.4.33`) from
+/// user-supplied archive URLs alongside the built-in `static-php-cli` catalog.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomPhpRuntime {
+    /// PHP version label (e.g. `"7.4.33"` or `"5.6.40"`).
+    pub version: String,
+    /// Direct HTTP(S) download URL for the PHP CLI archive (or combined CLI+FPM archive).
+    pub cli_url: String,
+    /// Optional direct HTTP(S) download URL for the PHP-FPM archive.
+    ///
+    /// When `None`, Phlox treats `cli_url` as a combined archive containing both `php` and `php-fpm`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fpm_url: Option<String>,
+    /// Optional 64-character hex SHA-256 checksum for `cli_url`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cli_sha256: Option<String>,
+    /// Optional 64-character hex SHA-256 checksum for `fpm_url`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fpm_sha256: Option<String>,
 }
 
 /// Parsed Phlox runtime catalog from `feeds/catalog.json`.
@@ -372,6 +413,78 @@ impl RuntimeCatalog {
         Self::from_json(EMBEDDED_CATALOG_JSON)
     }
 
+    /// Loads the embedded `feeds/catalog.json` and merges any user-defined custom PHP runtimes
+    /// stored under `phlox_dir` (`~/.phlox/custom-php-runtimes.json`) for `target`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CatalogError`] if the embedded catalog or custom PHP JSON cannot be parsed or read.
+    pub fn embedded_for_phlox_dir(phlox_dir: &Path, target: &str) -> Result<Self, CatalogError> {
+        let mut catalog = Self::embedded()?;
+        let custom_entries = load_custom_php_runtimes(phlox_dir)?;
+        catalog.merge_custom_php_runtimes(target, &custom_entries);
+
+        Ok(catalog)
+    }
+
+    /// Merges user-defined [`CustomPhpRuntime`] entries into this catalog's PHP version matrix
+    /// for `target`, without overwriting built-in catalog entries for the same version.
+    pub fn merge_custom_php_runtimes(&mut self, target: &str, entries: &[CustomPhpRuntime]) {
+        for entry in entries {
+            let Ok(normalized) = validate_custom_php_runtime(entry) else {
+                continue;
+            };
+
+            let cli_format = detect_archive_format_from_url(&normalized.cli_url);
+            let fpm_url = normalized
+                .fpm_url
+                .clone()
+                .unwrap_or_else(|| normalized.cli_url.clone());
+            let fpm_format = detect_archive_format_from_url(&fpm_url);
+            let fpm_sha256 = if normalized.fpm_url.is_some() {
+                normalized.fpm_sha256.clone()
+            } else {
+                normalized.cli_sha256.clone()
+            };
+
+            let version_entry = self
+                .runtimes
+                .php
+                .versions
+                .entry(normalized.version.clone())
+                .or_insert_with(|| PhpVersionTargets {
+                    cli: BTreeMap::new(),
+                    fpm: BTreeMap::new(),
+                });
+
+            version_entry
+                .cli
+                .entry(target.to_string())
+                .or_insert_with(|| CatalogArtifact {
+                    url: normalized.cli_url.clone(),
+                    sha256: normalized.cli_sha256.clone(),
+                    sha256_url: None,
+                    archive_format: Some(cli_format),
+                    strip_components: None,
+                    binary: Some("php".to_string()),
+                    binaries: None,
+                });
+
+            version_entry
+                .fpm
+                .entry(target.to_string())
+                .or_insert_with(|| CatalogArtifact {
+                    url: fpm_url,
+                    sha256: fpm_sha256,
+                    sha256_url: None,
+                    archive_format: Some(fpm_format),
+                    strip_components: None,
+                    binary: Some("php-fpm".to_string()),
+                    binaries: None,
+                });
+        }
+    }
+
     /// Parses a [`RuntimeCatalog`] from a JSON string.
     ///
     /// # Errors
@@ -569,20 +682,43 @@ impl RuntimeCatalog {
                             target: target.to_string(),
                         })?;
 
-                vec![
-                    build_download_artifact(
-                        "php-cli",
+                if cli.url == fpm.url {
+                    let mut combined = build_download_artifact(
+                        "php",
                         cli,
                         self.runtimes.php.archive_format,
                         self.runtimes.php.strip_components,
-                    ),
-                    build_download_artifact(
+                    );
+                    let fpm_artifact = build_download_artifact(
                         "php-fpm",
                         fpm,
                         self.runtimes.php.archive_format,
                         self.runtimes.php.strip_components,
-                    ),
-                ]
+                    );
+
+                    for binary in fpm_artifact.expected_binaries {
+                        if !combined.expected_binaries.contains(&binary) {
+                            combined.expected_binaries.push(binary);
+                        }
+                    }
+
+                    vec![combined]
+                } else {
+                    vec![
+                        build_download_artifact(
+                            "php-cli",
+                            cli,
+                            self.runtimes.php.archive_format,
+                            self.runtimes.php.strip_components,
+                        ),
+                        build_download_artifact(
+                            "php-fpm",
+                            fpm,
+                            self.runtimes.php.archive_format,
+                            self.runtimes.php.strip_components,
+                        ),
+                    ]
+                }
             }
             RuntimeKind::Caddy => {
                 let artifact =
@@ -832,6 +968,207 @@ fn build_download_artifact(
             .unwrap_or(default_strip_components),
         expected_binaries,
     }
+}
+
+/// Validates and normalizes a user-defined [`CustomPhpRuntime`] entry.
+///
+/// # Errors
+///
+/// Returns [`CatalogError::InvalidCustomPhp`] if the version string, HTTP(S) URLs, or optional
+/// SHA-256 hex digests are malformed.
+pub fn validate_custom_php_runtime(
+    entry: &CustomPhpRuntime,
+) -> Result<CustomPhpRuntime, CatalogError> {
+    let version = entry.version.trim();
+
+    if version.is_empty()
+        || version.contains("..")
+        || version.contains('/')
+        || version.contains('\\')
+        || !version
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_'))
+        || !version.chars().next().is_some_and(|ch| ch.is_ascii_digit())
+    {
+        return Err(CatalogError::InvalidCustomPhp(
+            "version must start with a digit (e.g. `7.4.33` or `5.6.40`) and contain only letters, digits, `.`, `-`, or `_`".to_string(),
+        ));
+    }
+
+    let cli_url = validate_http_url(entry.cli_url.trim(), "PHP CLI URL")?;
+    let fpm_url = match entry.fpm_url.as_deref().map(str::trim) {
+        Some("") | None => None,
+        Some(url) => Some(validate_http_url(url, "PHP-FPM URL")?),
+    };
+    let cli_sha256 = normalize_optional_sha256(entry.cli_sha256.as_deref(), "CLI SHA-256")?;
+    let fpm_sha256 = normalize_optional_sha256(entry.fpm_sha256.as_deref(), "FPM SHA-256")?;
+
+    Ok(CustomPhpRuntime {
+        version: version.to_string(),
+        cli_url,
+        fpm_url,
+        cli_sha256,
+        fpm_sha256,
+    })
+}
+
+/// Infers the [`ArchiveFormat`] from a download URL's path extension (defaulting to `.tar.gz`).
+pub fn detect_archive_format_from_url(url: &str) -> ArchiveFormat {
+    let path_part = url
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(url)
+        .to_ascii_lowercase();
+
+    if path_part.ends_with(".tar.xz") || path_part.ends_with(".txz") {
+        ArchiveFormat::TarXz
+    } else if path_part.ends_with(".zip") {
+        ArchiveFormat::Zip
+    } else {
+        ArchiveFormat::TarGz
+    }
+}
+
+/// Loads all saved custom PHP runtime entries from `<phlox_dir>/custom-php-runtimes.json`.
+///
+/// Returns an empty list if the file does not exist yet.
+///
+/// # Errors
+///
+/// Returns [`CatalogError::Io`] or [`CatalogError::Parse`] on read or JSON parse failure.
+pub fn load_custom_php_runtimes(phlox_dir: &Path) -> Result<Vec<CustomPhpRuntime>, CatalogError> {
+    let path = custom_php_runtimes_path(phlox_dir);
+
+    let raw = match fs::read_to_string(&path) {
+        Ok(raw) => raw,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(source) => return Err(CatalogError::Io { path, source }),
+    };
+
+    let entries: Vec<CustomPhpRuntime> = serde_json::from_str(&raw)?;
+
+    Ok(entries)
+}
+
+/// Persists `entries` atomically to `<phlox_dir>/custom-php-runtimes.json`.
+///
+/// # Errors
+///
+/// Returns [`CatalogError::Io`] or [`CatalogError::Parse`] on serialization or write failure.
+pub fn save_custom_php_runtimes(
+    phlox_dir: &Path,
+    entries: &[CustomPhpRuntime],
+) -> Result<(), CatalogError> {
+    let path = custom_php_runtimes_path(phlox_dir);
+    ensure_parent_dir(&path).map_err(|err| CatalogError::Io {
+        path: path.clone(),
+        source: std::io::Error::other(err.to_string()),
+    })?;
+
+    let payload = serde_json::to_string_pretty(entries)?;
+    fs::write(&path, format!("{payload}\n")).map_err(|source| CatalogError::Io { path, source })
+}
+
+/// Validates and adds or updates a custom PHP runtime entry in `<phlox_dir>/custom-php-runtimes.json`.
+///
+/// Rejects versions that already exist in the built-in catalog for `target`.
+///
+/// # Errors
+///
+/// Returns [`CatalogError::InvalidCustomPhp`] on invalid inputs or duplicate built-in version,
+/// or [`CatalogError::Io`] / [`CatalogError::Parse`] on persistence failure.
+pub fn upsert_custom_php_runtime(
+    phlox_dir: &Path,
+    target: &str,
+    entry: CustomPhpRuntime,
+) -> Result<Vec<CustomPhpRuntime>, CatalogError> {
+    let normalized = validate_custom_php_runtime(&entry)?;
+    let builtin = RuntimeCatalog::embedded()?;
+
+    if builtin.is_php_version_available(&normalized.version, target) {
+        return Err(CatalogError::InvalidCustomPhp(format!(
+            "PHP {} is already in the built-in catalog",
+            normalized.version
+        )));
+    }
+
+    let mut entries = load_custom_php_runtimes(phlox_dir)?;
+    entries.retain(|existing| existing.version != normalized.version);
+    entries.push(normalized);
+    entries.sort_by(|left, right| {
+        parse_version_key(&right.version)
+            .cmp(&parse_version_key(&left.version))
+            .then_with(|| right.version.cmp(&left.version))
+    });
+    save_custom_php_runtimes(phlox_dir, &entries)?;
+
+    Ok(entries)
+}
+
+/// Removes a saved custom PHP runtime entry by `version` from `<phlox_dir>/custom-php-runtimes.json`.
+///
+/// # Errors
+///
+/// Returns [`CatalogError::Io`] or [`CatalogError::Parse`] on read/write failure.
+pub fn remove_custom_php_runtime(
+    phlox_dir: &Path,
+    version: &str,
+) -> Result<Vec<CustomPhpRuntime>, CatalogError> {
+    let mut entries = load_custom_php_runtimes(phlox_dir)?;
+    entries.retain(|existing| existing.version != version);
+    save_custom_php_runtimes(phlox_dir, &entries)?;
+
+    Ok(entries)
+}
+
+/// Validates that `raw` is a non-empty `http://` or `https://` URL without whitespace.
+fn validate_http_url(raw: &str, field_name: &str) -> Result<String, CatalogError> {
+    if raw.is_empty() {
+        return Err(CatalogError::InvalidCustomPhp(format!(
+            "{field_name} is required"
+        )));
+    }
+
+    if raw.chars().any(char::is_whitespace) {
+        return Err(CatalogError::InvalidCustomPhp(format!(
+            "{field_name} must not contain whitespace"
+        )));
+    }
+
+    let rest = raw
+        .strip_prefix("https://")
+        .or_else(|| raw.strip_prefix("http://"))
+        .ok_or_else(|| {
+            CatalogError::InvalidCustomPhp(format!(
+                "{field_name} must start with https:// or http://"
+            ))
+        })?;
+
+    if rest.is_empty() || rest.starts_with('/') {
+        return Err(CatalogError::InvalidCustomPhp(format!(
+            "{field_name} must include a host name"
+        )));
+    }
+
+    Ok(raw.to_string())
+}
+
+/// Validates and lowercases an optional 64-character hexadecimal SHA-256 digest.
+fn normalize_optional_sha256(
+    raw: Option<&str>,
+    field_name: &str,
+) -> Result<Option<String>, CatalogError> {
+    let Some(trimmed) = raw.map(str::trim).filter(|val| !val.is_empty()) else {
+        return Ok(None);
+    };
+
+    if trimmed.len() != 64 || !trimmed.chars().all(|ch| ch.is_ascii_hexdigit()) {
+        return Err(CatalogError::InvalidCustomPhp(format!(
+            "{field_name} must be a 64-character hex SHA-256 digest"
+        )));
+    }
+
+    Ok(Some(trimmed.to_ascii_lowercase()))
 }
 
 /// Sorts dotted version strings in descending semantic-like numeric order.
@@ -1114,5 +1451,114 @@ mod tests {
         assert!(catalog
             .resolve_download_plan(RuntimeKind::Composer, "1.0.0", "macos-aarch64")
             .is_err());
+    }
+
+    #[test]
+    fn custom_php_runtimes_validate_persist_and_merge_split_and_combined_plans() {
+        let unique = format!(
+            "phlox-custom-php-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("time")
+                .as_nanos()
+        );
+        let phlox_dir = std::env::temp_dir().join(unique);
+        fs::create_dir_all(&phlox_dir).expect("create temp phlox dir");
+
+        // Reject invalid versions, non-HTTP URLs, bad SHA-256, and built-in duplicates.
+        assert!(validate_custom_php_runtime(&CustomPhpRuntime {
+            version: "../7.4".to_string(),
+            cli_url: "https://example.com/php.tar.gz".to_string(),
+            fpm_url: None,
+            cli_sha256: None,
+            fpm_sha256: None,
+        })
+        .is_err());
+        assert!(validate_custom_php_runtime(&CustomPhpRuntime {
+            version: "7.4.33".to_string(),
+            cli_url: "ftp://example.com/php.tar.gz".to_string(),
+            fpm_url: None,
+            cli_sha256: None,
+            fpm_sha256: None,
+        })
+        .is_err());
+        assert!(validate_custom_php_runtime(&CustomPhpRuntime {
+            version: "7.4.33".to_string(),
+            cli_url: "https://example.com/php.tar.gz".to_string(),
+            fpm_url: None,
+            cli_sha256: Some("not-a-sha".to_string()),
+            fpm_sha256: None,
+        })
+        .is_err());
+        assert!(upsert_custom_php_runtime(
+            &phlox_dir,
+            "macos-aarch64",
+            CustomPhpRuntime {
+                version: "8.4.23".to_string(),
+                cli_url: "https://example.com/php-8.4.23.tar.gz".to_string(),
+                fpm_url: None,
+                cli_sha256: None,
+                fpm_sha256: None,
+            },
+        )
+        .is_err());
+
+        // Add PHP 7.4.33 (split CLI + FPM tar.xz) and PHP 5.6.40 (combined zip).
+        upsert_custom_php_runtime(
+            &phlox_dir,
+            "macos-aarch64",
+            CustomPhpRuntime {
+                version: "7.4.33".to_string(),
+                cli_url: "https://example.com/php-7.4.33-cli.tar.xz".to_string(),
+                fpm_url: Some("https://example.com/php-7.4.33-fpm.tar.xz".to_string()),
+                cli_sha256: Some("a".repeat(64)),
+                fpm_sha256: Some("b".repeat(64)),
+            },
+        )
+        .expect("upsert 7.4.33");
+        upsert_custom_php_runtime(
+            &phlox_dir,
+            "macos-aarch64",
+            CustomPhpRuntime {
+                version: "5.6.40".to_string(),
+                cli_url: "https://example.com/php-5.6.40.zip?download=1".to_string(),
+                fpm_url: None,
+                cli_sha256: None,
+                fpm_sha256: None,
+            },
+        )
+        .expect("upsert 5.6.40");
+
+        let merged =
+            RuntimeCatalog::embedded_for_phlox_dir(&phlox_dir, "macos-aarch64").expect("merge");
+        let versions = merged.available_php_versions("macos-aarch64");
+        assert!(versions.contains(&"7.4.33".to_string()));
+        assert!(versions.contains(&"5.6.40".to_string()));
+
+        // Split archive plan emits 2 artifacts with TarXz format.
+        let split_plan = merged
+            .resolve_download_plan(RuntimeKind::Php, "7.4.33", "macos-aarch64")
+            .expect("resolve 7.4.33 plan");
+        assert_eq!(split_plan.artifacts.len(), 2);
+        assert_eq!(split_plan.artifacts[0].archive_format, ArchiveFormat::TarXz);
+        assert_eq!(split_plan.artifacts[1].archive_format, ArchiveFormat::TarXz);
+        assert_eq!(split_plan.expected_binaries(), vec!["php", "php-fpm"]);
+
+        // Combined archive plan emits 1 artifact with Zip format expecting both binaries.
+        let combined_plan = merged
+            .resolve_download_plan(RuntimeKind::Php, "5.6.40", "macos-aarch64")
+            .expect("resolve 5.6.40 plan");
+        assert_eq!(combined_plan.artifacts.len(), 1);
+        assert_eq!(combined_plan.artifacts[0].archive_format, ArchiveFormat::Zip);
+        assert_eq!(combined_plan.expected_binaries(), vec!["php", "php-fpm"]);
+
+        // Removing 5.6.40 removes it from the merged catalog.
+        remove_custom_php_runtime(&phlox_dir, "5.6.40").expect("remove 5.6.40");
+        let after_remove =
+            RuntimeCatalog::embedded_for_phlox_dir(&phlox_dir, "macos-aarch64").expect("reload");
+        assert!(!after_remove.is_php_version_available("5.6.40", "macos-aarch64"));
+        assert!(after_remove.is_php_version_available("7.4.33", "macos-aarch64"));
+
+        let _ = fs::remove_dir_all(&phlox_dir);
     }
 }

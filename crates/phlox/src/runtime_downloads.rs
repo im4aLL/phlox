@@ -1,15 +1,17 @@
 //! Background runtime download orchestration and live `egui` progress rendering.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::Arc;
 use std::thread;
 
 use eframe::egui;
 use phlox_core::{
-    current_target, discover_installed_php_fpm_versions, ensure_php_ini, resolve_phlox_dir,
-    select_compatible_php_version, ChecksumPolicy, DownloadPhase, DownloadProgress, PhpSelection,
-    RuntimeKind, RuntimeManager,
+    current_target, discover_installed_php_fpm_versions, ensure_php_ini, load_custom_php_runtimes,
+    remove_custom_php_runtime, resolve_phlox_dir, select_compatible_php_version,
+    upsert_custom_php_runtime, ChecksumPolicy, CustomPhpRuntime, DownloadPhase, DownloadProgress,
+    PhpSelection, RuntimeCatalog, RuntimeKind, RuntimeManager,
 };
 
 /// State of a single runtime download job tracked by [`RuntimeDownloadController`].
@@ -21,8 +23,10 @@ struct DownloadJob {
 /// Manages asynchronous runtime installations and renders live download/extraction progress in `egui`.
 pub struct RuntimeDownloadController {
     manager: Option<Arc<RuntimeManager>>,
+    phlox_dir: Option<PathBuf>,
     target: Option<String>,
     init_error: Option<String>,
+    custom_php_versions: BTreeSet<String>,
     jobs: BTreeMap<(RuntimeKind, String), DownloadJob>,
     completed_since_last_check: bool,
 }
@@ -38,35 +42,126 @@ impl RuntimeDownloadController {
             Err(err) => return Self::with_error(err.to_string()),
         };
 
+        let phlox_dir = resolve_phlox_dir(None).ok();
+
         match RuntimeManager::open_default() {
-            Ok(manager) => Self::from_manager(
-                manager.with_checksum_policy(ChecksumPolicy::VerifyIfPresent),
-                target,
-            ),
+            Ok(manager) => {
+                let mut controller = Self::from_manager(
+                    manager.with_checksum_policy(ChecksumPolicy::VerifyIfPresent),
+                    target,
+                );
+                controller.phlox_dir = phlox_dir;
+                controller.refresh_custom_php_version_set();
+                controller
+            }
             Err(err) => Self::with_error(err.to_string()),
         }
     }
 
     /// Initializes [`RuntimeDownloadController`] with an injected [`RuntimeManager`] and target.
     pub fn from_manager(manager: RuntimeManager, target: String) -> Self {
-        Self {
+        let phlox_dir = manager.runtimes_root().parent().map(PathBuf::from);
+        let mut controller = Self {
             manager: Some(Arc::new(manager)),
+            phlox_dir,
             target: Some(target),
             init_error: None,
+            custom_php_versions: BTreeSet::new(),
             jobs: BTreeMap::new(),
             completed_since_last_check: false,
-        }
+        };
+        controller.refresh_custom_php_version_set();
+        controller
     }
 
     /// Initializes [`RuntimeDownloadController`] in an error state when runtime setup failed.
     pub fn with_error(error: String) -> Self {
         Self {
             manager: None,
+            phlox_dir: None,
             target: None,
             init_error: Some(error),
+            custom_php_versions: BTreeSet::new(),
             jobs: BTreeMap::new(),
             completed_since_last_check: false,
         }
+    }
+
+    /// Returns `true` if `version` was added via a user-supplied custom PHP URL.
+    pub fn is_custom_php_version(&self, version: &str) -> bool {
+        self.custom_php_versions.contains(version)
+    }
+
+    /// Validates, persists, and merges a user-defined custom PHP runtime URL into the live catalog.
+    ///
+    /// Returns the normalized version string on success.
+    pub fn add_custom_php_runtime(&mut self, entry: CustomPhpRuntime) -> Result<String, String> {
+        let phlox_dir = self
+            .phlox_dir
+            .clone()
+            .ok_or_else(|| "Phlox data directory is unavailable.".to_string())?;
+        let target = self
+            .target
+            .clone()
+            .ok_or_else(|| "Host platform target is unavailable.".to_string())?;
+        let version = entry.version.trim().to_string();
+
+        let entries =
+            upsert_custom_php_runtime(&phlox_dir, &target, entry).map_err(|err| err.to_string())?;
+        self.custom_php_versions = entries.into_iter().map(|item| item.version).collect();
+        self.reload_manager_catalog(&phlox_dir, &target)?;
+
+        Ok(version)
+    }
+
+    /// Removes a user-defined custom PHP runtime entry by `version` and reloads the live catalog.
+    pub fn remove_custom_php_runtime(&mut self, version: &str) -> Result<(), String> {
+        let phlox_dir = self
+            .phlox_dir
+            .clone()
+            .ok_or_else(|| "Phlox data directory is unavailable.".to_string())?;
+        let target = self
+            .target
+            .clone()
+            .ok_or_else(|| "Host platform target is unavailable.".to_string())?;
+
+        let entries =
+            remove_custom_php_runtime(&phlox_dir, version).map_err(|err| err.to_string())?;
+        self.custom_php_versions = entries.into_iter().map(|item| item.version).collect();
+        self.clear_job(RuntimeKind::Php, version);
+        self.reload_manager_catalog(&phlox_dir, &target)?;
+
+        Ok(())
+    }
+
+    /// Reloads the cached set of user-defined custom PHP version labels from disk.
+    fn refresh_custom_php_version_set(&mut self) {
+        let Some(phlox_dir) = &self.phlox_dir else {
+            return;
+        };
+
+        if let Ok(entries) = load_custom_php_runtimes(phlox_dir) {
+            self.custom_php_versions = entries.into_iter().map(|item| item.version).collect();
+        }
+    }
+
+    /// Rebuilds the active [`RuntimeManager`] with an updated catalog merged with custom PHP URLs.
+    fn reload_manager_catalog(
+        &mut self,
+        phlox_dir: &std::path::Path,
+        target: &str,
+    ) -> Result<(), String> {
+        let Some(existing) = &self.manager else {
+            return Err("Runtime manager is unavailable.".to_string());
+        };
+
+        let catalog =
+            RuntimeCatalog::embedded_for_phlox_dir(phlox_dir, target).map_err(|err| err.to_string())?;
+        let updated = RuntimeManager::new(existing.runtimes_root().to_path_buf(), catalog)
+            .with_checksum_policy(existing.checksum_policy());
+        self.manager = Some(Arc::new(updated));
+
+        Ok(())
     }
 
     /// Returns a reference to the underlying [`RuntimeManager`], if initialized.

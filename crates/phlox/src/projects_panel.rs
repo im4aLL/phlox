@@ -350,6 +350,17 @@ impl ProjectsPanel {
         }
     }
 
+    /// Reloads the selectable PHP versions list after custom PHP URLs are added or removed.
+    pub fn reload_available_php_versions(&mut self) {
+        let (Some(registry), Some(phlox_dir)) = (&mut self.registry, &self.phlox_dir) else {
+            return;
+        };
+
+        if registry.reload_available_php_versions(phlox_dir).is_ok() {
+            self.available_php_versions = registry.available_php_versions().to_vec();
+        }
+    }
+
     /// Renders the project list, Add/Edit dialog, and Remove confirmation dialog.
     #[allow(clippy::too_many_arguments)]
     pub fn show(

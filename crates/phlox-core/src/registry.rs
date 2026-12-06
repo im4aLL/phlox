@@ -78,7 +78,7 @@ impl ProjectRegistry {
 
         let conn = Connection::open(db_path)?;
 
-        Self::from_connection(conn, target)
+        Self::from_connection(conn, target, db_path.parent())
     }
 
     /// Opens an isolated in-memory SQLite project registry for tests.
@@ -90,7 +90,20 @@ impl ProjectRegistry {
         let target = current_target()?;
         let conn = Connection::open_in_memory()?;
 
-        Self::from_connection(conn, target)
+        Self::from_connection(conn, target, None)
+    }
+
+    /// Reloads the allowed PHP version list by merging built-in catalog versions with any
+    /// user-defined custom PHP runtimes saved under `phlox_dir`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RegistryError::Catalog`] if reading or parsing the catalog fails.
+    pub fn reload_available_php_versions(&mut self, phlox_dir: &Path) -> Result<(), RegistryError> {
+        let catalog = RuntimeCatalog::embedded_for_phlox_dir(phlox_dir, &self.target)?;
+        self.allowed_php_versions = catalog.available_php_versions(&self.target);
+
+        Ok(())
     }
 
     /// Returns the catalog PHP versions available for this registry's target platform.
@@ -481,11 +494,18 @@ impl ProjectRegistry {
     }
 
     /// Configures pragmas, initializes the schema, and binds catalog versions for `target`.
-    fn from_connection(conn: Connection, target: &str) -> Result<Self, RegistryError> {
+    fn from_connection(
+        conn: Connection,
+        target: &str,
+        phlox_dir: Option<&Path>,
+    ) -> Result<Self, RegistryError> {
         configure_connection(&conn)?;
         initialize_schema(&conn)?;
 
-        let catalog = RuntimeCatalog::embedded()?;
+        let catalog = match phlox_dir {
+            Some(dir) => RuntimeCatalog::embedded_for_phlox_dir(dir, target)?,
+            None => RuntimeCatalog::embedded()?,
+        };
         let allowed_php_versions = catalog.available_php_versions(target);
         let allowed_mysql_versions = catalog.available_mysql_versions(target);
         let allowed_mariadb_versions = catalog.available_mariadb_versions(target);

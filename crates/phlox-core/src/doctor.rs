@@ -8,9 +8,11 @@
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fmt::Write as _;
+use std::io::Read as _;
 use std::net::UdpSocket;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -56,6 +58,16 @@ const MAX_TOTAL_LOG_ERRORS: usize = 10;
 
 /// Maximum characters preserved for a single log excerpt line.
 const MAX_LOG_EXCERPT_CHARS: usize = 160;
+
+/// Maximum time to wait when probing the user's interactive login shell for `PATH`.
+#[cfg(unix)]
+const SHELL_PATH_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Sentinel prefix framing `PATH` output from an interactive login shell probe.
+const SHELL_PATH_START_MARKER: &str = "__PHLOX_PATH_START__";
+
+/// Sentinel suffix framing `PATH` output from an interactive login shell probe.
+const SHELL_PATH_END_MARKER: &str = "__PHLOX_PATH_END__";
 
 /// Severity outcome of an individual diagnostic check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -366,7 +378,7 @@ impl DoctorContext {
             daemon_error,
             running_project_count,
             projects,
-            path_env: std::env::var_os("PATH"),
+            path_env: resolve_user_shell_path(),
             probe_dns_udp: true,
             dns_probe_timeout: DEFAULT_DNS_PROBE_TIMEOUT,
         }
@@ -1255,6 +1267,115 @@ fn is_executable_file(path: &Path) -> bool {
     }
 }
 
+/// Resolves the user's interactive login shell `PATH`, falling back to this process's `PATH`.
+///
+/// Desktop bundles (such as macOS `.app` launches via LaunchServices) inherit a minimal system
+/// `PATH` (`/usr/bin:/bin:/usr/sbin:/sbin`) that does not source `~/.zshrc`, `~/.bashrc`, or
+/// `config.fish`. Probing the user's login shell ensures Doctor inspects the same `PATH` a user
+/// gets in their terminal.
+pub fn resolve_user_shell_path() -> Option<OsString> {
+    #[cfg(unix)]
+    {
+        if let Some(shell_path) = probe_interactive_login_shell_path() {
+            return Some(shell_path);
+        }
+    }
+
+    std::env::var_os("PATH")
+}
+
+/// Spawns the user's configured Unix shell as an interactive login shell to capture its `PATH`.
+#[cfg(unix)]
+fn probe_interactive_login_shell_path() -> Option<OsString> {
+    let shell = default_user_shell();
+    probe_shell_path_with_timeout(&shell, SHELL_PATH_PROBE_TIMEOUT)
+}
+
+/// Determines the shell executable to probe for the user's terminal `PATH`.
+#[cfg(unix)]
+fn default_user_shell() -> PathBuf {
+    if let Some(shell) = std::env::var_os("SHELL") {
+        if !shell.is_empty() {
+            return PathBuf::from(shell);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        PathBuf::from("/bin/zsh")
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        PathBuf::from("/bin/sh")
+    }
+}
+
+/// Runs `shell` with interactive login flags and extracts the sentinel-framed `PATH` within `timeout`.
+#[cfg(unix)]
+fn probe_shell_path_with_timeout(shell: &Path, timeout: Duration) -> Option<OsString> {
+    let shell_name = shell
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+
+    let script = if shell_name == "fish" {
+        format!(
+            "printf '{SHELL_PATH_START_MARKER}%s{SHELL_PATH_END_MARKER}' (string join : $PATH)"
+        )
+    } else {
+        format!("printf '{SHELL_PATH_START_MARKER}%s{SHELL_PATH_END_MARKER}' \"$PATH\"")
+    };
+
+    let mut child = Command::new(shell)
+        .args(["-i", "-l", "-c", &script])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+
+    let deadline = Instant::now() + timeout;
+
+    loop {
+        match child.try_wait() {
+            Ok(Some(_status)) => break,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+
+    let mut stdout = String::new();
+    child.stdout.take()?.read_to_string(&mut stdout).ok()?;
+    extract_marked_path(&stdout)
+}
+
+/// Extracts a non-empty `PATH` value framed between [`SHELL_PATH_START_MARKER`] and
+/// [`SHELL_PATH_END_MARKER`], ignoring any banner or MOTD text emitted by shell rc files.
+fn extract_marked_path(output: &str) -> Option<OsString> {
+    let start = output.rfind(SHELL_PATH_START_MARKER)? + SHELL_PATH_START_MARKER.len();
+    let tail = &output[start..];
+    let end = tail.find(SHELL_PATH_END_MARKER)?;
+    let value = tail[..end].trim();
+
+    if value.is_empty() {
+        return None;
+    }
+
+    Some(OsString::from(value))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1655,5 +1776,53 @@ mod tests {
 
         stop_dns.store(true, Ordering::SeqCst);
         let _ = dns_handle.join();
+    }
+
+    #[test]
+    fn extract_marked_path_ignores_rc_banners_and_rejects_empty_values() {
+        let noisy = format!(
+            "Welcome to zsh!\n{SHELL_PATH_START_MARKER}/Users/dev/.phlox/bin:/usr/bin{SHELL_PATH_END_MARKER}\ngoodbye\n"
+        );
+        assert_eq!(
+            extract_marked_path(&noisy),
+            Some(OsString::from("/Users/dev/.phlox/bin:/usr/bin"))
+        );
+
+        let empty = format!("{SHELL_PATH_START_MARKER}   {SHELL_PATH_END_MARKER}");
+        assert_eq!(extract_marked_path(&empty), None);
+        assert_eq!(extract_marked_path("no markers here"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn probe_shell_path_with_timeout_captures_custom_shell_path_and_enforces_timeout() {
+        let temp = TempDir::new();
+        let fake_shell = temp.path().join("fake-shell");
+        fs::write(
+            &fake_shell,
+            format!(
+                "#!/bin/sh\necho 'banner noise'\nprintf '{SHELL_PATH_START_MARKER}/custom/.phlox/bin:/usr/bin{SHELL_PATH_END_MARKER}'\n"
+            ),
+        )
+        .expect("write fake shell");
+        let mut perms = fs::metadata(&fake_shell).expect("metadata").permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&fake_shell, perms).expect("chmod fake shell");
+
+        assert_eq!(
+            probe_shell_path_with_timeout(&fake_shell, Duration::from_secs(2)),
+            Some(OsString::from("/custom/.phlox/bin:/usr/bin"))
+        );
+
+        let slow_shell = temp.path().join("slow-shell");
+        fs::write(&slow_shell, "#!/bin/sh\nsleep 5\n").expect("write slow shell");
+        let mut perms = fs::metadata(&slow_shell).expect("metadata").permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&slow_shell, perms).expect("chmod slow shell");
+
+        assert_eq!(
+            probe_shell_path_with_timeout(&slow_shell, Duration::from_millis(80)),
+            None
+        );
     }
 }
