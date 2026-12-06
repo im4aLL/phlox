@@ -4,6 +4,16 @@ All notable changes to Phlox are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-06
+
+### Added
+
+- **Legacy PHP (`5.x` / `7.x`) support**: Added `.github/workflows/build-legacy-php.yml` to build relocatable legacy PHP CLI + PHP-FPM archives via `static-php-cli`, and enabled local archive/binary import in the Runtime Manager.
+
+### Changed
+
+- **Projects & Runtimes UI**: Updated project and runtime management views along with log viewer layout refinements.
+
 ## [1.0.0] - 2026-12-06
 
 Initial release of Phlox - a native local PHP development environment for macOS and Linux without Docker or containers.
@@ -19,4 +29,5 @@ Initial release of Phlox - a native local PHP development environment for macOS 
 - **Onboarding, logs, diagnostics, and uninstall**: Guided First-Run Onboarding Wizard, live per-project and service log viewer, built-in Doctor health checks, and Clean Uninstall workflow.
 - **Cross-platform packaging**: Automated macOS (`.dmg` for `aarch64`/`x86_64`) and Linux (`.AppImage`, `.deb`, `.rpm` for `x86_64`/`aarch64`) packaging scripts and GitHub Actions release pipeline.
 
+[1.1.0]: https://github.com/im4aLL/phlox/releases/tag/v1.1.0
 [1.0.0]: https://github.com/im4aLL/phlox/releases/tag/v1.0.0

@@ -23,6 +23,11 @@
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.1.0" date="2026-12-06">
+      <description>
+        <p>Legacy PHP support, local runtime import, and UI improvements.</p>
+      </description>
+    </release>
     <release version="1.0.0" date="2026-12-06">
       <description>
         <p>Initial v1 release of Phlox.</p>
