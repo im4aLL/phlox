@@ -34,11 +34,12 @@ jobs:
           set ftp:ssl-allow yes
           set ftp:ssl-protect-data yes
           set ssl:verify-certificate no
+          lcd ./web
           mirror --reverse --delete --no-perms --verbose \
             --exclude-glob .git* \
             --exclude-glob .DS_Store \
             --exclude-glob .htaccess \
             --exclude-glob .well-known/ \
-            ./web ./
+            . .
           bye
           EOF
