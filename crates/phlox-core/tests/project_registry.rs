@@ -85,6 +85,9 @@ fn crud_persists_across_reopened_database() {
                 root_path: project_dir.clone(),
                 public_subfolder: detect_public_subfolder(&project_dir),
                 php_version: php_first.clone(),
+                db_engine: None,
+                db_version: None,
+                db_name: None,
             })
             .expect("add project");
 
@@ -122,6 +125,9 @@ fn crud_persists_across_reopened_database() {
                     root_path: updated_dir.clone(),
                     public_subfolder: Some("/web/".to_string()),
                     php_version: php_second.clone(),
+                    db_engine: None,
+                    db_version: None,
+                    db_name: None,
                 },
             )
             .expect("update project");
@@ -208,6 +214,9 @@ fn removing_project_never_deletes_files_on_disk() {
             root_path: project_dir.clone(),
             public_subfolder: Some("public".to_string()),
             php_version,
+            db_engine: None,
+            db_version: None,
+            db_name: None,
         })
         .expect("add project");
 
@@ -244,6 +253,9 @@ fn rejects_duplicate_and_invalid_paths_subfolders_and_php_versions() {
             root_path: temp.path().join("does-not-exist"),
             public_subfolder: None,
             php_version: valid_php.clone(),
+            db_engine: None,
+            db_version: None,
+            db_name: None,
         })
         .expect_err("missing path should fail");
     assert!(matches!(err, RegistryError::InvalidRootPath { .. }));
@@ -257,6 +269,9 @@ fn rejects_duplicate_and_invalid_paths_subfolders_and_php_versions() {
             root_path: regular_file,
             public_subfolder: None,
             php_version: valid_php.clone(),
+            db_engine: None,
+            db_version: None,
+            db_name: None,
         })
         .expect_err("file path should fail");
     assert!(matches!(err, RegistryError::InvalidRootPath { .. }));
@@ -270,6 +285,9 @@ fn rejects_duplicate_and_invalid_paths_subfolders_and_php_versions() {
             root_path: dir_a.clone(),
             public_subfolder: None,
             php_version: "5.6.40".to_string(),
+            db_engine: None,
+            db_version: None,
+            db_name: None,
         })
         .expect_err("unsupported PHP version should fail");
     assert!(matches!(err, RegistryError::UnsupportedPhpVersion { .. }));
@@ -283,6 +301,9 @@ fn rejects_duplicate_and_invalid_paths_subfolders_and_php_versions() {
             root_path: dir_a.clone(),
             public_subfolder: Some("../etc".to_string()),
             php_version: valid_php.clone(),
+            db_engine: None,
+            db_version: None,
+            db_name: None,
         })
         .expect_err("traversal subfolder should fail");
     assert!(matches!(err, RegistryError::InvalidPublicSubfolder { .. }));
@@ -296,6 +317,9 @@ fn rejects_duplicate_and_invalid_paths_subfolders_and_php_versions() {
             root_path: dir_a.clone(),
             public_subfolder: None,
             php_version: valid_php.clone(),
+            db_engine: None,
+            db_version: None,
+            db_name: None,
         })
         .expect("add site-a");
 
@@ -307,6 +331,9 @@ fn rejects_duplicate_and_invalid_paths_subfolders_and_php_versions() {
             root_path: dir_b.clone(),
             public_subfolder: None,
             php_version: valid_php.clone(),
+            db_engine: None,
+            db_version: None,
+            db_name: None,
         })
         .expect("add site-b");
 
@@ -319,6 +346,9 @@ fn rejects_duplicate_and_invalid_paths_subfolders_and_php_versions() {
             root_path: dir_a.join("."),
             public_subfolder: None,
             php_version: valid_php.clone(),
+            db_engine: None,
+            db_version: None,
+            db_name: None,
         })
         .expect_err("duplicate path should fail");
     assert!(matches!(err, RegistryError::DuplicateRootPath(_)));
@@ -334,6 +364,9 @@ fn rejects_duplicate_and_invalid_paths_subfolders_and_php_versions() {
                 root_path: dir_a.clone(),
                 public_subfolder: None,
                 php_version: valid_php.clone(),
+                db_engine: None,
+                db_version: None,
+                db_name: None,
             },
         )
         .expect_err("updating to another project's path should fail");
@@ -350,6 +383,9 @@ fn rejects_duplicate_and_invalid_paths_subfolders_and_php_versions() {
                 root_path: dir_a,
                 public_subfolder: None,
                 php_version: valid_php.clone(),
+                db_engine: None,
+                db_version: None,
+                db_name: None,
             },
         )
         .expect_err("empty name should fail");
@@ -366,6 +402,9 @@ fn rejects_duplicate_and_invalid_paths_subfolders_and_php_versions() {
                 root_path: dir_b,
                 public_subfolder: None,
                 php_version: valid_php,
+                db_engine: None,
+                db_version: None,
+                db_name: None,
             },
         )
         .expect_err("missing ID should fail");
@@ -392,6 +431,9 @@ fn disambiguates_slug_and_domain_for_same_folder_name() {
             root_path: first_dir,
             public_subfolder: None,
             php_version: valid_php.clone(),
+            db_engine: None,
+            db_version: None,
+            db_name: None,
         })
         .expect("add first app");
 
@@ -403,6 +445,9 @@ fn disambiguates_slug_and_domain_for_same_folder_name() {
             root_path: second_dir,
             public_subfolder: None,
             php_version: valid_php,
+            db_engine: None,
+            db_version: None,
+            db_name: None,
         })
         .expect("add second app");
 
@@ -435,6 +480,9 @@ fn validates_custom_domains_prevents_duplicates_and_rejects_reserved_domains() {
             root_path: dir_a.clone(),
             public_subfolder: None,
             php_version: valid_php.clone(),
+            db_engine: None,
+            db_version: None,
+            db_name: None,
         })
         .expect_err("pma.test should be rejected");
     assert!(matches!(err, RegistryError::ReservedDomain(ref d) if d == "pma.test"));
@@ -447,6 +495,9 @@ fn validates_custom_domains_prevents_duplicates_and_rejects_reserved_domains() {
             root_path: dir_a.clone(),
             public_subfolder: None,
             php_version: valid_php.clone(),
+            db_engine: None,
+            db_version: None,
+            db_name: None,
         })
         .expect_err("adminer.test should be rejected");
     assert!(matches!(err, RegistryError::ReservedDomain(ref d) if d == "adminer.test"));
@@ -460,6 +511,9 @@ fn validates_custom_domains_prevents_duplicates_and_rejects_reserved_domains() {
             root_path: dir_a.clone(),
             public_subfolder: None,
             php_version: valid_php.clone(),
+            db_engine: None,
+            db_version: None,
+            db_name: None,
         })
         .expect("add custom domain project");
     assert_eq!(first.domain, "api.myapp.test");
@@ -473,6 +527,9 @@ fn validates_custom_domains_prevents_duplicates_and_rejects_reserved_domains() {
             root_path: dir_b.clone(),
             public_subfolder: None,
             php_version: valid_php.clone(),
+            db_engine: None,
+            db_version: None,
+            db_name: None,
         })
         .expect_err("duplicate domain on add should fail");
     assert!(matches!(err, RegistryError::DuplicateDomain(ref d) if d == "api.myapp.test"));
@@ -486,6 +543,9 @@ fn validates_custom_domains_prevents_duplicates_and_rejects_reserved_domains() {
             root_path: dir_b.clone(),
             public_subfolder: None,
             php_version: valid_php.clone(),
+            db_engine: None,
+            db_version: None,
+            db_name: None,
         })
         .expect("add custom TLD project");
     assert_eq!(second.domain, "portal.local");
@@ -501,6 +561,9 @@ fn validates_custom_domains_prevents_duplicates_and_rejects_reserved_domains() {
                 root_path: dir_b.clone(),
                 public_subfolder: None,
                 php_version: valid_php.clone(),
+                db_engine: None,
+                db_version: None,
+                db_name: None,
             },
         )
         .expect_err("duplicate domain on update should fail");
@@ -517,6 +580,9 @@ fn validates_custom_domains_prevents_duplicates_and_rejects_reserved_domains() {
                 root_path: dir_b,
                 public_subfolder: None,
                 php_version: valid_php.clone(),
+                db_engine: None,
+                db_version: None,
+                db_name: None,
             },
         )
         .expect("update domain to portal.dev");
@@ -531,6 +597,9 @@ fn validates_custom_domains_prevents_duplicates_and_rejects_reserved_domains() {
             root_path: dir_pma,
             public_subfolder: None,
             php_version: valid_php,
+            db_engine: None,
+            db_version: None,
+            db_name: None,
         })
         .expect("auto-allocate non-reserved domain for pma folder");
     assert_ne!(pma_folder.domain, "pma.test");
@@ -560,6 +629,9 @@ fn persists_and_toggles_project_protocol_across_reopened_database() {
                 root_path: secure_dir.clone(),
                 public_subfolder: None,
                 php_version: valid_php.clone(),
+                db_engine: None,
+                db_version: None,
+                db_name: None,
             })
             .expect("add HTTPS project");
         assert_eq!(secure.protocol, "https");
@@ -574,6 +646,9 @@ fn persists_and_toggles_project_protocol_across_reopened_database() {
                 root_path: plain_dir.clone(),
                 public_subfolder: None,
                 php_version: valid_php.clone(),
+                db_engine: None,
+                db_version: None,
+                db_name: None,
             })
             .expect_err("invalid protocol should fail");
         assert!(matches!(err, RegistryError::InvalidProtocol(_)));
@@ -587,6 +662,9 @@ fn persists_and_toggles_project_protocol_across_reopened_database() {
                 root_path: plain_dir,
                 public_subfolder: None,
                 php_version: valid_php,
+                db_engine: None,
+                db_version: None,
+                db_name: None,
             })
             .expect("add default HTTP project");
         assert_eq!(plain.protocol, "http");
@@ -625,4 +703,269 @@ fn persists_and_toggles_project_protocol_across_reopened_database() {
 
     assert_eq!(secure_after.protocol, "http");
     assert_eq!(plain_after.protocol, "https");
+}
+
+#[test]
+fn persists_project_db_config_and_validates_versions_across_reopen() {
+    let temp = TempDir::new("db-config");
+    let db_path = temp.path().join("phlox.db");
+    let mysql_dir = temp.path().join("my-laravel-shop");
+    let mariadb_dir = temp.path().join("maria-blog");
+    let sqlite_dir = temp.path().join("sqlite-app");
+
+    fs::create_dir_all(&mysql_dir).expect("create mysql_dir");
+    fs::create_dir_all(&mariadb_dir).expect("create mariadb_dir");
+    fs::create_dir_all(&sqlite_dir).expect("create sqlite_dir");
+
+    let (mysql_id, mariadb_id) = {
+        let registry =
+            ProjectRegistry::open_with_target(&db_path, "linux-x86_64").expect("open registry");
+        let valid_php = default_php_version(&registry);
+
+        // MySQL project derives db_name cleanly from slug.
+        let mysql_proj = registry
+            .add_project(NewProject {
+                name: Some("My Laravel Shop".to_string()),
+                domain: None,
+                protocol: None,
+                root_path: mysql_dir.clone(),
+                public_subfolder: None,
+                php_version: valid_php.clone(),
+                db_engine: Some("mysql".to_string()),
+                db_version: Some("8.4.13.1".to_string()),
+                db_name: None,
+            })
+            .expect("add mysql project");
+
+        assert_eq!(mysql_proj.db_engine.as_deref(), Some("mysql"));
+        assert_eq!(mysql_proj.db_version.as_deref(), Some("8.4.13.1"));
+        assert_eq!(mysql_proj.db_name.as_deref(), Some("my_laravel_shop"));
+
+        // MariaDB project on linux-x86_64 with custom db_name.
+        let mariadb_proj = registry
+            .add_project(NewProject {
+                name: Some("Maria Blog".to_string()),
+                domain: None,
+                protocol: None,
+                root_path: mariadb_dir.clone(),
+                public_subfolder: None,
+                php_version: valid_php.clone(),
+                db_engine: Some("MariaDB".to_string()),
+                db_version: Some("11.8.10".to_string()),
+                db_name: Some("custom_maria_db".to_string()),
+            })
+            .expect("add mariadb project");
+
+        assert_eq!(mariadb_proj.db_engine.as_deref(), Some("mariadb"));
+        assert_eq!(mariadb_proj.db_version.as_deref(), Some("11.8.10"));
+        assert_eq!(mariadb_proj.db_name.as_deref(), Some("custom_maria_db"));
+
+        // SQLite / None normalizes to (None, None, None).
+        let sqlite_proj = registry
+            .add_project(NewProject {
+                name: Some("SQLite App".to_string()),
+                domain: None,
+                protocol: None,
+                root_path: sqlite_dir.clone(),
+                public_subfolder: None,
+                php_version: valid_php.clone(),
+                db_engine: Some("sqlite".to_string()),
+                db_version: None,
+                db_name: None,
+            })
+            .expect("add sqlite project");
+
+        assert_eq!(sqlite_proj.db_engine, None);
+        assert_eq!(sqlite_proj.db_version, None);
+        assert_eq!(sqlite_proj.db_name, None);
+
+        // Missing db_version for managed engine is rejected.
+        let err = registry
+            .update_project(
+                sqlite_proj.id,
+                UpdateProject {
+                    name: sqlite_proj.name.clone(),
+                    domain: sqlite_proj.domain.clone(),
+                    protocol: sqlite_proj.protocol.clone(),
+                    root_path: sqlite_dir.clone(),
+                    public_subfolder: None,
+                    php_version: valid_php.clone(),
+                    db_engine: Some("mysql".to_string()),
+                    db_version: None,
+                    db_name: None,
+                },
+            )
+            .expect_err("missing db_version should fail");
+        assert!(matches!(err, RegistryError::MissingDbVersion(_)));
+
+        // Unsupported MySQL version is rejected.
+        let err = registry
+            .update_project(
+                sqlite_proj.id,
+                UpdateProject {
+                    name: sqlite_proj.name,
+                    domain: sqlite_proj.domain,
+                    protocol: sqlite_proj.protocol,
+                    root_path: sqlite_dir,
+                    public_subfolder: None,
+                    php_version: valid_php,
+                    db_engine: Some("mysql".to_string()),
+                    db_version: Some("5.5.0".to_string()),
+                    db_name: None,
+                },
+            )
+            .expect_err("unsupported mysql version should fail");
+        assert!(matches!(err, RegistryError::UnsupportedDbVersion { .. }));
+
+        (mysql_proj.id, mariadb_proj.id)
+    };
+
+    // Reopen database and confirm DB fields survived.
+    let reopened =
+        ProjectRegistry::open_with_target(&db_path, "linux-x86_64").expect("reopen registry");
+    let mysql_after = reopened
+        .get_project(mysql_id)
+        .expect("get mysql")
+        .expect("mysql exists");
+    let mariadb_after = reopened
+        .get_project(mariadb_id)
+        .expect("get mariadb")
+        .expect("mariadb exists");
+
+    assert_eq!(mysql_after.db_engine.as_deref(), Some("mysql"));
+    assert_eq!(mysql_after.db_version.as_deref(), Some("8.4.13.1"));
+    assert_eq!(mysql_after.db_name.as_deref(), Some("my_laravel_shop"));
+    assert_eq!(mariadb_after.db_engine.as_deref(), Some("mariadb"));
+    assert_eq!(mariadb_after.db_version.as_deref(), Some("11.8.10"));
+    assert_eq!(mariadb_after.db_name.as_deref(), Some("custom_maria_db"));
+}
+
+#[test]
+fn persistent_db_port_allocation_avoids_3306_and_survives_reopen() {
+    let temp = TempDir::new("db-ports");
+    let db_path = temp.path().join("phlox.db");
+
+    let (port_84, port_80, port_maria, port_pg) = {
+        let registry = ProjectRegistry::open(&db_path).expect("open registry");
+
+        let p84 = registry
+            .get_or_allocate_db_port("mysql", "8.4.13.1")
+            .expect("allocate mysql 8.4 port");
+        let p80 = registry
+            .get_or_allocate_db_port("mysql", "8.0.46")
+            .expect("allocate mysql 8.0 port");
+        let pmaria = registry
+            .get_or_allocate_db_port("mariadb", "11.8.10")
+            .expect("allocate mariadb 11.8 port");
+        let ppg = registry
+            .get_or_allocate_db_port("postgresql", "18.7.0")
+            .expect("allocate postgres 18.7 port");
+
+        // Never collide with host MySQL (3306), MySQL X (33060), or host PostgreSQL (5432).
+        for port in [p84, p80, pmaria, ppg] {
+            assert_ne!(port, 3306);
+            assert_ne!(port, 33060);
+            assert_ne!(port, 5432);
+            assert!(port > 0);
+        }
+
+        // All allocated ports must be distinct.
+        assert_ne!(p84, p80);
+        assert_ne!(p84, pmaria);
+        assert_ne!(p80, pmaria);
+        assert_ne!(p84, ppg);
+
+        // Idempotent within same connection.
+        assert_eq!(
+            registry
+                .get_or_allocate_db_port("mysql", "8.4.13.1")
+                .expect("re-read mysql 8.4 port"),
+            p84
+        );
+
+        (p84, p80, pmaria, ppg)
+    };
+
+    // Reopen SQLite DB (simulating Phlox restart) and verify ports remain unchanged.
+    let reopened = ProjectRegistry::open(&db_path).expect("reopen registry");
+
+    assert_eq!(
+        reopened
+            .get_or_allocate_db_port("mysql", "8.4.13.1")
+            .expect("reopen mysql 8.4 port"),
+        port_84
+    );
+    assert_eq!(
+        reopened
+            .get_or_allocate_db_port("mysql", "8.0.46")
+            .expect("reopen mysql 8.0 port"),
+        port_80
+    );
+    assert_eq!(
+        reopened
+            .get_or_allocate_db_port("mariadb", "11.8.10")
+            .expect("reopen mariadb 11.8 port"),
+        port_maria
+    );
+    assert_eq!(
+        reopened
+            .get_or_allocate_db_port("postgresql", "18.7.0")
+            .expect("reopen postgres 18.7 port"),
+        port_pg
+    );
+
+    let instances = reopened.list_db_instances().expect("list db instances");
+    assert_eq!(instances.len(), 4);
+}
+
+#[test]
+fn migrates_v1_database_without_db_name_or_database_instances() {
+    let temp = TempDir::new("v1-migration");
+    let db_path = temp.path().join("phlox.db");
+    let site_dir = temp.path().join("legacy-site");
+    fs::create_dir_all(&site_dir).expect("create site_dir");
+    let canonical = fs::canonicalize(&site_dir).expect("canonicalize site_dir");
+
+    // Seed a v1 SQLite database lacking `db_name` and `database_instances`.
+    {
+        let conn = rusqlite::Connection::open(&db_path).expect("open raw sqlite");
+        conn.execute_batch(
+            "CREATE TABLE projects (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                slug TEXT NOT NULL UNIQUE,
+                domain TEXT NOT NULL UNIQUE,
+                protocol TEXT NOT NULL DEFAULT 'http',
+                root_path TEXT NOT NULL UNIQUE,
+                public_subfolder TEXT,
+                php_version TEXT NOT NULL,
+                db_engine TEXT,
+                db_version TEXT,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+            PRAGMA user_version = 1;",
+        )
+        .expect("create v1 schema");
+
+        conn.execute(
+            "INSERT INTO projects (
+                name, slug, domain, protocol, root_path, public_subfolder,
+                php_version, db_engine, db_version, created_at, updated_at
+            ) VALUES ('Legacy', 'legacy', 'legacy.test', 'http', ?1, NULL, '8.4.23', NULL, NULL, 100, 100)",
+            rusqlite::params![canonical.to_str().unwrap()],
+        )
+        .expect("insert v1 project");
+    }
+
+    let registry = ProjectRegistry::open(&db_path).expect("open migrated registry");
+    let projects = registry.list_projects().expect("list migrated projects");
+    assert_eq!(projects.len(), 1);
+    assert_eq!(projects[0].slug, "legacy");
+    assert_eq!(projects[0].db_name, None);
+
+    let port = registry
+        .get_or_allocate_db_port("mysql", "8.4.13.1")
+        .expect("allocate port on migrated db");
+    assert_ne!(port, 3306);
 }

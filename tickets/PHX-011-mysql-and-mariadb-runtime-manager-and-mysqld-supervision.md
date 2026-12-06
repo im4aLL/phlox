@@ -1,6 +1,6 @@
 # PHX-011 - MySQL & MariaDB Runtime Manager & `mysqld` Supervision
 
-- **Status:** `Todo`
+- **Status:** `Done`
 - **Milestone:** Milestone 3 - Managed Databases & Web UIs
 
 ## Summary

@@ -30,8 +30,80 @@ const MAX_DOMAIN_LEN: usize = 253;
 /// Maximum allowed length of a single DNS label (RFC 1035).
 const MAX_DOMAIN_LABEL_LEN: usize = 63;
 
+/// Maximum allowed length of a MySQL, MariaDB, or PostgreSQL database identifier.
+const MAX_DB_NAME_LEN: usize = 64;
+
+/// Fallback database name when a project slug has no usable identifier characters.
+const FALLBACK_DB_NAME: &str = "phlox_db";
+
 /// Fallback project name and slug when a directory name has no usable characters.
 const FALLBACK_PROJECT_NAME: &str = "project";
+
+/// Managed database engine supported by Phlox projects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DbEngine {
+    /// MySQL Community Server (`mysqld`).
+    Mysql,
+    /// MariaDB Server (`mariadbd`).
+    Mariadb,
+    /// PostgreSQL Server (`postgres`).
+    Postgresql,
+}
+
+impl DbEngine {
+    /// Returns the canonical lowercase string stored in SQLite and used in runtime paths.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Mysql => "mysql",
+            Self::Mariadb => "mariadb",
+            Self::Postgresql => "postgresql",
+        }
+    }
+
+    /// Returns a human-readable label for UI display.
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Mysql => "MySQL",
+            Self::Mariadb => "MariaDB",
+            Self::Postgresql => "PostgreSQL",
+        }
+    }
+
+    /// Returns `true` if this engine speaks the MySQL protocol and uses `mysqld`/`mariadbd`.
+    pub fn is_mysql_family(self) -> bool {
+        matches!(self, Self::Mysql | Self::Mariadb)
+    }
+
+    /// Returns the conventional host default port that Phlox must never collide with.
+    pub fn default_host_port(self) -> u16 {
+        match self {
+            Self::Mysql | Self::Mariadb => 3306,
+            Self::Postgresql => 5432,
+        }
+    }
+}
+
+impl std::fmt::Display for DbEngine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Persisted port allocation for a shared `(engine, version)` database instance.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DatabaseInstance {
+    /// Canonical lowercase database engine name (`"mysql"`, `"mariadb"`, `"postgresql"`).
+    pub engine: String,
+    /// Database runtime version string (e.g. `"8.4.13.1"`).
+    pub version: String,
+    /// Persisted loopback TCP port allocated for this instance (never `3306` or `5432`).
+    pub port: u16,
+    /// Creation timestamp in Unix epoch seconds (UTC).
+    pub created_at: i64,
+    /// Last modification timestamp in Unix epoch seconds (UTC).
+    pub updated_at: i64,
+}
 
 /// Candidate document-root subfolders auto-detected in priority order.
 const AUTO_DETECT_SUBFOLDERS: [&str; 2] = ["public", "web"];
@@ -55,10 +127,12 @@ pub struct Project {
     pub public_subfolder: Option<String>,
     /// Configured PHP version string from the runtime catalog (e.g. `"8.4.23"`).
     pub php_version: String,
-    /// Optional database engine identifier reserved for future database management.
+    /// Optional database engine identifier (`"mysql"`, `"mariadb"`, `"postgresql"`, or `None` for None/SQLite).
     pub db_engine: Option<String>,
-    /// Optional database version string reserved for future database management.
+    /// Optional database version string from the runtime catalog (e.g. `"8.4.13.1"`).
     pub db_version: Option<String>,
+    /// Optional database name derived from the project slug (e.g. `"my_app"`).
+    pub db_name: Option<String>,
     /// Creation timestamp in Unix epoch seconds (UTC).
     pub created_at: i64,
     /// Last modification timestamp in Unix epoch seconds (UTC).
@@ -83,6 +157,27 @@ impl Project {
     pub fn is_https(&self) -> bool {
         self.protocol.eq_ignore_ascii_case(PROTOCOL_HTTPS)
     }
+
+    /// Parses the configured [`DbEngine`], returning `None` for `None`/SQLite projects.
+    pub fn parsed_db_engine(&self) -> Option<DbEngine> {
+        normalize_db_engine(self.db_engine.as_deref()).ok().flatten()
+    }
+
+    /// Returns the effective database name for managed database projects, falling back to
+    /// [`derive_db_name`] when `db_name` is not explicitly stored.
+    pub fn effective_db_name(&self) -> Option<String> {
+        self.parsed_db_engine()?;
+
+        match self
+            .db_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+        {
+            Some(name) => Some(name.to_string()),
+            None => Some(derive_db_name(&self.slug)),
+        }
+    }
 }
 
 /// Input payload for adding a new project to the registry.
@@ -100,6 +195,12 @@ pub struct NewProject {
     pub public_subfolder: Option<String>,
     /// Required PHP version string bounded by the catalog for the target platform.
     pub php_version: String,
+    /// Optional database engine (`"mysql"`, `"mariadb"`, `"postgresql"`, or `None`/`"sqlite"`).
+    pub db_engine: Option<String>,
+    /// Optional database version string (required when `db_engine` is a managed engine).
+    pub db_version: Option<String>,
+    /// Optional database name; defaults to [`derive_db_name`] from the project slug when omitted.
+    pub db_name: Option<String>,
 }
 
 /// Input payload for updating an existing project's editable fields.
@@ -117,6 +218,12 @@ pub struct UpdateProject {
     pub public_subfolder: Option<String>,
     /// Updated PHP version string bounded by the catalog for the target platform.
     pub php_version: String,
+    /// Updated optional database engine (`"mysql"`, `"mariadb"`, `"postgresql"`, or `None`/`"sqlite"`).
+    pub db_engine: Option<String>,
+    /// Updated optional database version string (required when `db_engine` is a managed engine).
+    pub db_version: Option<String>,
+    /// Updated optional database name; defaults to [`derive_db_name`] from the project slug when omitted.
+    pub db_name: Option<String>,
 }
 
 /// Errors returned by project validation and SQLite registry operations.
@@ -190,6 +297,45 @@ pub enum RegistryError {
     #[error("invalid protocol `{0}`: expected `http` or `https`")]
     InvalidProtocol(String),
 
+    /// The supplied database engine is not recognized.
+    #[error("invalid database engine `{0}`: expected `none`, `sqlite`, `mysql`, `mariadb`, or `postgresql`")]
+    InvalidDbEngine(String),
+
+    /// A managed database engine was selected without specifying a version.
+    #[error("database version is required when database engine `{0}` is selected")]
+    MissingDbVersion(String),
+
+    /// The requested database version is unavailable in the runtime catalog for the target platform.
+    #[error("{engine} version `{version}` is not available for target `{target}`")]
+    UnsupportedDbVersion {
+        /// Database engine identifier.
+        engine: String,
+        /// Requested database version string.
+        version: String,
+        /// Target platform identifier.
+        target: String,
+    },
+
+    /// The supplied database name failed identifier validation.
+    #[error("invalid database name `{name}`: {reason}")]
+    InvalidDbName {
+        /// Raw database name provided by the caller.
+        name: String,
+        /// Human-readable explanation of why the name was rejected.
+        reason: String,
+    },
+
+    /// Allocating a free loopback TCP port for a database instance failed.
+    #[error("failed to allocate free TCP port for {engine} {version}: {reason}")]
+    PortAllocationFailed {
+        /// Database engine identifier.
+        engine: String,
+        /// Database version string.
+        version: String,
+        /// Failure detail.
+        reason: String,
+    },
+
     /// No project exists with the specified ID.
     #[error("project with id {0} was not found")]
     ProjectNotFound(i64),
@@ -251,6 +397,118 @@ pub fn slugify(input: &str) -> String {
 /// Builds the default local `.test` domain for a project slug.
 pub fn default_domain_for_slug(slug: &str) -> String {
     format!("{slug}.{DEFAULT_LOCAL_TLD}")
+}
+
+/// Normalizes an optional database engine string into an optional [`DbEngine`].
+///
+/// `None`, empty strings, `"none"`, and `"sqlite"` normalize to `Ok(None)` because SQLite
+/// requires no managed background server.
+///
+/// # Errors
+///
+/// Returns [`RegistryError::InvalidDbEngine`] for unrecognized engine identifiers.
+pub fn normalize_db_engine(raw: Option<&str>) -> Result<Option<DbEngine>, RegistryError> {
+    let Some(value) = raw else {
+        return Ok(None);
+    };
+
+    let normalized = value.trim().to_ascii_lowercase();
+
+    match normalized.as_str() {
+        "" | "none" | "sqlite" => Ok(None),
+        "mysql" => Ok(Some(DbEngine::Mysql)),
+        "mariadb" => Ok(Some(DbEngine::Mariadb)),
+        "postgresql" | "postgres" => Ok(Some(DbEngine::Postgresql)),
+        _ => Err(RegistryError::InvalidDbEngine(value.to_string())),
+    }
+}
+
+/// Derives a safe, lowercase SQL identifier for a project's database from its `slug`.
+///
+/// Replaces hyphens and punctuation with underscores, ensures the identifier does not begin
+/// with a digit, and truncates to 64 characters for MySQL, MariaDB, and PostgreSQL compatibility.
+pub fn derive_db_name(slug: &str) -> String {
+    let mut name = String::with_capacity(slug.len());
+    let mut last_was_underscore = true;
+
+    for ch in slug.chars() {
+        if ch.is_ascii_alphanumeric() {
+            name.push(ch.to_ascii_lowercase());
+            last_was_underscore = false;
+        } else if !last_was_underscore {
+            name.push('_');
+            last_was_underscore = true;
+        }
+    }
+
+    while name.ends_with('_') {
+        name.pop();
+    }
+
+    if name.is_empty() {
+        return FALLBACK_DB_NAME.to_string();
+    }
+
+    if name.as_bytes()[0].is_ascii_digit() {
+        name.insert_str(0, "db_");
+    }
+
+    if name.len() > MAX_DB_NAME_LEN {
+        name.truncate(MAX_DB_NAME_LEN);
+        while name.ends_with('_') {
+            name.pop();
+        }
+    }
+
+    if name.is_empty() {
+        return FALLBACK_DB_NAME.to_string();
+    }
+
+    name
+}
+
+/// Validates and normalizes an explicit database identifier.
+///
+/// # Errors
+///
+/// Returns [`RegistryError::InvalidDbName`] if the name is empty, exceeds 64 characters,
+/// begins with a digit, or contains characters outside `[a-z0-9_]`.
+pub fn normalize_db_name(raw: &str) -> Result<String, RegistryError> {
+    let normalized = raw.trim().to_ascii_lowercase();
+
+    if normalized.is_empty() {
+        return Err(RegistryError::InvalidDbName {
+            name: raw.to_string(),
+            reason: "database name must not be empty".to_string(),
+        });
+    }
+
+    if normalized.len() > MAX_DB_NAME_LEN {
+        return Err(RegistryError::InvalidDbName {
+            name: raw.to_string(),
+            reason: format!("database name must be at most {MAX_DB_NAME_LEN} characters"),
+        });
+    }
+
+    if normalized.as_bytes()[0].is_ascii_digit() {
+        return Err(RegistryError::InvalidDbName {
+            name: raw.to_string(),
+            reason: "database name must start with a letter or underscore".to_string(),
+        });
+    }
+
+    if !normalized
+        .chars()
+        .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_')
+    {
+        return Err(RegistryError::InvalidDbName {
+            name: raw.to_string(),
+            reason: "database name may only contain ASCII letters, digits, and underscores"
+                .to_string(),
+        });
+    }
+
+    Ok(normalized)
 }
 
 /// Returns `true` if `domain` matches a built-in Phlox reserved domain (e.g. `pma.test`).
@@ -617,5 +875,40 @@ mod tests {
             normalize_protocol(""),
             Err(RegistryError::InvalidProtocol(_))
         ));
+    }
+
+    #[test]
+    fn normalizes_db_engines_and_derives_safe_db_names() {
+        assert_eq!(normalize_db_engine(None).unwrap(), None);
+        assert_eq!(normalize_db_engine(Some("")).unwrap(), None);
+        assert_eq!(normalize_db_engine(Some("none")).unwrap(), None);
+        assert_eq!(normalize_db_engine(Some("SQLite")).unwrap(), None);
+        assert_eq!(normalize_db_engine(Some("MySQL")).unwrap(), Some(DbEngine::Mysql));
+        assert_eq!(
+            normalize_db_engine(Some("mariadb")).unwrap(),
+            Some(DbEngine::Mariadb)
+        );
+        assert_eq!(
+            normalize_db_engine(Some("postgres")).unwrap(),
+            Some(DbEngine::Postgresql)
+        );
+        assert_eq!(
+            normalize_db_engine(Some("PostgreSQL")).unwrap(),
+            Some(DbEngine::Postgresql)
+        );
+        assert!(matches!(
+            normalize_db_engine(Some("oracle")),
+            Err(RegistryError::InvalidDbEngine(_))
+        ));
+
+        assert_eq!(derive_db_name("my-laravel-app"), "my_laravel_app");
+        assert_eq!(derive_db_name("123-shop"), "db_123_shop");
+        assert_eq!(derive_db_name("---"), "phlox_db");
+        assert_eq!(derive_db_name(&"a".repeat(80)).len(), 64);
+
+        assert_eq!(normalize_db_name("  My_App_2 ").unwrap(), "my_app_2");
+        assert!(normalize_db_name("123abc").is_err());
+        assert!(normalize_db_name("bad-name").is_err());
+        assert!(normalize_db_name("bad;drop").is_err());
     }
 }

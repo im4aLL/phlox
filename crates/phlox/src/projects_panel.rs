@@ -818,19 +818,29 @@ impl ProjectsPanel {
                     root_path,
                     public_subfolder,
                     php_version: form.php_version.clone(),
+                    db_engine: None,
+                    db_version: None,
+                    db_name: None,
                 })
             }
-            FormMode::Edit { project_id } => registry.update_project(
-                project_id,
-                UpdateProject {
-                    name: form.name.clone(),
-                    domain: form.domain.clone(),
-                    protocol: form.protocol.clone(),
-                    root_path,
-                    public_subfolder,
-                    php_version: form.php_version.clone(),
-                },
-            ),
+            FormMode::Edit { project_id } => {
+                let existing = self.projects.iter().find(|project| project.id == project_id);
+
+                registry.update_project(
+                    project_id,
+                    UpdateProject {
+                        name: form.name.clone(),
+                        domain: form.domain.clone(),
+                        protocol: form.protocol.clone(),
+                        root_path,
+                        public_subfolder,
+                        php_version: form.php_version.clone(),
+                        db_engine: existing.and_then(|project| project.db_engine.clone()),
+                        db_version: existing.and_then(|project| project.db_version.clone()),
+                        db_name: existing.and_then(|project| project.db_name.clone()),
+                    },
+                )
+            }
         };
 
         match result {

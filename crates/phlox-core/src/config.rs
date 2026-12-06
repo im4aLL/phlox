@@ -65,6 +65,9 @@ pub struct ApacheVhostConfig {
     pub document_root: PathBuf,
     /// Unix domain socket path of the shared `php-fpm` master for this project's PHP version.
     pub php_fpm_socket: PathBuf,
+    /// Optional MySQL/MariaDB Unix socket path bound via FastCGI `PHP_VALUE` so `localhost`
+    /// connections target this project's configured database version even when PHP is shared.
+    pub mysql_socket: Option<PathBuf>,
 }
 
 /// Input parameters for rendering the managed Apache `httpd.conf`.
@@ -290,6 +293,15 @@ pub fn render_httpd_conf(config: &ApacheHttpdConfig) -> String {
         let _ = writeln!(out, "    </Directory>");
         let _ = writeln!(out, "    <FilesMatch \\.php$>");
         let _ = writeln!(out, "        SetHandler {fcgi_handler}");
+
+        if let Some(mysql_socket) = &vhost.mysql_socket {
+            let escaped_socket = escape_apache_value(&mysql_socket.display().to_string());
+            let _ = writeln!(
+                out,
+                "        ProxyFCGISetEnvIf \"true\" PHP_VALUE \"mysqli.default_socket={escaped_socket}\\npdo_mysql.default_socket={escaped_socket}\""
+            );
+        }
+
         let _ = writeln!(out, "    </FilesMatch>");
         let _ = writeln!(out, "    ErrorLog {}", quote_apache_path(&vhost_error_log));
         let _ = writeln!(out, "</VirtualHost>");
@@ -581,12 +593,14 @@ mod tests {
                     domain: "blog.test".to_string(),
                     document_root: PathBuf::from("/Users/dev/sites/blog/public"),
                     php_fpm_socket: PathBuf::from("/tmp/phlox/run/php-fpm-8.4.23.sock"),
+                    mysql_socket: None,
                 },
                 ApacheVhostConfig {
                     slug: "legacy".to_string(),
                     domain: "legacy.test".to_string(),
                     document_root: PathBuf::from("/Users/dev/sites/legacy"),
                     php_fpm_socket: PathBuf::from("/tmp/phlox/run/php-fpm-8.2.32.sock"),
+                    mysql_socket: None,
                 },
             ],
             modules: None,
@@ -605,6 +619,59 @@ mod tests {
         assert!(conf.contains(
             "SetHandler \"proxy:unix:/tmp/phlox/run/php-fpm-8.2.32.sock|fcgi://localhost/\""
         ));
+        assert!(!conf.contains("PHP_VALUE"));
+    }
+
+    #[test]
+    fn renders_per_project_fastcgi_php_value_mysql_socket_on_shared_php() {
+        let shared_php_socket = PathBuf::from("/tmp/phlox/run/php-fpm-8.4.23.sock");
+        let conf = render_httpd_conf(&ApacheHttpdConfig {
+            server_root: PathBuf::from("/opt/phlox/runtimes/httpd/2.4.43"),
+            listen_port: 18080,
+            pid_path: PathBuf::from("/tmp/phlox/run/httpd.pid"),
+            run_dir: PathBuf::from("/tmp/phlox/run"),
+            logs_dir: PathBuf::from("/tmp/phlox/logs"),
+            vhosts: vec![
+                ApacheVhostConfig {
+                    slug: "app-mysql84".to_string(),
+                    domain: "app84.test".to_string(),
+                    document_root: PathBuf::from("/Users/dev/sites/app84/public"),
+                    php_fpm_socket: shared_php_socket.clone(),
+                    mysql_socket: Some(PathBuf::from("/tmp/phlox/run/mysql-8.4.13.1.sock")),
+                },
+                ApacheVhostConfig {
+                    slug: "app-mysql80".to_string(),
+                    domain: "app80.test".to_string(),
+                    document_root: PathBuf::from("/Users/dev/sites/app80/public"),
+                    php_fpm_socket: shared_php_socket.clone(),
+                    mysql_socket: Some(PathBuf::from("/tmp/phlox/run/mysql-8.0.46.sock")),
+                },
+                ApacheVhostConfig {
+                    slug: "app-sqlite".to_string(),
+                    domain: "sqlite.test".to_string(),
+                    document_root: PathBuf::from("/Users/dev/sites/sqlite"),
+                    php_fpm_socket: shared_php_socket,
+                    mysql_socket: None,
+                },
+            ],
+            modules: None,
+        });
+
+        let vhosts: Vec<&str> = conf.split("<VirtualHost 127.0.0.1:18080>").skip(1).collect();
+        assert_eq!(vhosts.len(), 3);
+
+        assert!(vhosts[0].contains("ServerName app84.test"));
+        assert!(vhosts[0].contains(
+            "ProxyFCGISetEnvIf \"true\" PHP_VALUE \"mysqli.default_socket=/tmp/phlox/run/mysql-8.4.13.1.sock\\npdo_mysql.default_socket=/tmp/phlox/run/mysql-8.4.13.1.sock\""
+        ));
+
+        assert!(vhosts[1].contains("ServerName app80.test"));
+        assert!(vhosts[1].contains(
+            "ProxyFCGISetEnvIf \"true\" PHP_VALUE \"mysqli.default_socket=/tmp/phlox/run/mysql-8.0.46.sock\\npdo_mysql.default_socket=/tmp/phlox/run/mysql-8.0.46.sock\""
+        ));
+
+        assert!(vhosts[2].contains("ServerName sqlite.test"));
+        assert!(!vhosts[2].contains("PHP_VALUE"));
     }
 
     #[test]

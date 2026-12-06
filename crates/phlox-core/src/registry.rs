@@ -1,5 +1,7 @@
 //! SQLite-backed project registry (`~/.phlox/phlox.db`) and CRUD operations.
 
+use std::collections::BTreeSet;
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -8,22 +10,32 @@ use rusqlite::{params, Connection, OptionalExtension, Row};
 use crate::catalog::{current_target, RuntimeCatalog};
 use crate::paths::{ensure_parent_dir, resolve_db_path};
 use crate::project::{
-    canonicalize_root_path, default_domain_for_slug, default_project_name, is_reserved_domain,
-    normalize_domain, normalize_protocol, normalize_public_subfolder, slugify, NewProject, Project,
-    RegistryError, UpdateProject, DEFAULT_PROTOCOL, PROTOCOL_HTTP, PROTOCOL_HTTPS,
+    canonicalize_root_path, default_domain_for_slug, default_project_name, derive_db_name,
+    is_reserved_domain, normalize_db_engine, normalize_db_name, normalize_domain,
+    normalize_protocol, normalize_public_subfolder, slugify, DatabaseInstance, DbEngine,
+    NewProject, Project, RegistryError, UpdateProject, DEFAULT_PROTOCOL, PROTOCOL_HTTP,
+    PROTOCOL_HTTPS,
 };
 
 /// Current SQLite schema version stored in `PRAGMA user_version`.
-const SCHEMA_VERSION: u32 = 1;
+const SCHEMA_VERSION: u32 = 2;
 
 /// Busy timeout applied to SQLite connections so GUI, daemon, and CLI shims coexist safely.
 const SQLITE_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// SQLite-backed registry managing Phlox PHP project definitions.
+/// Well-known host and Phlox service ports that auto-allocated database ports must never use.
+const RESERVED_DB_PORTS: &[u16] = &[80, 443, 2019, 3306, 5432, 18080, 33060, 53535];
+
+/// Maximum attempts when requesting a free non-reserved loopback port from the OS.
+const EPHEMERAL_PORT_MAX_ATTEMPTS: usize = 64;
+
+/// SQLite-backed registry managing Phlox PHP project definitions and database port allocations.
 pub struct ProjectRegistry {
     conn: Connection,
     target: String,
     allowed_php_versions: Vec<String>,
+    allowed_mysql_versions: Vec<String>,
+    allowed_mariadb_versions: Vec<String>,
 }
 
 impl ProjectRegistry {
@@ -82,7 +94,17 @@ impl ProjectRegistry {
         &self.allowed_php_versions
     }
 
-    /// Returns the target platform identifier used to validate PHP versions.
+    /// Returns the catalog MySQL versions available for this registry's target platform.
+    pub fn available_mysql_versions(&self) -> &[String] {
+        &self.allowed_mysql_versions
+    }
+
+    /// Returns the catalog MariaDB versions available for this registry's target platform.
+    pub fn available_mariadb_versions(&self) -> &[String] {
+        &self.allowed_mariadb_versions
+    }
+
+    /// Returns the target platform identifier used to validate runtime versions.
     pub fn target(&self) -> &str {
         &self.target
     }
@@ -95,7 +117,7 @@ impl ProjectRegistry {
     pub fn list_projects(&self) -> Result<Vec<Project>, RegistryError> {
         let mut stmt = self.conn.prepare(
             "SELECT id, name, slug, domain, protocol, root_path, public_subfolder,
-                    php_version, db_engine, db_version, created_at, updated_at
+                    php_version, db_engine, db_version, db_name, created_at, updated_at
              FROM projects
              ORDER BY name COLLATE NOCASE ASC, id ASC",
         )?;
@@ -119,7 +141,7 @@ impl ProjectRegistry {
         self.conn
             .query_row(
                 "SELECT id, name, slug, domain, protocol, root_path, public_subfolder,
-                        php_version, db_engine, db_version, created_at, updated_at
+                        php_version, db_engine, db_version, db_name, created_at, updated_at
                  FROM projects
                  WHERE id = ?1",
                 params![id],
@@ -175,13 +197,20 @@ impl ProjectRegistry {
             }
             None => self.allocate_unique_slug_and_domain(&name)?,
         };
+
+        let (db_engine, db_version, db_name) = self.resolve_db_config(
+            input.db_engine.as_deref(),
+            input.db_version.as_deref(),
+            input.db_name.as_deref(),
+            &slug,
+        )?;
         let now = current_unix_timestamp();
 
         self.conn.execute(
             "INSERT INTO projects (
                 name, slug, domain, protocol, root_path, public_subfolder,
-                php_version, db_engine, db_version, created_at, updated_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, NULL, ?8, ?9)",
+                php_version, db_engine, db_version, db_name, created_at, updated_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
                 name,
                 slug,
@@ -190,6 +219,9 @@ impl ProjectRegistry {
                 root_path_str,
                 public_subfolder,
                 input.php_version,
+                db_engine,
+                db_version,
+                db_name,
                 now,
                 now,
             ],
@@ -208,9 +240,9 @@ impl ProjectRegistry {
     /// Returns [`RegistryError`] if the project does not exist, any field is invalid,
     /// `root_path` collides with another project, or SQLite fails.
     pub fn update_project(&self, id: i64, input: UpdateProject) -> Result<Project, RegistryError> {
-        if self.get_project(id)?.is_none() {
+        let Some(existing) = self.get_project(id)? else {
             return Err(RegistryError::ProjectNotFound(id));
-        }
+        };
 
         let name = input.name.trim();
 
@@ -226,6 +258,12 @@ impl ProjectRegistry {
         self.validate_php_version(&input.php_version)?;
 
         let public_subfolder = normalize_public_subfolder(input.public_subfolder.as_deref())?;
+        let (db_engine, db_version, db_name) = self.resolve_db_config(
+            input.db_engine.as_deref(),
+            input.db_version.as_deref(),
+            input.db_name.as_deref(),
+            &existing.slug,
+        )?;
 
         if self.root_path_exists(&root_path_str, Some(id))? {
             return Err(RegistryError::DuplicateRootPath(canonical_root));
@@ -245,8 +283,11 @@ impl ProjectRegistry {
                  root_path = ?4,
                  public_subfolder = ?5,
                  php_version = ?6,
-                 updated_at = ?7
-             WHERE id = ?8",
+                 db_engine = ?7,
+                 db_version = ?8,
+                 db_name = ?9,
+                 updated_at = ?10
+             WHERE id = ?11",
             params![
                 name,
                 domain,
@@ -254,6 +295,9 @@ impl ProjectRegistry {
                 root_path_str,
                 public_subfolder,
                 input.php_version,
+                db_engine,
+                db_version,
+                db_name,
                 updated_at,
                 id,
             ],
@@ -329,6 +373,108 @@ impl ProjectRegistry {
         Ok(deleted > 0)
     }
 
+    /// Fetches the persisted [`DatabaseInstance`] port allocation for `(engine, version)`, if any.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RegistryError::InvalidDbEngine`] or [`RegistryError::Sqlite`] on failure.
+    pub fn get_db_instance(
+        &self,
+        engine: &str,
+        version: &str,
+    ) -> Result<Option<DatabaseInstance>, RegistryError> {
+        let Some(parsed_engine) = normalize_db_engine(Some(engine))? else {
+            return Err(RegistryError::InvalidDbEngine(engine.to_string()));
+        };
+
+        let trimmed_version = version.trim();
+
+        self.conn
+            .query_row(
+                "SELECT engine, version, port, created_at, updated_at
+                 FROM database_instances
+                 WHERE engine = ?1 AND version = ?2",
+                params![parsed_engine.as_str(), trimmed_version],
+                map_db_instance_row,
+            )
+            .optional()
+            .map_err(RegistryError::from)
+    }
+
+    /// Lists all persisted database instance port allocations ordered by engine and version.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RegistryError::Sqlite`] if the query fails.
+    pub fn list_db_instances(&self) -> Result<Vec<DatabaseInstance>, RegistryError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT engine, version, port, created_at, updated_at
+             FROM database_instances
+             ORDER BY engine ASC, version ASC",
+        )?;
+
+        let rows = stmt.query_map([], map_db_instance_row)?;
+        let mut instances = Vec::new();
+
+        for row in rows {
+            instances.push(row?);
+        }
+
+        Ok(instances)
+    }
+
+    /// Returns the persisted TCP port for `(engine, version)`, allocating and saving a new free
+    /// loopback port on first use.
+    ///
+    /// Allocated ports never collide with host defaults (`3306`, `5432`, `33060`), Phlox web/DNS
+    /// ports, or any other allocated database instance, and remain stable across restarts.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RegistryError`] if `engine` or `version` is invalid, no free port can be bound,
+    /// or SQLite persistence fails.
+    pub fn get_or_allocate_db_port(
+        &self,
+        engine: &str,
+        version: &str,
+    ) -> Result<u16, RegistryError> {
+        let Some(parsed_engine) = normalize_db_engine(Some(engine))? else {
+            return Err(RegistryError::InvalidDbEngine(engine.to_string()));
+        };
+
+        let trimmed_version = version.trim();
+
+        if trimmed_version.is_empty() {
+            return Err(RegistryError::MissingDbVersion(
+                parsed_engine.as_str().to_string(),
+            ));
+        }
+
+        if let Some(existing) = self.get_db_instance(parsed_engine.as_str(), trimmed_version)? {
+            return Ok(existing.port);
+        }
+
+        let allocated_ports = self.allocated_db_ports()?;
+        let port = allocate_free_db_port(parsed_engine, trimmed_version, &allocated_ports)?;
+        let now = current_unix_timestamp();
+
+        self.conn.execute(
+            "INSERT OR IGNORE INTO database_instances (engine, version, port, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![parsed_engine.as_str(), trimmed_version, i64::from(port), now, now],
+        )?;
+
+        let saved = self
+            .get_db_instance(parsed_engine.as_str(), trimmed_version)?
+            .ok_or_else(|| RegistryError::PortAllocationFailed {
+                engine: parsed_engine.as_str().to_string(),
+                version: trimmed_version.to_string(),
+                reason: "persisted database instance row was not found after insert".to_string(),
+            })?;
+
+        Ok(saved.port)
+    }
+
     /// Configures pragmas, initializes the schema, and binds catalog versions for `target`.
     fn from_connection(conn: Connection, target: &str) -> Result<Self, RegistryError> {
         configure_connection(&conn)?;
@@ -336,12 +482,80 @@ impl ProjectRegistry {
 
         let catalog = RuntimeCatalog::embedded()?;
         let allowed_php_versions = catalog.available_php_versions(target);
+        let allowed_mysql_versions = catalog.available_mysql_versions(target);
+        let allowed_mariadb_versions = catalog.available_mariadb_versions(target);
 
         Ok(Self {
             conn,
             target: target.to_string(),
             allowed_php_versions,
+            allowed_mysql_versions,
+            allowed_mariadb_versions,
         })
+    }
+
+    /// Validates and normalizes `(db_engine, db_version, db_name)` for a project.
+    fn resolve_db_config(
+        &self,
+        raw_engine: Option<&str>,
+        raw_version: Option<&str>,
+        raw_db_name: Option<&str>,
+        slug: &str,
+    ) -> Result<(Option<String>, Option<String>, Option<String>), RegistryError> {
+        let Some(engine) = normalize_db_engine(raw_engine)? else {
+            return Ok((None, None, None));
+        };
+
+        let version = raw_version
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .ok_or_else(|| RegistryError::MissingDbVersion(engine.as_str().to_string()))?;
+
+        match engine {
+            DbEngine::Mysql => {
+                if !self.allowed_mysql_versions.iter().any(|v| v == version) {
+                    return Err(RegistryError::UnsupportedDbVersion {
+                        engine: engine.display_name().to_string(),
+                        version: version.to_string(),
+                        target: self.target.clone(),
+                    });
+                }
+            }
+            DbEngine::Mariadb => {
+                if !self.allowed_mariadb_versions.iter().any(|v| v == version) {
+                    return Err(RegistryError::UnsupportedDbVersion {
+                        engine: engine.display_name().to_string(),
+                        version: version.to_string(),
+                        target: self.target.clone(),
+                    });
+                }
+            }
+            DbEngine::Postgresql => {}
+        }
+
+        let db_name = match raw_db_name.map(str::trim).filter(|name| !name.is_empty()) {
+            Some(explicit) => normalize_db_name(explicit)?,
+            None => derive_db_name(slug),
+        };
+
+        Ok((
+            Some(engine.as_str().to_string()),
+            Some(version.to_string()),
+            Some(db_name),
+        ))
+    }
+
+    /// Returns the set of all TCP ports currently persisted in `database_instances`.
+    fn allocated_db_ports(&self) -> Result<BTreeSet<u16>, RegistryError> {
+        let mut stmt = self.conn.prepare("SELECT port FROM database_instances")?;
+        let rows = stmt.query_map([], |row| row.get::<_, u16>(0))?;
+        let mut ports = BTreeSet::new();
+
+        for row in rows {
+            ports.insert(row?);
+        }
+
+        Ok(ports)
     }
 
     /// Verifies that `php_version` is present in the catalog for this registry's target.
@@ -465,7 +679,7 @@ fn configure_connection(conn: &Connection) -> Result<(), RegistryError> {
     Ok(())
 }
 
-/// Creates the extensible `projects` table and records the schema version when uninitialized.
+/// Creates and migrates the `projects` and `database_instances` tables.
 fn initialize_schema(conn: &Connection) -> Result<(), RegistryError> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS projects (
@@ -479,16 +693,52 @@ fn initialize_schema(conn: &Connection) -> Result<(), RegistryError> {
             php_version TEXT NOT NULL,
             db_engine TEXT,
             db_version TEXT,
+            db_name TEXT,
             created_at INTEGER NOT NULL,
             updated_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS database_instances (
+            engine TEXT NOT NULL,
+            version TEXT NOT NULL,
+            port INTEGER NOT NULL UNIQUE CHECK (port > 0 AND port <= 65535),
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY (engine, version)
         );",
     )?;
+
+    ensure_column_exists(conn, "projects", "db_name", "TEXT")?;
 
     let current_version: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
 
     if current_version < SCHEMA_VERSION {
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     }
+
+    Ok(())
+}
+
+/// Adds `column_name` to `table_name` if it does not already exist (idempotent v1 -> v2 migration).
+fn ensure_column_exists(
+    conn: &Connection,
+    table_name: &str,
+    column_name: &str,
+    column_def: &str,
+) -> Result<(), RegistryError> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table_name})"))?;
+    let columns = stmt.query_map([], |row| row.get::<_, String>(1))?;
+
+    for col in columns {
+        if col? == column_name {
+            return Ok(());
+        }
+    }
+
+    conn.execute(
+        &format!("ALTER TABLE {table_name} ADD COLUMN {column_name} {column_def}"),
+        [],
+    )?;
 
     Ok(())
 }
@@ -508,8 +758,64 @@ fn map_project_row(row: &Row<'_>) -> rusqlite::Result<Project> {
         php_version: row.get(7)?,
         db_engine: row.get(8)?,
         db_version: row.get(9)?,
-        created_at: row.get(10)?,
-        updated_at: row.get(11)?,
+        db_name: row.get(10)?,
+        created_at: row.get(11)?,
+        updated_at: row.get(12)?,
+    })
+}
+
+/// Maps a SQLite result row into a [`DatabaseInstance`] struct.
+fn map_db_instance_row(row: &Row<'_>) -> rusqlite::Result<DatabaseInstance> {
+    Ok(DatabaseInstance {
+        engine: row.get(0)?,
+        version: row.get(1)?,
+        port: row.get(2)?,
+        created_at: row.get(3)?,
+        updated_at: row.get(4)?,
+    })
+}
+
+/// Selects a free loopback TCP port for `(engine, version)` that avoids reserved and allocated ports.
+fn allocate_free_db_port(
+    engine: DbEngine,
+    version: &str,
+    allocated_ports: &BTreeSet<u16>,
+) -> Result<u16, RegistryError> {
+    let mut excluded = allocated_ports.clone();
+
+    for &reserved in RESERVED_DB_PORTS {
+        excluded.insert(reserved);
+    }
+
+    excluded.insert(engine.default_host_port());
+
+    for _ in 0..EPHEMERAL_PORT_MAX_ATTEMPTS {
+        let listener =
+            TcpListener::bind(("127.0.0.1", 0)).map_err(|err| RegistryError::PortAllocationFailed {
+                engine: engine.as_str().to_string(),
+                version: version.to_string(),
+                reason: err.to_string(),
+            })?;
+        let candidate = listener
+            .local_addr()
+            .map_err(|err| RegistryError::PortAllocationFailed {
+                engine: engine.as_str().to_string(),
+                version: version.to_string(),
+                reason: err.to_string(),
+            })?
+            .port();
+
+        drop(listener);
+
+        if candidate > 0 && !excluded.contains(&candidate) {
+            return Ok(candidate);
+        }
+    }
+
+    Err(RegistryError::PortAllocationFailed {
+        engine: engine.as_str().to_string(),
+        version: version.to_string(),
+        reason: "unable to find an unoccupied non-reserved loopback port".to_string(),
     })
 }
 

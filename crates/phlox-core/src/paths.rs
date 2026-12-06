@@ -33,6 +33,9 @@ pub const LOGS_DIR_NAME: &str = "logs";
 /// Subdirectory under `~/.phlox` for extracted runtime binaries (`~/.phlox/runtimes`).
 pub const RUNTIMES_DIR_NAME: &str = "runtimes";
 
+/// Subdirectory under `~/.phlox` for isolated database data directories (`~/.phlox/data`).
+pub const DATA_DIR_NAME: &str = "data";
+
 /// Subdirectory under `~/.phlox` for Caddy's persistent data and local PKI (`~/.phlox/caddy`).
 pub const CADDY_DIR_NAME: &str = "caddy";
 
@@ -93,6 +96,26 @@ pub fn logs_dir_from_phlox_dir(phlox_dir: &Path) -> PathBuf {
 /// Returns Caddy's persistent data directory (`<phlox_dir>/caddy`).
 pub fn caddy_data_dir_from_phlox_dir(phlox_dir: &Path) -> PathBuf {
     phlox_dir.join(CADDY_DIR_NAME)
+}
+
+/// Returns the isolated database data root directory (`<phlox_dir>/data`).
+pub fn data_dir_from_phlox_dir(phlox_dir: &Path) -> PathBuf {
+    phlox_dir.join(DATA_DIR_NAME)
+}
+
+/// Returns the isolated database data directory (`<phlox_dir>/data/<engine>-<version>`).
+pub fn db_data_dir(phlox_dir: &Path, engine: &str, version: &str) -> PathBuf {
+    data_dir_from_phlox_dir(phlox_dir).join(format!("{engine}-{version}"))
+}
+
+/// Returns the Unix domain socket path (`<run_dir>/<engine>-<version>.sock`) for a database instance.
+pub fn db_socket_path(run_dir: &Path, engine: &str, version: &str) -> PathBuf {
+    run_dir.join(format!("{engine}-{version}.sock"))
+}
+
+/// Returns the PID file path (`<run_dir>/<engine>-<version>.pid`) for a database instance.
+pub fn db_pid_path(run_dir: &Path, engine: &str, version: &str) -> PathBuf {
+    run_dir.join(format!("{engine}-{version}.pid"))
 }
 
 /// Returns Caddy's local root CA certificate path (`<phlox_dir>/caddy/pki/authorities/local/root.crt`).
@@ -493,6 +516,22 @@ mod tests {
         assert_eq!(
             caddy_local_ca_cert_path(phlox_dir),
             PathBuf::from("/tmp/phlox-state/caddy/pki/authorities/local/root.crt")
+        );
+        assert_eq!(
+            data_dir_from_phlox_dir(phlox_dir),
+            PathBuf::from("/tmp/phlox-state/data")
+        );
+        assert_eq!(
+            db_data_dir(phlox_dir, "mysql", "8.4.13.1"),
+            PathBuf::from("/tmp/phlox-state/data/mysql-8.4.13.1")
+        );
+        assert_eq!(
+            db_socket_path(&run_dir, "mysql", "8.4.13.1"),
+            PathBuf::from("/tmp/phlox-state/run/mysql-8.4.13.1.sock")
+        );
+        assert_eq!(
+            db_pid_path(&run_dir, "mariadb", "11.8.10"),
+            PathBuf::from("/tmp/phlox-state/run/mariadb-11.8.10.pid")
         );
 
         let explicit = Some(PathBuf::from("/tmp/explicit-phlox"));

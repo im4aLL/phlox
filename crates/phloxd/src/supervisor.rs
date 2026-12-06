@@ -13,14 +13,15 @@ use phlox_core::{
     build_caddy_bootstrap_config_with_storage, build_caddy_config, check_caddy_ports,
     current_target, ensure_php_ini, httpd_pid_path, php_fpm_pid_path, php_fpm_socket_path,
     project_url, render_httpd_conf, render_php_fpm_conf, runtime_install_dir, ApacheHttpdConfig,
-    ApacheVhostConfig, CaddyConfig, CaddyRouteConfig, CoreError, PhpFpmConfig, PhpReloadStatus,
-    PortCheckOptions, PortConflict, Project, ProjectRegistry, ProjectRunState, ProjectRuntimeState,
-    RegistryError, RuntimeCatalog, RuntimeKind,
+    ApacheVhostConfig, CaddyConfig, CaddyRouteConfig, CoreError, DbEngine, PhpFpmConfig,
+    PhpReloadStatus, PortCheckOptions, PortConflict, Project, ProjectRegistry, ProjectRunState,
+    ProjectRuntimeState, RegistryError, RuntimeCatalog, RuntimeKind,
 };
 use thiserror::Error;
 
 use crate::caddy_client::{CaddyAdminClient, CaddyApiError};
 use crate::config::DaemonConfig;
+use crate::mysql::{project_mysql_key, project_mysql_socket_path, MysqlSupervisor};
 use crate::process::{
     remove_file_if_exists, stop_all_processes, ManagedProcess, DEFAULT_STOP_GRACE_PERIOD,
 };
@@ -126,9 +127,18 @@ pub enum SupervisorError {
     /// A required Caddy TCP port (`80`, `443`, or Admin API `2019`) is already occupied.
     #[error("{}", .0.summary())]
     PortConflict(PortConflict),
+
+    /// Initializing a database data directory or executing a database client command failed.
+    #[error("{service} command failed: {detail}")]
+    DatabaseCommandFailed {
+        /// Service label (e.g. `"MySQL 8.4.13.1 init"`).
+        service: String,
+        /// Command exit status and stderr detail.
+        detail: String,
+    },
 }
 
-/// Supervises shared `php-fpm` pools, Apache `httpd`, and Caddy for active Phlox projects.
+/// Supervises shared `php-fpm` pools, shared MySQL/MariaDB servers, Apache `httpd`, and Caddy.
 ///
 /// Starts with zero running projects and zero spawned child processes (projects never auto-start).
 /// Dropping [`ProcessSupervisor`] cleanly stops all child processes and cleans up sockets/PIDs.
@@ -137,6 +147,7 @@ pub struct ProcessSupervisor {
     caddy_client: CaddyAdminClient,
     active_projects: BTreeMap<i64, Project>,
     php_fpm_masters: BTreeMap<String, ManagedProcess>,
+    mysql: MysqlSupervisor,
     httpd: Option<ManagedProcess>,
     caddy: Option<ManagedProcess>,
     caddy_listening_http: bool,
@@ -153,6 +164,7 @@ impl ProcessSupervisor {
             caddy_client,
             active_projects: BTreeMap::new(),
             php_fpm_masters: BTreeMap::new(),
+            mysql: MysqlSupervisor::new(),
             httpd: None,
             caddy: None,
             caddy_listening_http: false,
@@ -198,6 +210,16 @@ impl ProcessSupervisor {
     /// Returns the PID of the managed Caddy process, if active.
     pub fn caddy_pid(&self) -> Option<u32> {
         self.caddy.as_ref().map(ManagedProcess::id)
+    }
+
+    /// Returns the PID of the running shared MySQL/MariaDB server for `(engine, version)`, if active.
+    pub fn db_pid(&self, engine: DbEngine, version: &str) -> Option<u32> {
+        self.mysql.pid(engine, version)
+    }
+
+    /// Returns the bound loopback TCP port of the running MySQL/MariaDB server, if active.
+    pub fn db_port(&self, engine: DbEngine, version: &str) -> Option<u16> {
+        self.mysql.port(engine, version)
     }
 
     /// Lists live runtime states for all currently active projects.
@@ -266,6 +288,7 @@ impl ProcessSupervisor {
             self.sync_caddy()?;
             self.sync_httpd()?;
             self.prune_unused_php_fpm();
+            self.mysql.prune_unused(&self.active_projects);
         }
 
         Ok(self.project_state(&project, ProjectRunState::Stopped))
@@ -305,6 +328,7 @@ impl ProcessSupervisor {
         }
 
         self.prune_unused_php_fpm();
+        self.mysql.prune_unused(&self.active_projects);
 
         Ok(self.project_state(&project, ProjectRunState::Running))
     }
@@ -396,14 +420,32 @@ impl ProcessSupervisor {
             processes.push(process);
         }
 
+        processes.extend(self.mysql.take_all_processes());
+
         stop_all_processes(processes, DEFAULT_STOP_GRACE_PERIOD);
     }
 
-    /// Reconciles `php-fpm`, `httpd`, and `caddy` so `project` is actively served.
+    /// Reconciles database servers, `php-fpm`, `httpd`, and `caddy` so `project` is actively served.
     fn reconcile_for_start(&mut self, project: &Project) -> Result<(), SupervisorError> {
+        self.ensure_project_database(project)?;
         self.ensure_php_fpm(&project.php_version)?;
         self.sync_httpd()?;
         self.sync_caddy()?;
+
+        Ok(())
+    }
+
+    /// Ensures any configured MySQL/MariaDB server for `project` is running on its persisted port.
+    fn ensure_project_database(&mut self, project: &Project) -> Result<(), SupervisorError> {
+        let Some((engine, version)) = project_mysql_key(project) else {
+            return Ok(());
+        };
+
+        let registry = ProjectRegistry::open(&self.config.db_path)?;
+        let port = registry.get_or_allocate_db_port(engine.as_str(), &version)?;
+
+        self.mysql
+            .ensure_project_database(&self.config, project, engine, &version, port)?;
 
         Ok(())
     }
@@ -416,6 +458,7 @@ impl ProcessSupervisor {
         }
 
         self.prune_unused_php_fpm();
+        self.mysql.prune_unused(&self.active_projects);
     }
 
     /// Ensures one shared `php-fpm` master is running for `php_version`.
@@ -538,6 +581,7 @@ impl ProcessSupervisor {
                 domain: project.domain.clone(),
                 document_root: project.document_root(),
                 php_fpm_socket: php_fpm_socket_path(&run_dir, &project.php_version),
+                mysql_socket: project_mysql_socket_path(&run_dir, project),
             })
             .collect();
 
@@ -743,6 +787,8 @@ impl ProcessSupervisor {
         for version in dead_php {
             self.php_fpm_masters.remove(&version);
         }
+
+        self.mysql.reap_exited();
     }
 
     /// Loads a single project record from the configured SQLite registry.
@@ -769,13 +815,15 @@ impl ProcessSupervisor {
         Ok(())
     }
 
-    /// Ensures `<phlox_dir>/run`, `<phlox_dir>/config`, `<phlox_dir>/logs`, and `<phlox_dir>/caddy` exist.
+    /// Ensures `<phlox_dir>/run`, `<phlox_dir>/config`, `<phlox_dir>/logs`, `<phlox_dir>/caddy`,
+    /// and `<phlox_dir>/data` exist.
     fn ensure_state_dirs(&self) -> Result<(), SupervisorError> {
         for dir in [
             self.config.run_dir(),
             self.config.config_dir(),
             self.config.logs_dir(),
             self.config.caddy_data_dir(),
+            self.config.data_dir(),
         ] {
             fs::create_dir_all(&dir).map_err(|source| SupervisorError::Io { path: dir, source })?;
         }

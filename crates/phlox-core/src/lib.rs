@@ -49,17 +49,19 @@ pub use ipc::{
 pub use ports::{check_caddy_ports, probe_port_conflict, PortCheckOptions, PortConflict};
 pub use paths::{
     caddy_data_dir_from_phlox_dir, caddy_local_ca_cert_path, config_dir_from_phlox_dir,
-    default_db_path, default_phlox_dir, default_runtimes_dir, default_socket_path,
-    ensure_parent_dir, httpd_pid_path, logs_dir_from_phlox_dir, php_fpm_pid_path,
-    php_fpm_socket_path, php_ini_path, php_ini_path_from_phlox_dir, resolve_db_path,
-    resolve_phlox_dir, resolve_runtimes_dir, resolve_socket_path, run_dir_from_phlox_dir,
-    runtime_install_dir, CADDY_DIR_NAME, CADDY_LOCAL_CA_REL_PATH, PHLOX_DATA_DIR_ENV,
-    PHLOX_DB_ENV, PHLOX_RUNTIMES_ENV, PHLOX_SOCKET_ENV, PHP_INI_FILE_NAME,
+    data_dir_from_phlox_dir, db_data_dir, db_pid_path, db_socket_path, default_db_path,
+    default_phlox_dir, default_runtimes_dir, default_socket_path, ensure_parent_dir,
+    httpd_pid_path, logs_dir_from_phlox_dir, php_fpm_pid_path, php_fpm_socket_path, php_ini_path,
+    php_ini_path_from_phlox_dir, resolve_db_path, resolve_phlox_dir, resolve_runtimes_dir,
+    resolve_socket_path, run_dir_from_phlox_dir, runtime_install_dir, CADDY_DIR_NAME,
+    CADDY_LOCAL_CA_REL_PATH, DATA_DIR_NAME, PHLOX_DATA_DIR_ENV, PHLOX_DB_ENV, PHLOX_RUNTIMES_ENV,
+    PHLOX_SOCKET_ENV, PHP_INI_FILE_NAME,
 };
 pub use project::{
-    default_domain_for_slug, default_project_name, detect_public_subfolder, is_reserved_domain,
-    is_test_tld, normalize_domain, normalize_protocol, normalize_public_subfolder,
-    requires_hosts_fallback, slugify, NewProject, Project, RegistryError, UpdateProject,
+    default_domain_for_slug, default_project_name, derive_db_name, detect_public_subfolder,
+    is_reserved_domain, is_test_tld, normalize_db_engine, normalize_db_name, normalize_domain,
+    normalize_protocol, normalize_public_subfolder, requires_hosts_fallback, slugify,
+    DatabaseInstance, DbEngine, NewProject, Project, RegistryError, UpdateProject,
     DEFAULT_PROTOCOL, PROTOCOL_HTTP, PROTOCOL_HTTPS, RESERVED_DOMAINS,
 };
 pub use registry::ProjectRegistry;

@@ -19,6 +19,10 @@ pub enum RuntimeKind {
     Caddy,
     /// Relocatable Apache `httpd` binary and modules.
     Httpd,
+    /// MySQL Community Server (`mysqld` + `mysql`).
+    Mysql,
+    /// MariaDB Server (`mariadbd` + `mariadb`).
+    Mariadb,
 }
 
 impl RuntimeKind {
@@ -28,6 +32,8 @@ impl RuntimeKind {
             Self::Php => "php",
             Self::Caddy => "caddy",
             Self::Httpd => "httpd",
+            Self::Mysql => "mysql",
+            Self::Mariadb => "mariadb",
         }
     }
 
@@ -37,6 +43,8 @@ impl RuntimeKind {
             Self::Php => "PHP",
             Self::Caddy => "Caddy",
             Self::Httpd => "Apache httpd",
+            Self::Mysql => "MySQL",
+            Self::Mariadb => "MariaDB",
         }
     }
 }
@@ -115,6 +123,12 @@ pub struct CatalogRuntimes {
     pub caddy: StandardRuntimeCatalog,
     /// Relocatable Apache `httpd` feed metadata and version matrix.
     pub httpd: StandardRuntimeCatalog,
+    /// MySQL Community Server feed metadata and version matrix.
+    #[serde(default)]
+    pub mysql: StandardRuntimeCatalog,
+    /// MariaDB Server feed metadata and version matrix.
+    #[serde(default)]
+    pub mariadb: StandardRuntimeCatalog,
 }
 
 /// PHP runtime feed definition in `feeds/catalog.json`.
@@ -139,7 +153,7 @@ pub struct PhpVersionTargets {
     pub fpm: BTreeMap<String, CatalogArtifact>,
 }
 
-/// Standard target-matrix runtime feed definition (used by Caddy and Apache `httpd`).
+/// Standard target-matrix runtime feed definition (used by Caddy, Apache `httpd`, MySQL, and MariaDB).
 #[derive(Debug, Clone, Deserialize)]
 pub struct StandardRuntimeCatalog {
     /// Default archive format for this runtime's tarballs.
@@ -149,7 +163,18 @@ pub struct StandardRuntimeCatalog {
     #[serde(default)]
     pub strip_components: usize,
     /// Available versions keyed by version string.
+    #[serde(default)]
     pub versions: BTreeMap<String, StandardVersionTargets>,
+}
+
+impl Default for StandardRuntimeCatalog {
+    fn default() -> Self {
+        Self {
+            archive_format: default_tar_gz(),
+            strip_components: 0,
+            versions: BTreeMap::new(),
+        }
+    }
 }
 
 /// Target map for a single version of a standard runtime (Caddy, Apache `httpd`).
@@ -283,6 +308,22 @@ impl RuntimeCatalog {
                 .filter(|(_version, entry)| entry.targets.contains_key(target))
                 .map(|(version, _entry)| version.clone())
                 .collect(),
+            RuntimeKind::Mysql => self
+                .runtimes
+                .mysql
+                .versions
+                .iter()
+                .filter(|(_version, entry)| entry.targets.contains_key(target))
+                .map(|(version, _entry)| version.clone())
+                .collect(),
+            RuntimeKind::Mariadb => self
+                .runtimes
+                .mariadb
+                .versions
+                .iter()
+                .filter(|(_version, entry)| entry.targets.contains_key(target))
+                .map(|(version, _entry)| version.clone())
+                .collect(),
         };
 
         sort_versions_descending(&mut versions);
@@ -325,6 +366,16 @@ impl RuntimeCatalog {
         self.runtimes.php.versions.get(version).is_some_and(|entry| {
             entry.cli.contains_key(target) && entry.fpm.contains_key(target)
         })
+    }
+
+    /// Returns MySQL versions available for `target`, sorted from newest to oldest.
+    pub fn available_mysql_versions(&self, target: &str) -> Vec<String> {
+        self.available_versions(RuntimeKind::Mysql, target)
+    }
+
+    /// Returns MariaDB versions available for `target`, sorted from newest to oldest.
+    pub fn available_mariadb_versions(&self, target: &str) -> Vec<String> {
+        self.available_versions(RuntimeKind::Mariadb, target)
     }
 
     /// Resolves the ordered [`RuntimeDownloadPlan`] for `(runtime, version, target)`.
@@ -411,6 +462,36 @@ impl RuntimeCatalog {
                     artifact,
                     self.runtimes.httpd.archive_format,
                     self.runtimes.httpd.strip_components,
+                )]
+            }
+            RuntimeKind::Mysql => {
+                let artifact = resolve_standard_artifact(
+                    &self.runtimes.mysql,
+                    runtime,
+                    version,
+                    target,
+                )?;
+
+                vec![build_download_artifact(
+                    "mysql",
+                    artifact,
+                    self.runtimes.mysql.archive_format,
+                    self.runtimes.mysql.strip_components,
+                )]
+            }
+            RuntimeKind::Mariadb => {
+                let artifact = resolve_standard_artifact(
+                    &self.runtimes.mariadb,
+                    runtime,
+                    version,
+                    target,
+                )?;
+
+                vec![build_download_artifact(
+                    "mariadb",
+                    artifact,
+                    self.runtimes.mariadb.archive_format,
+                    self.runtimes.mariadb.strip_components,
                 )]
             }
         };
@@ -600,5 +681,61 @@ mod tests {
 
         assert!(catalog.available_php_versions("windows-x86_64").is_empty());
         assert!(!catalog.is_php_version_available("8.4.23", "windows-x86_64"));
+    }
+
+    #[test]
+    fn resolves_mysql_and_mariadb_download_plans() {
+        let catalog = RuntimeCatalog::embedded().expect("parse embedded catalog");
+
+        let mysql_macos = catalog
+            .resolve_download_plan(RuntimeKind::Mysql, "8.4.13.1", "macos-aarch64")
+            .expect("resolve mysql 8.4 on macos-aarch64");
+        assert_eq!(mysql_macos.artifacts.len(), 1);
+        assert_eq!(mysql_macos.artifacts[0].label, "mysql");
+        assert_eq!(mysql_macos.artifacts[0].archive_format, ArchiveFormat::TarGz);
+        assert_eq!(mysql_macos.artifacts[0].strip_components, 1);
+        assert!(mysql_macos.artifacts[0].sha256.is_some());
+        assert!(mysql_macos.expected_binaries().contains(&"bin/mysqld".to_string()));
+        assert!(mysql_macos.expected_binaries().contains(&"bin/mysql".to_string()));
+
+        let mysql_linux = catalog
+            .resolve_download_plan(RuntimeKind::Mysql, "8.4.13.1", "linux-x86_64")
+            .expect("resolve mysql 8.4 on linux-x86_64");
+        assert_eq!(mysql_linux.artifacts[0].archive_format, ArchiveFormat::TarXz);
+        assert_eq!(mysql_linux.artifacts[0].strip_components, 1);
+
+        // MySQL 8.4.13.1 is not published for macos-x86_64, while 8.0.46 is.
+        assert!(catalog
+            .resolve_download_plan(RuntimeKind::Mysql, "8.4.13.1", "macos-x86_64")
+            .is_err());
+        assert_eq!(
+            catalog.available_mysql_versions("macos-x86_64"),
+            vec!["8.0.46"]
+        );
+        assert_eq!(
+            catalog.available_mysql_versions("macos-aarch64"),
+            vec!["8.4.13.1", "8.0.46"]
+        );
+
+        let mariadb_linux = catalog
+            .resolve_download_plan(RuntimeKind::Mariadb, "11.8.10", "linux-x86_64")
+            .expect("resolve mariadb 11.8 on linux-x86_64");
+        assert_eq!(mariadb_linux.artifacts.len(), 1);
+        assert_eq!(mariadb_linux.artifacts[0].label, "mariadb");
+        assert_eq!(mariadb_linux.artifacts[0].archive_format, ArchiveFormat::TarGz);
+        assert_eq!(mariadb_linux.artifacts[0].strip_components, 1);
+        assert!(mariadb_linux.artifacts[0].sha256.is_some());
+        assert!(mariadb_linux.expected_binaries().contains(&"bin/mariadbd".to_string()));
+        assert!(mariadb_linux.expected_binaries().contains(&"bin/mariadb".to_string()));
+        assert_eq!(
+            catalog.available_mariadb_versions("linux-x86_64"),
+            vec!["11.8.10", "11.4.14"]
+        );
+
+        // Official MariaDB tarballs are linux-x86_64 only.
+        assert!(catalog.available_mariadb_versions("macos-aarch64").is_empty());
+        assert!(catalog
+            .resolve_download_plan(RuntimeKind::Mariadb, "11.8.10", "macos-aarch64")
+            .is_err());
     }
 }

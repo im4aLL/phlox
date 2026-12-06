@@ -356,6 +356,7 @@ mod tests {
             php_version: "8.4.23".to_string(),
             db_engine: None,
             db_version: None,
+            db_name: None,
             created_at: 1,
             updated_at: 1,
         }

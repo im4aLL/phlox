@@ -576,3 +576,108 @@ fn enforces_checksum_policy_for_unpinned_artifacts() {
 
     let _ = fs::remove_dir_all(&runtimes_root);
 }
+
+#[test]
+fn downloads_verifies_and_extracts_mysql_and_mariadb_from_catalog() {
+    let mysql_archive = build_tar_gz(&[
+        ("mysql-8.4.13.1-macos15-arm64/bin/mysqld", b"#!/bin/sh\necho mysqld\n", 0o755),
+        ("mysql-8.4.13.1-macos15-arm64/bin/mysql", b"#!/bin/sh\necho mysql\n", 0o755),
+    ]);
+    let mariadb_archive = build_tar_gz(&[
+        ("mariadb-11.8.10-linux-x86_64/bin/mariadbd", b"#!/bin/sh\necho mariadbd\n", 0o755),
+        ("mariadb-11.8.10-linux-x86_64/bin/mysqld", b"#!/bin/sh\necho mysqld\n", 0o755),
+        ("mariadb-11.8.10-linux-x86_64/bin/mariadb", b"#!/bin/sh\necho mariadb\n", 0o755),
+        ("mariadb-11.8.10-linux-x86_64/bin/mysql", b"#!/bin/sh\necho mysql\n", 0o755),
+    ]);
+
+    let mysql_sha = sha256_hex(&mysql_archive);
+    let mariadb_sha = sha256_hex(&mariadb_archive);
+
+    let mut routes = HashMap::new();
+    routes.insert(
+        "/mysql-8.4.13.1.tar.gz".to_string(),
+        RouteResponse::Ok(mysql_archive),
+    );
+    routes.insert(
+        "/mariadb-11.8.10.tar.gz".to_string(),
+        RouteResponse::Ok(mariadb_archive),
+    );
+
+    let server = TestHttpServer::start(routes);
+    let catalog_json = format!(
+        r#"{{
+          "schema_version": 1,
+          "targets": ["macos-aarch64", "linux-x86_64"],
+          "runtimes": {{
+            "php": {{ "versions": {{}} }},
+            "caddy": {{ "versions": {{}} }},
+            "httpd": {{ "versions": {{}} }},
+            "mysql": {{
+              "strip_components": 1,
+              "versions": {{
+                "8.4.13.1": {{
+                  "targets": {{
+                    "macos-aarch64": {{
+                      "url": "{mysql_url}",
+                      "sha256": "{mysql_sha}",
+                      "archive_format": "tar.gz",
+                      "binaries": {{ "server": "bin/mysqld", "client": "bin/mysql" }}
+                    }}
+                  }}
+                }}
+              }}
+            }},
+            "mariadb": {{
+              "archive_format": "tar.gz",
+              "strip_components": 1,
+              "versions": {{
+                "11.8.10": {{
+                  "targets": {{
+                    "linux-x86_64": {{
+                      "url": "{mariadb_url}",
+                      "sha256": "{mariadb_sha}",
+                      "binaries": {{
+                        "server": "bin/mariadbd",
+                        "server_compat": "bin/mysqld",
+                        "client": "bin/mariadb",
+                        "client_compat": "bin/mysql"
+                      }}
+                    }}
+                  }}
+                }}
+              }}
+            }}
+          }}
+        }}"#,
+        mysql_url = server.url("/mysql-8.4.13.1.tar.gz"),
+        mariadb_url = server.url("/mariadb-11.8.10.tar.gz"),
+    );
+
+    let catalog = RuntimeCatalog::from_json(&catalog_json).expect("parse db catalog");
+    let runtimes_root = create_temp_root("mysql-mariadb");
+    let manager = RuntimeManager::new(runtimes_root.clone(), catalog);
+
+    let installed_mysql = manager
+        .install(RuntimeKind::Mysql, "8.4.13.1", "macos-aarch64", |_| {})
+        .expect("install mysql");
+    assert_eq!(
+        installed_mysql.install_dir,
+        runtimes_root.join("mysql/8.4.13.1")
+    );
+    assert!(installed_mysql.binaries["bin/mysqld"].is_file());
+    assert!(installed_mysql.binaries["bin/mysql"].is_file());
+    assert!(manager.is_installed(RuntimeKind::Mysql, "8.4.13.1", "macos-aarch64"));
+
+    let installed_mariadb = manager
+        .install(RuntimeKind::Mariadb, "11.8.10", "linux-x86_64", |_| {})
+        .expect("install mariadb");
+    assert_eq!(
+        installed_mariadb.install_dir,
+        runtimes_root.join("mariadb/11.8.10")
+    );
+    assert!(installed_mariadb.binaries["bin/mariadbd"].is_file());
+    assert!(installed_mariadb.binaries["bin/mariadb"].is_file());
+    assert!(manager.is_installed(RuntimeKind::Mariadb, "11.8.10", "linux-x86_64"));
+
+    let _ = fs::remove_dir_all(&runtimes_root);
+}

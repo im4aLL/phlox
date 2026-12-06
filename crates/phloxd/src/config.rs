@@ -7,8 +7,8 @@ use phlox_core::config::{
 };
 use phlox_core::paths::{
     caddy_data_dir_from_phlox_dir, caddy_local_ca_cert_path, config_dir_from_phlox_dir,
-    logs_dir_from_phlox_dir, resolve_db_path, resolve_phlox_dir, resolve_runtimes_dir,
-    resolve_socket_path, run_dir_from_phlox_dir,
+    data_dir_from_phlox_dir, logs_dir_from_phlox_dir, resolve_db_path, resolve_phlox_dir,
+    resolve_runtimes_dir, resolve_socket_path, run_dir_from_phlox_dir,
 };
 use phlox_core::setup::DEFAULT_DNS_ADDR;
 use phlox_core::CoreError;
@@ -155,6 +155,11 @@ impl DaemonConfig {
     /// Returns Caddy's persistent data directory (`<phlox_dir>/caddy`).
     pub fn caddy_data_dir(&self) -> PathBuf {
         caddy_data_dir_from_phlox_dir(&self.phlox_dir)
+    }
+
+    /// Returns the isolated database data root directory (`<phlox_dir>/data`).
+    pub fn data_dir(&self) -> PathBuf {
+        data_dir_from_phlox_dir(&self.phlox_dir)
     }
 
     /// Returns Caddy's local root CA certificate path (`<phlox_dir>/caddy/pki/authorities/local/root.crt`).
