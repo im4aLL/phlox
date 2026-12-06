@@ -10,6 +10,7 @@ use crate::db_webui_actions::DbWebUiController;
 use crate::doctor_panel::{DoctorPanel, DoctorPanelAction};
 use crate::hosts_panel::HostsController;
 use crate::logs_panel::LogsPanel;
+use crate::onboarding_wizard::OnboardingWizard;
 use crate::php_ini::PhpIniController;
 use crate::project_actions::ProjectLifecycleController;
 use crate::projects_panel::ProjectsPanel;
@@ -70,6 +71,7 @@ pub struct PhloxApp {
     php_ini: PhpIniController,
     setup: SetupController,
     hosts: HostsController,
+    onboarding: OnboardingWizard,
     tray: Option<SystemTray>,
     tray_state: TrayQuitStateMachine,
     last_poll: Instant,
@@ -106,6 +108,7 @@ impl PhloxApp {
             php_ini: PhpIniController::open_default(),
             setup,
             hosts,
+            onboarding: OnboardingWizard::open_default(),
             tray: None,
             tray_state: TrayQuitStateMachine::new(false),
             last_poll: Instant::now(),
@@ -130,6 +133,7 @@ impl PhloxApp {
             php_ini: PhpIniController::open_default(),
             setup: SetupController::open_default(),
             hosts,
+            onboarding: OnboardingWizard::open_default(),
             tray: None,
             tray_state: TrayQuitStateMachine::new(false),
             last_poll: Instant::now(),
@@ -400,6 +404,11 @@ impl PhloxApp {
                         self.logs.mark_dirty();
                         self.doctor.mark_dirty();
                     }
+
+                    if ui.button("Setup Wizard").clicked() {
+                        self.setup.refresh_status();
+                        self.onboarding.open();
+                    }
                 });
             });
             ui.add_space(4.0);
@@ -537,11 +546,22 @@ impl eframe::App for PhloxApp {
                             DoctorPanelAction::OpenProjectsTab => {
                                 self.active_tab = ActiveTab::Projects;
                             }
+                            DoctorPanelAction::OpenSetupWizard => {
+                                self.setup.refresh_status();
+                                self.onboarding.open();
+                            }
                         }
                     }
                 }
             }
         });
+
+        if self
+            .onboarding
+            .show(ctx, &mut self.setup, dns_status.as_ref())
+        {
+            self.doctor.mark_dirty();
+        }
 
         self.render_quit_confirmation_if_open(ctx);
     }

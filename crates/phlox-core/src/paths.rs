@@ -63,6 +63,9 @@ pub const DAEMON_SOCKET_FILE_NAME: &str = "phloxd.sock";
 /// Default filename for the Phlox SQLite registry database.
 pub const DB_FILE_NAME: &str = "phlox.db";
 
+/// Default filename for persisted first-run onboarding state (`~/.phlox/onboarding.json`).
+pub const ONBOARDING_FILE_NAME: &str = "onboarding.json";
+
 /// Default filename for a shared per-version PHP configuration file.
 pub const PHP_INI_FILE_NAME: &str = "php.ini";
 
@@ -102,6 +105,11 @@ pub fn runtime_install_dir(runtimes_root: &Path, runtime: &str, version: &str) -
 /// Returns the CLI shims directory (`<phlox_dir>/bin`).
 pub fn bin_dir_from_phlox_dir(phlox_dir: &Path) -> PathBuf {
     phlox_dir.join(BIN_DIR_NAME)
+}
+
+/// Returns the onboarding state file path (`<phlox_dir>/onboarding.json`).
+pub fn onboarding_state_path(phlox_dir: &Path) -> PathBuf {
+    phlox_dir.join(ONBOARDING_FILE_NAME)
 }
 
 /// Returns the managed Composer PHAR path (`<runtimes_root>/composer/composer.phar`).

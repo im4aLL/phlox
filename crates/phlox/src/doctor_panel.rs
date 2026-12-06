@@ -9,7 +9,8 @@ use eframe::egui;
 use phlox_core::{
     is_certutil_available, resolve_phlox_dir, run_doctor, CommandRunner, DaemonStatus,
     DiagnosticCheck, DiagnosticReport, DiagnosticStatus, DoctorContext, Project,
-    SystemCommandRunner, CHECK_ID_CA_TRUST, CHECK_ID_DAEMON_SERVICES, CHECK_ID_WILDCARD_DNS,
+    SystemCommandRunner, CHECK_ID_CA_TRUST, CHECK_ID_DAEMON_SERVICES, CHECK_ID_PATH_SHIMS,
+    CHECK_ID_WILDCARD_DNS,
 };
 
 /// Color used for passing diagnostic badges and status indicators.
@@ -28,6 +29,8 @@ pub enum DoctorPanelAction {
     OpenLogsTab,
     /// Switch to the Projects tab so the user can run One-Time Setup or Trust Local CA.
     OpenProjectsTab,
+    /// Open the First-Run Setup Wizard to configure CLI shims, shell PATH, DNS, or CA trust.
+    OpenSetupWizard,
 }
 
 /// State and `egui` renderer for the dedicated Diagnostics / Doctor tab.
@@ -374,6 +377,9 @@ pub fn quick_action_for_check(check: &DiagnosticCheck) -> Option<(&'static str, 
         CHECK_ID_DAEMON_SERVICES => Some(("Open Logs", DoctorPanelAction::OpenLogsTab)),
         CHECK_ID_WILDCARD_DNS | CHECK_ID_CA_TRUST if !check.status.is_pass() => {
             Some(("Open Setup", DoctorPanelAction::OpenProjectsTab))
+        }
+        CHECK_ID_PATH_SHIMS if !check.status.is_pass() => {
+            Some(("Setup Wizard", DoctorPanelAction::OpenSetupWizard))
         }
         _ => None,
     }

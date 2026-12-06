@@ -6,6 +6,7 @@ pub mod db_webui_actions;
 pub mod doctor_panel;
 pub mod hosts_panel;
 pub mod logs_panel;
+pub mod onboarding_wizard;
 pub mod php_ini;
 pub mod project_actions;
 pub mod projects_panel;

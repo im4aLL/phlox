@@ -476,6 +476,16 @@ pub fn install_shims_for_phlox_dir(
     install_shims(shim_binary, &bin_dir_from_phlox_dir(phlox_dir))
 }
 
+/// Returns `true` if all four CLI shims (`php`, `composer`, `mysql`, `psql`) exist under
+/// `<phlox_dir>/bin`.
+pub fn are_shims_installed(phlox_dir: &Path) -> bool {
+    let bin_dir = bin_dir_from_phlox_dir(phlox_dir);
+
+    ShimTool::ALL
+        .iter()
+        .all(|tool| bin_dir.join(tool.as_str()).is_file())
+}
+
 /// Builds the execution plan for `php` inside a matched Phlox project.
 fn plan_php(
     project: &Project,

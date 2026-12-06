@@ -6,9 +6,9 @@ Tracks all v1 work derived from [product.md](../product.md), sequenced in observ
 
 | Status | Count |
 | --- | --- |
-| Done | 20 |
+| Done | 21 |
 | In Progress | 0 |
-| Todo | 4 |
+| Todo | 3 |
 | Blocked | 0 |
 
 ## Milestone 0 - Product & Technical Foundation
@@ -65,7 +65,7 @@ Tracks all v1 work derived from [product.md](../product.md), sequenced in observ
 
 | Ticket | Title | Status |
 | --- | --- | --- |
-| [PHX-021](./PHX-021-first-run-onboarding-wizard-and-shell-path-setup.md) | First-Run Onboarding Wizard & Shell `PATH` Setup | `Todo` |
+| [PHX-021](./PHX-021-first-run-onboarding-wizard-and-shell-path-setup.md) | First-Run Onboarding Wizard & Shell `PATH` Setup | `Done` |
 | [PHX-022](./PHX-022-clean-uninstall-action-and-guide.md) | Clean Uninstall Action & Guide | `Todo` |
 | [PHX-023](./PHX-023-automated-test-suite.md) | Automated Test Suite | `Todo` |
 | [PHX-024](./PHX-024-cross-platform-packaging-and-release-pipeline.md) | Cross-Platform Packaging & Release Pipeline | `Todo` |

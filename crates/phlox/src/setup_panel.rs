@@ -161,6 +161,36 @@ impl SetupController {
         &self.ca_status
     }
 
+    /// Returns `true` while privileged one-time DNS setup is actively executing in the background.
+    pub fn is_setup_running(&self) -> bool {
+        self.is_running
+    }
+
+    /// Returns `true` while local CA trust installation is actively executing in the background.
+    pub fn is_ca_trust_running(&self) -> bool {
+        self.ca_is_running
+    }
+
+    /// Returns the latest one-time setup success notice, if any.
+    pub fn last_notice(&self) -> Option<&str> {
+        self.last_notice.as_deref()
+    }
+
+    /// Returns the latest one-time setup error message, if any.
+    pub fn last_error(&self) -> Option<&str> {
+        self.last_error.as_deref()
+    }
+
+    /// Returns the latest local CA trust success notice, if any.
+    pub fn ca_last_notice(&self) -> Option<&str> {
+        self.ca_last_notice.as_deref()
+    }
+
+    /// Returns the latest local CA trust error message, if any.
+    pub fn ca_last_error(&self) -> Option<&str> {
+        self.ca_last_error.as_deref()
+    }
+
     /// Builds the current [`SetupPlan`] for inspection or execution.
     pub fn current_plan(&self) -> SetupPlan {
         build_setup_plan(self.platform, &self.config)

@@ -10,6 +10,7 @@ pub mod error;
 pub mod hosts;
 pub mod ipc;
 pub mod logs;
+pub mod onboarding;
 pub mod paths;
 pub mod ports;
 pub mod project;
@@ -17,6 +18,7 @@ pub mod registry;
 pub mod runtime;
 pub mod runtime_inventory;
 pub mod setup;
+pub mod shell_path;
 pub mod shim;
 
 pub use archive::{extract_archive, ArchiveError};
@@ -71,6 +73,11 @@ pub use logs::{
     LogError, LogRotationPolicy, LogSource, LogTail, RotationOutcome, DEFAULT_LOG_MAX_BACKUPS,
     DEFAULT_LOG_MAX_BYTES, DEFAULT_LOG_TAIL_MAX_BYTES, DEFAULT_LOG_TAIL_MAX_LINES,
 };
+pub use onboarding::{
+    load_onboarding_state, mark_onboarding_completed, mark_onboarding_skipped,
+    reset_onboarding_state, save_onboarding_state, OnboardingError, OnboardingState,
+    OnboardingStatus,
+};
 pub use ports::{check_caddy_ports, probe_port_conflict, PortCheckOptions, PortConflict};
 pub use paths::{
     adminer_entrypoint_path, bin_dir_from_phlox_dir, caddy_data_dir_from_phlox_dir,
@@ -78,14 +85,16 @@ pub use paths::{
     composer_version_phar_path, config_dir_from_phlox_dir, data_dir_from_phlox_dir, db_data_dir,
     db_pid_path, db_service_log_path, db_socket_path, default_bin_dir, default_db_path,
     default_phlox_dir, default_runtimes_dir, default_socket_path, ensure_parent_dir,
-    httpd_log_path, httpd_pid_path, logs_dir_from_phlox_dir, phloxd_log_path, php_fpm_log_path,
+    httpd_log_path, httpd_pid_path, logs_dir_from_phlox_dir, onboarding_state_path,
+    phloxd_log_path, php_fpm_log_path,
     php_fpm_pid_path, php_fpm_socket_path, php_ini_path, php_ini_path_from_phlox_dir,
     phpmyadmin_config_path, phpmyadmin_temp_dir, postgres_data_dir, postgres_socket_dir,
     postgres_socket_file, project_error_log_path, project_logs_dir, resolve_db_path,
     resolve_phlox_dir, resolve_runtimes_dir, resolve_socket_path, run_dir_from_phlox_dir,
     runtime_install_dir, service_log_path, service_logs_dir, tmp_dir_from_phlox_dir, BIN_DIR_NAME,
     CADDY_DIR_NAME, CADDY_LOCAL_CA_REL_PATH, COMPOSER_DIR_NAME, COMPOSER_PHAR_FILE_NAME,
-    DATA_DIR_NAME, PHLOX_DATA_DIR_ENV, PHLOX_DB_ENV, PHLOX_HOME_ENV, PHLOX_RUNTIMES_ENV,
+    DATA_DIR_NAME, ONBOARDING_FILE_NAME, PHLOX_DATA_DIR_ENV, PHLOX_DB_ENV, PHLOX_HOME_ENV,
+    PHLOX_RUNTIMES_ENV,
     PHLOX_SOCKET_ENV, PHP_INI_FILE_NAME, PROJECT_LOGS_DIR_NAME, SERVICE_LOGS_DIR_NAME,
     TMP_DIR_NAME,
 };
@@ -112,9 +121,17 @@ pub use setup::{
     LINUX_NETWORK_MANAGER_DNSMASQ_REL_PATH, LINUX_SYSTEMD_RESOLVED_REL_PATH,
     MACOS_RESOLVER_REL_PATH,
 };
+pub use shell_path::{
+    apply_shell_path_setup, detect_current_shell, detect_shell_with_os, has_phlox_path_block,
+    inspect_all_shells, inspect_shell_path_status, manual_shell_path_snippet,
+    remove_all_shell_path_setups, remove_phlox_path_block, remove_shell_path_setup,
+    render_shell_path_block, upsert_phlox_path_block, ShellKind, ShellPathApplyResult,
+    ShellPathError, ShellPathStatus, FISH_PATH_ADD_LINE, PHLOX_PATH_BEGIN_MARKER,
+    PHLOX_PATH_END_MARKER, POSIX_PATH_EXPORT_LINE,
+};
 pub use shim::{
-    canonicalize_best_effort, find_host_binary, install_shims, install_shims_for_phlox_dir,
-    load_projects_readonly, lookup_db_port_readonly, match_project_for_dir,
-    resolve_project_for_dir, resolve_shim_execution, ShimContext, ShimError, ShimExecutionPlan,
-    ShimTool, PHLOX_SHIM_TOOL_ENV, PHLOX_SHIM_TOOL_FLAG_PREFIX,
+    are_shims_installed, canonicalize_best_effort, find_host_binary, install_shims,
+    install_shims_for_phlox_dir, load_projects_readonly, lookup_db_port_readonly,
+    match_project_for_dir, resolve_project_for_dir, resolve_shim_execution, ShimContext, ShimError,
+    ShimExecutionPlan, ShimTool, PHLOX_SHIM_TOOL_ENV, PHLOX_SHIM_TOOL_FLAG_PREFIX,
 };

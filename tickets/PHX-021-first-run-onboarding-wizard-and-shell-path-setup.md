@@ -1,6 +1,6 @@
 # PHX-021 - First-Run Onboarding Wizard & Shell `PATH` Setup
 
-- **Status:** `Todo`
+- **Status:** `Done`
 - **Milestone:** Milestone 6 - Onboarding, Uninstall, Tests & Packaging
 
 ## Summary
