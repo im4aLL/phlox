@@ -1,0 +1,10 @@
+[package]
+name = "phlox"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+eframe.workspace = true
+phlox-core.workspace = true
+thiserror.workspace = true

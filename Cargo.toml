@@ -1,0 +1,22 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/phlox-core",
+    "crates/phloxd",
+    "crates/phlox",
+    "crates/phlox-shim",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+authors = ["Phlox Contributors"]
+
+[workspace.dependencies]
+ctrlc = { version = "3.4", features = ["termination"] }
+eframe = "0.31"
+phlox-core = { path = "crates/phlox-core" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"

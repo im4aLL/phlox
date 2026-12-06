@@ -1,0 +1,11 @@
+[package]
+name = "phloxd"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ctrlc.workspace = true
+phlox-core.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

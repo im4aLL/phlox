@@ -6,9 +6,9 @@ Tracks all v1 work derived from [product.md](../product.md), sequenced in observ
 
 | Status | Count |
 | --- | --- |
-| Done | 2 |
+| Done | 3 |
 | In Progress | 0 |
-| Todo | 22 |
+| Todo | 21 |
 | Blocked | 0 |
 
 ## Milestone 0 - Product & Technical Foundation
@@ -17,7 +17,7 @@ Tracks all v1 work derived from [product.md](../product.md), sequenced in observ
 | --- | --- | --- |
 | [PHX-001](./PHX-001-product-definition.md) | Product Definition | `Done` |
 | [PHX-002](./PHX-002-research-and-verify-upstream-binary-feeds.md) | Research & Verify Upstream Binary Feeds | `Done` |
-| [PHX-003](./PHX-003-bootstrap-cargo-workspace-and-gui-daemon-handshake.md) | Bootstrap Cargo Workspace & GUI-Daemon Handshake | `Todo` |
+| [PHX-003](./PHX-003-bootstrap-cargo-workspace-and-gui-daemon-handshake.md) | Bootstrap Cargo Workspace & GUI-Daemon Handshake | `Done` |
 
 ## Milestone 1 - First End-to-End PHP Site
 

@@ -1,0 +1,101 @@
+//! Integration tests for `phlox` sidecar daemon lifecycle management.
+
+use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use phlox::sidecar::{SidecarDaemon, SidecarError};
+use phlox_core::IpcClient;
+
+/// Counter used to generate unique short socket filenames per test.
+static SOCKET_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Creates a short unique socket path inside `/tmp`.
+fn unique_socket_path(label: &str) -> PathBuf {
+    let id = SOCKET_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+
+    std::env::temp_dir().join(format!("phlox-sidecar-{label}-{pid}-{id}.sock"))
+}
+
+/// Locates the workspace `phloxd` binary in `target/<profile>/phloxd`.
+fn workspace_phloxd_binary() -> Option<PathBuf> {
+    let current_exe = std::env::current_exe().ok()?;
+    let deps_dir = current_exe.parent()?;
+    let target_profile_dir = deps_dir.parent()?;
+    let candidate = target_profile_dir.join("phloxd");
+
+    if candidate.is_file() {
+        Some(candidate)
+    } else {
+        None
+    }
+}
+
+#[test]
+fn sidecar_spawns_connects_and_cleans_up_on_shutdown() {
+    let Some(daemon_bin) = workspace_phloxd_binary() else {
+        panic!(
+            "expected compiled `phloxd` binary next to target profile directory; run `cargo build --workspace`"
+        );
+    };
+
+    let socket_path = unique_socket_path("lifecycle");
+    let _ = fs::remove_file(&socket_path);
+
+    let (mut sidecar, initial_status) =
+        SidecarDaemon::spawn_with_binary(daemon_bin, socket_path.clone())
+            .expect("sidecar should spawn and complete handshake");
+
+    let child_pid = sidecar.child_pid().expect("child PID should be present");
+    assert_eq!(initial_status.pid, child_pid);
+    assert!(socket_path.exists());
+
+    let refreshed = sidecar.status().expect("status refresh should succeed");
+    assert_eq!(refreshed.pid, child_pid);
+
+    sidecar.shutdown();
+    assert!(sidecar.child_pid().is_none());
+    assert!(
+        !socket_path.exists(),
+        "socket file should not remain after sidecar shutdown"
+    );
+
+    let probe = IpcClient::new(socket_path);
+    assert!(
+        probe.ping().is_err(),
+        "daemon should no longer respond after shutdown"
+    );
+}
+
+#[test]
+fn sidecar_drop_shuts_down_daemon_and_removes_socket() {
+    let Some(daemon_bin) = workspace_phloxd_binary() else {
+        panic!("expected compiled `phloxd` binary");
+    };
+
+    let socket_path = unique_socket_path("drop");
+    let _ = fs::remove_file(&socket_path);
+
+    {
+        let (sidecar, status) = SidecarDaemon::spawn_with_binary(daemon_bin, socket_path.clone())
+            .expect("sidecar should start");
+        assert!(status.pid > 0);
+        assert!(sidecar.socket_path().exists());
+    }
+
+    assert!(
+        !socket_path.exists(),
+        "dropping SidecarDaemon should cleanly shut down phloxd and remove socket"
+    );
+}
+
+#[test]
+fn sidecar_reports_error_when_binary_is_missing() {
+    let socket_path = unique_socket_path("missing");
+    let missing_bin = PathBuf::from("/nonexistent/path/to/phloxd");
+
+    let result = SidecarDaemon::spawn_with_binary(missing_bin, socket_path);
+
+    assert!(matches!(result, Err(SidecarError::Spawn { .. })));
+}

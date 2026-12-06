@@ -1,6 +1,6 @@
 # PHX-003 - Bootstrap Cargo Workspace & GUI-Daemon Handshake
 
-- **Status:** `Todo`
+- **Status:** `Done`
 - **Milestone:** Milestone 0 - Product & Technical Foundation
 
 ## Summary
