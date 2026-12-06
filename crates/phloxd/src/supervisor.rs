@@ -19,8 +19,8 @@ use phlox_core::{
     write_phpmyadmin_config, ApacheHttpdConfig, ApacheVhostConfig, CaddyConfig, CaddyRouteConfig,
     CoreError, DbEngine, DbWebUiStatus, DbWebUiTarget, DbWebUiTool, DropDatabaseStatus,
     LogRotationPolicy, PhpFpmConfig, PhpReloadStatus, PhpSelection, PortCheckOptions, PortConflict,
-    Project, ProjectRegistry, ProjectRunState, ProjectRuntimeState, RegistryError,
-    RunningDbInstance, RuntimeCatalog, RuntimeKind, PROTOCOL_HTTP,
+    Project, ProjectPathHealth, ProjectRegistry, ProjectRunState, ProjectRuntimeState,
+    RegistryError, RunningDbInstance, RuntimeCatalog, RuntimeKind, PROTOCOL_HTTP,
 };
 use thiserror::Error;
 
@@ -32,6 +32,7 @@ use crate::process::{
     append_daemon_log, open_log_stdio, remove_file_if_exists, stop_all_processes, ManagedProcess,
     DEFAULT_STOP_GRACE_PERIOD,
 };
+use crate::recovery::{tracked_pid_path, write_tracked_pid_file, TrackedProcessRecord};
 
 /// Maximum time to wait for a newly spawned service (`php-fpm`, `httpd`, `caddy`) to become ready.
 const SERVICE_READY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -78,9 +79,20 @@ pub enum SupervisorError {
     #[error("project with id {0} was not found")]
     ProjectNotFound(i64),
 
-    /// The project's root directory or configured document root is missing on disk.
-    #[error("project directory is missing: {0}")]
+    /// The project's root directory is missing, moved, deleted, or on an unmounted drive.
+    #[error("project directory is missing or its drive is unmounted: {0}. Reconnect the drive or edit the project to update its path.")]
     MissingProjectDir(PathBuf),
+
+    /// The project's root directory exists, but its configured public subfolder is missing.
+    #[error("configured public subfolder `/{public_subfolder}` is missing for project \"{project_name}\" ({document_root}). Restore the folder or edit the project's document root.")]
+    MissingPublicSubfolder {
+        /// Display name of the project.
+        project_name: String,
+        /// Configured relative public subfolder (e.g. `"public"`).
+        public_subfolder: String,
+        /// Expected full document root path.
+        document_root: PathBuf,
+    },
 
     /// A required runtime binary (`php-fpm`, `httpd`, or `caddy`) is not installed yet.
     #[error("required runtime {runtime} is not installed (expected under {expected_dir})")]
@@ -831,6 +843,7 @@ impl ProcessSupervisor {
         write_text_file(&conf_path, &conf)?;
 
         let service_label = format!("php-fpm {php_version}");
+        let tracked_pid = tracked_pid_path(&run_dir, &format!("php-fpm-{php_version}"));
         let child = Command::new(&binary)
             .arg("-F")
             .arg("-y")
@@ -847,10 +860,22 @@ impl ProcessSupervisor {
                 source,
             })?;
 
+        let record = TrackedProcessRecord::new(
+            child.id(),
+            format!("php-fpm-{php_version}"),
+            binary,
+            vec![
+                conf_path.display().to_string(),
+                ini_path.display().to_string(),
+            ],
+            libc::SIGTERM,
+        );
+        let _ = write_tracked_pid_file(&tracked_pid, &record);
+
         let mut process = ManagedProcess::new(
             service_label,
             child,
-            vec![socket_path.clone(), pid_path],
+            vec![socket_path.clone(), pid_path, tracked_pid],
         );
 
         if let Err(err) = wait_for_unix_socket(&mut process, &socket_path) {
@@ -958,6 +983,7 @@ impl ProcessSupervisor {
                 }
             })?;
 
+        let tracked_pid = tracked_pid_path(&self.config.run_dir(), "httpd");
         let child = Command::new(&binary)
             .arg("-f")
             .arg(&conf_path)
@@ -972,7 +998,16 @@ impl ProcessSupervisor {
                 source,
             })?;
 
-        let mut process = ManagedProcess::new("httpd", child, vec![pid_path]);
+        let record = TrackedProcessRecord::new(
+            child.id(),
+            "httpd",
+            binary,
+            vec![conf_path.display().to_string()],
+            libc::SIGTERM,
+        );
+        let _ = write_tracked_pid_file(&tracked_pid, &record);
+
+        let mut process = ManagedProcess::new("httpd", child, vec![pid_path, tracked_pid]);
         let listen_addr: SocketAddr = ([127, 0, 0, 1], self.config.apache_port).into();
 
         if let Err(err) = wait_for_tcp_port(&mut process, listen_addr) {
@@ -1105,6 +1140,7 @@ impl ProcessSupervisor {
                 }
             })?;
 
+        let tracked_pid = tracked_pid_path(&self.config.run_dir(), "caddy");
         let child = Command::new(&binary)
             .arg("run")
             .arg("--config")
@@ -1121,7 +1157,16 @@ impl ProcessSupervisor {
                 source,
             })?;
 
-        let mut process = ManagedProcess::new("caddy", child, Vec::new());
+        let record = TrackedProcessRecord::new(
+            child.id(),
+            "caddy",
+            binary,
+            vec![bootstrap_path.display().to_string()],
+            libc::SIGTERM,
+        );
+        let _ = write_tracked_pid_file(&tracked_pid, &record);
+
+        let mut process = ManagedProcess::new("caddy", child, vec![tracked_pid]);
 
         if let Err(err) = wait_for_caddy_admin(&mut process, &self.caddy_client, &self.config.caddy_admin_addr) {
             process.stop(DEFAULT_STOP_GRACE_PERIOD);
@@ -1174,17 +1219,21 @@ impl ProcessSupervisor {
 
     /// Validates that both the project root and effective document root exist as directories.
     fn validate_project_dirs(&self, project: &Project) -> Result<(), SupervisorError> {
-        if !project.root_exists() {
-            return Err(SupervisorError::MissingProjectDir(project.root_path.clone()));
+        match project.check_path_health() {
+            ProjectPathHealth::Available => Ok(()),
+            ProjectPathHealth::RootMissing { root_path } => {
+                Err(SupervisorError::MissingProjectDir(root_path))
+            }
+            ProjectPathHealth::PublicSubfolderMissing {
+                public_subfolder,
+                document_root,
+                ..
+            } => Err(SupervisorError::MissingPublicSubfolder {
+                project_name: project.name.clone(),
+                public_subfolder,
+                document_root,
+            }),
         }
-
-        let doc_root = project.document_root();
-
-        if !doc_root.is_dir() {
-            return Err(SupervisorError::MissingProjectDir(doc_root));
-        }
-
-        Ok(())
     }
 
     /// Ensures `<phlox_dir>/run`, `<phlox_dir>/config`, `<phlox_dir>/logs/{projects,services}`,

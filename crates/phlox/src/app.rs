@@ -175,9 +175,10 @@ impl PhloxApp {
         }
     }
 
-    /// Queries the sidecar for fresh [`DaemonStatus`] and running project states.
+    /// Queries the sidecar for fresh [`DaemonStatus`], running project states, and project disk health.
     fn refresh_status(&mut self) {
         self.last_poll = Instant::now();
+        self.projects.refresh_path_health();
 
         if let DaemonState::Running {
             sidecar,

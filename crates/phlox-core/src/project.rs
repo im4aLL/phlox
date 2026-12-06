@@ -119,6 +119,62 @@ pub struct DatabaseInstance {
     pub updated_at: i64,
 }
 
+/// Filesystem availability status for a registered project's root and document root.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ProjectPathHealth {
+    /// Both `root_path` and effective `document_root` exist as accessible directories on disk.
+    Available,
+    /// The project's `root_path` is missing, moved, deleted, or on an unmounted external drive.
+    RootMissing {
+        /// Expected project root directory path.
+        root_path: PathBuf,
+    },
+    /// The project's `root_path` exists, but its configured `public_subfolder` directory is missing.
+    PublicSubfolderMissing {
+        /// Existing project root directory path.
+        root_path: PathBuf,
+        /// Configured relative public subfolder (e.g. `"public"`).
+        public_subfolder: String,
+        /// Expected full document root path (`root_path.join(public_subfolder)`).
+        document_root: PathBuf,
+    },
+}
+
+impl ProjectPathHealth {
+    /// Returns `true` when both the project root and effective document root exist on disk.
+    pub fn is_available(&self) -> bool {
+        matches!(self, Self::Available)
+    }
+
+    /// Returns a concise status badge label when the project directory is unavailable.
+    pub fn short_badge(&self) -> Option<&'static str> {
+        match self {
+            Self::Available => None,
+            Self::RootMissing { .. } => Some("Directory missing / drive unmounted"),
+            Self::PublicSubfolderMissing { .. } => Some("Public subfolder missing"),
+        }
+    }
+
+    /// Returns a human-readable diagnostic description when the project directory is unavailable.
+    pub fn detail_message(&self) -> Option<String> {
+        match self {
+            Self::Available => None,
+            Self::RootMissing { root_path } => Some(format!(
+                "Project directory is missing or its drive is unmounted: {}",
+                root_path.display()
+            )),
+            Self::PublicSubfolderMissing {
+                public_subfolder,
+                document_root,
+                ..
+            } => Some(format!(
+                "Configured public subfolder `/{public_subfolder}` is missing: {}",
+                document_root.display()
+            )),
+        }
+    }
+}
+
 /// Candidate document-root subfolders auto-detected in priority order.
 const AUTO_DETECT_SUBFOLDERS: [&str; 2] = ["public", "web"];
 
@@ -165,6 +221,30 @@ impl Project {
     /// Returns `true` if `root_path` currently exists as a directory on disk.
     pub fn root_exists(&self) -> bool {
         self.root_path.is_dir()
+    }
+
+    /// Inspects disk state for this project's `root_path` and configured `public_subfolder`
+    /// without mutating or deleting any project metadata.
+    pub fn check_path_health(&self) -> ProjectPathHealth {
+        if !self.root_path.is_dir() {
+            return ProjectPathHealth::RootMissing {
+                root_path: self.root_path.clone(),
+            };
+        }
+
+        if let Some(subfolder) = &self.public_subfolder {
+            let document_root = self.document_root();
+
+            if !document_root.is_dir() {
+                return ProjectPathHealth::PublicSubfolderMissing {
+                    root_path: self.root_path.clone(),
+                    public_subfolder: subfolder.clone(),
+                    document_root,
+                };
+            }
+        }
+
+        ProjectPathHealth::Available
     }
 
     /// Returns `true` if this project is configured to serve over HTTPS.
@@ -924,5 +1004,84 @@ mod tests {
         assert!(normalize_db_name("123abc").is_err());
         assert!(normalize_db_name("bad-name").is_err());
         assert!(normalize_db_name("bad;drop").is_err());
+    }
+
+    #[test]
+    fn checks_project_path_health_for_missing_root_subfolder_and_recovery() {
+        let base = std::env::temp_dir().join(format!(
+            "phlox-path-health-test-{}",
+            std::process::id()
+        ));
+        let root = base.join("my-app");
+        let public = root.join("public");
+        let moved_root = base.join("my-app-moved");
+        let moved_public = root.join("public-moved");
+
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&public).expect("create project and public dir");
+
+        let project = Project {
+            id: 1,
+            name: "My App".to_string(),
+            slug: "my-app".to_string(),
+            domain: "my-app.test".to_string(),
+            protocol: PROTOCOL_HTTP.to_string(),
+            root_path: root.clone(),
+            public_subfolder: Some("public".to_string()),
+            php_version: "8.4.23".to_string(),
+            db_engine: None,
+            db_version: None,
+            db_name: None,
+            created_at: 0,
+            updated_at: 0,
+        };
+
+        assert_eq!(project.check_path_health(), ProjectPathHealth::Available);
+        assert!(project.check_path_health().is_available());
+        assert_eq!(project.check_path_health().short_badge(), None);
+
+        // Temporarily rename public/ subfolder.
+        fs::rename(&public, &moved_public).expect("rename public");
+        let sub_health = project.check_path_health();
+        assert_eq!(
+            sub_health,
+            ProjectPathHealth::PublicSubfolderMissing {
+                root_path: root.clone(),
+                public_subfolder: "public".to_string(),
+                document_root: public.clone(),
+            }
+        );
+        assert!(!sub_health.is_available());
+        assert_eq!(sub_health.short_badge(), Some("Public subfolder missing"));
+        assert!(sub_health
+            .detail_message()
+            .is_some_and(|msg| msg.contains("/public")));
+
+        // Restore public/ and temporarily rename entire project root (simulating unmounted drive).
+        fs::rename(&moved_public, &public).expect("restore public");
+        assert_eq!(project.check_path_health(), ProjectPathHealth::Available);
+
+        fs::rename(&root, &moved_root).expect("rename root");
+        let root_health = project.check_path_health();
+        assert_eq!(
+            root_health,
+            ProjectPathHealth::RootMissing {
+                root_path: root.clone(),
+            }
+        );
+        assert!(!root_health.is_available());
+        assert_eq!(
+            root_health.short_badge(),
+            Some("Directory missing / drive unmounted")
+        );
+        assert!(root_health
+            .detail_message()
+            .is_some_and(|msg| msg.contains("unmounted")));
+
+        // Restoring root restores Available health.
+        fs::rename(&moved_root, &root).expect("restore root");
+        assert_eq!(project.check_path_health(), ProjectPathHealth::Available);
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

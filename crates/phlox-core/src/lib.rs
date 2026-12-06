@@ -55,8 +55,8 @@ pub use hosts::{
 };
 pub use ipc::{
     DaemonStatus, DbWebUiStatus, DnsResponderStatus, DropDatabaseStatus, IpcClient, IpcRequest,
-    IpcResponse, PhpReloadStatus, ProjectRunState, ProjectRuntimeState, DEFAULT_IPC_TIMEOUT,
-    LIFECYCLE_IPC_TIMEOUT,
+    IpcResponse, PhpReloadStatus, ProjectRunState, ProjectRuntimeState, StartupRecoverySummary,
+    DEFAULT_IPC_TIMEOUT, LIFECYCLE_IPC_TIMEOUT,
 };
 pub use logs::{
     append_log_line, clear_log, list_log_sources, open_log_file_append, read_log_tail,
@@ -86,8 +86,8 @@ pub use project::{
     default_domain_for_slug, default_project_name, derive_db_name, detect_public_subfolder,
     is_reserved_domain, is_test_tld, normalize_db_engine, normalize_db_name, normalize_domain,
     normalize_protocol, normalize_public_subfolder, requires_hosts_fallback, slugify,
-    DatabaseInstance, DbEngine, NewProject, Project, RegistryError, UpdateProject,
-    DEFAULT_PROTOCOL, PROTOCOL_HTTP, PROTOCOL_HTTPS, RESERVED_DOMAINS,
+    DatabaseInstance, DbEngine, NewProject, Project, ProjectPathHealth, RegistryError,
+    UpdateProject, DEFAULT_PROTOCOL, PROTOCOL_HTTP, PROTOCOL_HTTPS, RESERVED_DOMAINS,
 };
 pub use registry::ProjectRegistry;
 pub use runtime::{

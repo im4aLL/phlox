@@ -19,6 +19,7 @@ use crate::process::{
     open_log_stdio, remove_file_if_exists, stop_all_processes, ManagedProcess,
     DEFAULT_STOP_GRACE_PERIOD,
 };
+use crate::recovery::{tracked_pid_path, write_tracked_pid_file, TrackedProcessRecord};
 use crate::supervisor::SupervisorError;
 
 /// Maximum time to wait for a newly spawned `mysqld`/`mariadbd` process to accept connections.
@@ -233,16 +234,30 @@ impl MysqlSupervisor {
                 command.arg("--mysqlx=0");
             }
 
+            let tracked_pid =
+                tracked_pid_path(&run_dir, &format!("{}-{version}", engine.as_str()));
             let child = command.spawn().map_err(|source| SupervisorError::Spawn {
                 service: service_label.clone(),
                 binary: server_binary.clone(),
                 source,
             })?;
 
+            let record = TrackedProcessRecord::new(
+                child.id(),
+                format!("{}-{version}", engine.as_str()),
+                server_binary,
+                vec![
+                    data_dir.display().to_string(),
+                    socket_path.display().to_string(),
+                ],
+                libc::SIGTERM,
+            );
+            let _ = write_tracked_pid_file(&tracked_pid, &record);
+
             let mut process = ManagedProcess::new(
                 service_label,
                 child,
-                vec![socket_path.clone(), pid_path],
+                vec![socket_path.clone(), pid_path, tracked_pid],
             );
 
             let tcp_addr: SocketAddr = ([127, 0, 0, 1], port).into();

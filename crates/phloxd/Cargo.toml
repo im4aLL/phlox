@@ -8,6 +8,7 @@ license.workspace = true
 ctrlc.workspace = true
 libc.workspace = true
 phlox-core.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 ureq.workspace = true

@@ -20,6 +20,7 @@ use crate::process::{
     open_log_stdio, remove_file_if_exists, stop_all_processes, ManagedProcess,
     DEFAULT_STOP_GRACE_PERIOD,
 };
+use crate::recovery::{tracked_pid_path, write_tracked_pid_file, TrackedProcessRecord};
 use crate::supervisor::SupervisorError;
 
 /// Maximum time to wait for a newly spawned `postgres` process to accept connections.
@@ -225,6 +226,7 @@ impl PostgresSupervisor {
             remove_file_if_exists(&socket_lock_file);
 
             let service_label = format!("PostgreSQL {version}");
+            let tracked_pid = tracked_pid_path(&run_dir, &format!("postgres-{version}"));
             let child = Command::new(&server_binary)
                 .arg("-D")
                 .arg(&data_dir)
@@ -244,12 +246,24 @@ impl PostgresSupervisor {
                     source,
                 })?;
 
+            let record = TrackedProcessRecord::new(
+                child.id(),
+                format!("postgres-{version}"),
+                server_binary,
+                vec![
+                    data_dir.display().to_string(),
+                    socket_dir.display().to_string(),
+                ],
+                libc::SIGINT,
+            );
+            let _ = write_tracked_pid_file(&tracked_pid, &record);
+
             // Use SIGINT (PostgreSQL Fast Shutdown) so clean checkpoints flush immediately without
             // hanging on idle client connections.
             let mut process = ManagedProcess::new(
                 service_label,
                 child,
-                vec![socket_file.clone(), socket_lock_file, pid_file],
+                vec![socket_file.clone(), socket_lock_file, pid_file, tracked_pid],
             )
             .with_stop_signal(libc::SIGINT);
 

@@ -146,6 +146,21 @@ pub struct DnsResponderStatus {
     pub error: Option<String>,
 }
 
+/// Summary of crash and orphan cleanup performed by `phloxd` on startup.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct StartupRecoverySummary {
+    /// Number of `.pid` files scanned in `<phlox_dir>/run`.
+    pub scanned_pid_files: usize,
+    /// Number of live orphaned Phlox child processes terminated during recovery.
+    pub terminated_orphans: usize,
+    /// Number of stale `.pid` files removed (including dead, malformed, or PID-reused entries).
+    pub removed_stale_pid_files: usize,
+    /// Number of live non-Phlox processes skipped because their command line did not match.
+    pub skipped_unrelated_pids: usize,
+    /// Number of stale service Unix socket or lock files removed from `<phlox_dir>/run`.
+    pub removed_stale_sockets: usize,
+}
+
 /// Runtime status snapshot returned by `phloxd`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DaemonStatus {
@@ -163,6 +178,9 @@ pub struct DaemonStatus {
     /// Detected TCP port conflicts on Caddy HTTP, HTTPS, or Admin API ports.
     #[serde(default)]
     pub port_conflicts: Vec<PortConflict>,
+    /// Summary of crash/orphan process and socket cleanup performed when `phloxd` started.
+    #[serde(default)]
+    pub startup_recovery: StartupRecoverySummary,
 }
 
 /// Response messages sent from `phloxd` back to IPC clients.
@@ -510,6 +528,13 @@ mod tests {
                 error: None,
             },
             port_conflicts: Vec::new(),
+            startup_recovery: StartupRecoverySummary {
+                scanned_pid_files: 3,
+                terminated_orphans: 2,
+                removed_stale_pid_files: 3,
+                skipped_unrelated_pids: 1,
+                removed_stale_sockets: 2,
+            },
         };
         let project_state = ProjectRuntimeState {
             project_id: 7,

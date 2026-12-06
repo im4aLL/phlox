@@ -10,8 +10,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use phlox_core::ipc::{
-    DaemonStatus, DnsResponderStatus, IpcClient, IpcRequest, IpcResponse, DEFAULT_IPC_TIMEOUT,
-    LIFECYCLE_IPC_TIMEOUT,
+    DaemonStatus, DnsResponderStatus, IpcClient, IpcRequest, IpcResponse, StartupRecoverySummary,
+    DEFAULT_IPC_TIMEOUT, LIFECYCLE_IPC_TIMEOUT,
 };
 use phlox_core::paths::ensure_parent_dir;
 use phlox_core::{rotate_all_logs, CoreError, LogRotationPolicy};
@@ -20,6 +20,7 @@ use thiserror::Error;
 use crate::config::{ConfigError, DaemonConfig, DaemonConfigOverrides};
 use crate::dns::DnsResponder;
 use crate::process::append_daemon_log;
+use crate::recovery::recover_orphaned_state;
 use crate::supervisor::ProcessSupervisor;
 
 /// Poll interval used by the non-blocking accept loop to check for shutdown signals.
@@ -161,6 +162,7 @@ pub struct DaemonServer {
     socket_path: PathBuf,
     phlox_dir: PathBuf,
     started_at: Instant,
+    startup_recovery: StartupRecoverySummary,
     supervisor: Mutex<ProcessSupervisor>,
     dns: Mutex<ManagedDns>,
     _socket_guard: SocketGuard,
@@ -196,6 +198,9 @@ impl DaemonServer {
         ensure_parent_dir(&socket_path)?;
         prepare_socket_path(&socket_path)?;
 
+        let _ = rotate_all_logs(&phlox_dir, LogRotationPolicy::default());
+        let startup_recovery = recover_orphaned_state(&phlox_dir, &config.run_dir());
+
         let listener = UnixListener::bind(&socket_path).map_err(|source| DaemonError::Bind {
             path: socket_path.clone(),
             source,
@@ -203,7 +208,6 @@ impl DaemonServer {
 
         listener.set_nonblocking(true)?;
 
-        let _ = rotate_all_logs(&phlox_dir, LogRotationPolicy::default());
         append_daemon_log(
             &phlox_dir,
             &format!(
@@ -222,6 +226,7 @@ impl DaemonServer {
             socket_path,
             phlox_dir,
             started_at: Instant::now(),
+            startup_recovery,
             supervisor,
             dns,
             _socket_guard: socket_guard,
@@ -372,6 +377,7 @@ impl DaemonServer {
                     socket_path: self.socket_path.display().to_string(),
                     dns: self.dns_status(),
                     port_conflicts,
+                    startup_recovery: self.startup_recovery.clone(),
                 })
             }
             IpcRequest::StartProject { project_id } => self.with_supervisor(|supervisor| {

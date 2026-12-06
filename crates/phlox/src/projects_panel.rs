@@ -7,8 +7,8 @@ use eframe::egui;
 use phlox_core::{
     default_domain_for_slug, default_project_name, derive_db_name, detect_public_subfolder,
     requires_hosts_fallback, resolve_phlox_dir, slugify, DbEngine, DbWebUiTool, IpcClient,
-    NewProject, Project, ProjectRegistry, RegistryError, RuntimeKind, UpdateProject,
-    DEFAULT_PROTOCOL, PROTOCOL_HTTP, PROTOCOL_HTTPS,
+    NewProject, Project, ProjectPathHealth, ProjectRegistry, RegistryError, RuntimeKind,
+    UpdateProject, DEFAULT_PROTOCOL, PROTOCOL_HTTP, PROTOCOL_HTTPS,
 };
 
 use crate::db_connection::{
@@ -211,6 +211,7 @@ pub struct ProjectsPanel {
     registry_error: Option<String>,
     phlox_dir: Option<PathBuf>,
     projects: Vec<Project>,
+    path_health: BTreeMap<i64, ProjectPathHealth>,
     db_ports: BTreeMap<(String, String), u16>,
     available_php_versions: Vec<String>,
     available_mysql_versions: Vec<String>,
@@ -242,6 +243,7 @@ impl ProjectsPanel {
             Ok(list) => (list, None),
             Err(err) => (Vec::new(), Some(err.to_string())),
         };
+        let path_health = compute_project_path_health(&projects);
         let db_ports = load_or_allocate_project_db_ports(&registry, &projects);
 
         Self {
@@ -249,6 +251,7 @@ impl ProjectsPanel {
             registry_error,
             phlox_dir,
             projects,
+            path_health,
             db_ports,
             available_php_versions,
             available_mysql_versions,
@@ -268,6 +271,7 @@ impl ProjectsPanel {
             registry_error: Some(error),
             phlox_dir: resolve_phlox_dir(None).ok(),
             projects: Vec::new(),
+            path_health: BTreeMap::new(),
             db_ports: BTreeMap::new(),
             available_php_versions: Vec::new(),
             available_mysql_versions: Vec::new(),
@@ -283,6 +287,23 @@ impl ProjectsPanel {
     /// Returns the currently loaded list of registered projects.
     pub fn projects(&self) -> &[Project] {
         &self.projects
+    }
+
+    /// Re-checks disk availability for every loaded project without mutating project metadata.
+    pub fn refresh_path_health(&mut self) {
+        self.path_health = compute_project_path_health(&self.projects);
+    }
+
+    /// Returns the cached [`ProjectPathHealth`] for `project_id`, if loaded.
+    pub fn project_path_health(&self, project_id: i64) -> Option<&ProjectPathHealth> {
+        self.path_health.get(&project_id)
+    }
+
+    /// Returns `true` when `project_id` exists and its root and document root directories are available.
+    pub fn can_start_project(&self, project_id: i64) -> bool {
+        self.path_health
+            .get(&project_id)
+            .is_some_and(ProjectPathHealth::is_available)
     }
 
     /// Returns available catalog database versions for `engine` on the current host platform.
@@ -319,6 +340,7 @@ impl ProjectsPanel {
         match registry.list_projects() {
             Ok(projects) => {
                 self.db_ports = load_or_allocate_project_db_ports(registry, &projects);
+                self.path_health = compute_project_path_health(&projects);
                 self.projects = projects;
                 self.registry_error = None;
             }
@@ -461,6 +483,11 @@ impl ProjectsPanel {
                 for project in &self.projects {
                     let is_running = lifecycle.is_running(project.id);
                     let pending_action = lifecycle.pending_action(project.id);
+                    let path_health = self
+                        .path_health
+                        .get(&project.id)
+                        .cloned()
+                        .unwrap_or_else(|| project.check_path_health());
 
                     egui::Frame::group(ui.style()).show(ui, |ui| {
                         ui.set_width(ui.available_width());
@@ -583,11 +610,19 @@ impl ProjectsPanel {
                                 );
                             }
 
-                            if !project.root_exists() {
-                                ui.colored_label(
-                                    egui::Color32::from_rgb(218, 54, 51),
-                                    "Missing folder",
-                                );
+                            if let Some(badge) = path_health.short_badge() {
+                                let badge_color = match &path_health {
+                                    ProjectPathHealth::RootMissing { .. } => {
+                                        egui::Color32::from_rgb(218, 54, 51)
+                                    }
+                                    ProjectPathHealth::PublicSubfolderMissing { .. } => {
+                                        egui::Color32::from_rgb(210, 153, 34)
+                                    }
+                                    ProjectPathHealth::Available => {
+                                        egui::Color32::from_rgb(46, 160, 67)
+                                    }
+                                };
+                                ui.colored_label(badge_color, badge);
                             }
 
                             ui.with_layout(
@@ -605,10 +640,18 @@ impl ProjectsPanel {
                                         ipc_client.is_some() && pending_action.is_none();
 
                                     if is_running {
-                                        if ui
-                                            .add_enabled(can_control, egui::Button::new("Restart"))
-                                            .clicked()
-                                        {
+                                        let can_restart =
+                                            can_control && path_health.is_available();
+                                        let mut restart_resp = ui.add_enabled(
+                                            can_restart,
+                                            egui::Button::new("Restart"),
+                                        );
+
+                                        if let Some(detail) = path_health.detail_message() {
+                                            restart_resp = restart_resp.on_disabled_hover_text(detail);
+                                        }
+
+                                        if restart_resp.clicked() {
                                             lifecycle_request = Some((
                                                 project.id,
                                                 project.name.clone(),
@@ -627,12 +670,16 @@ impl ProjectsPanel {
                                             ));
                                         }
                                     } else {
-                                        let can_start = can_control && project.root_exists();
+                                        let can_start =
+                                            can_control && path_health.is_available();
+                                        let mut start_resp =
+                                            ui.add_enabled(can_start, egui::Button::new("Start"));
 
-                                        if ui
-                                            .add_enabled(can_start, egui::Button::new("Start"))
-                                            .clicked()
-                                        {
+                                        if let Some(detail) = path_health.detail_message() {
+                                            start_resp = start_resp.on_disabled_hover_text(detail);
+                                        }
+
+                                        if start_resp.clicked() {
                                             lifecycle_request = Some((
                                                 project.id,
                                                 project.name.clone(),
@@ -656,6 +703,24 @@ impl ProjectsPanel {
                             ui.small(format!("{doc_root_label} | URL: {}", runtime_state.url));
                         } else {
                             ui.small(doc_root_label);
+                        }
+
+                        if let Some(detail) = path_health.detail_message() {
+                            let (warn_color, hint) = match &path_health {
+                                ProjectPathHealth::RootMissing { .. } => (
+                                    egui::Color32::from_rgb(218, 54, 51),
+                                    "Reconnect the drive or click Edit to relink the project path.",
+                                ),
+                                ProjectPathHealth::PublicSubfolderMissing { .. } => (
+                                    egui::Color32::from_rgb(210, 153, 34),
+                                    "Restore the folder or click Edit to update the public subfolder.",
+                                ),
+                                ProjectPathHealth::Available => {
+                                    (egui::Color32::from_rgb(46, 160, 67), "")
+                                }
+                            };
+                            ui.add_space(2.0);
+                            ui.colored_label(warn_color, format!("{detail} {hint}"));
                         }
 
                         if let Some(ini_path) = php_ini.ini_path(&project.php_version) {
@@ -1520,6 +1585,14 @@ impl ProjectsPanel {
     }
 }
 
+/// Evaluates disk availability for every project in `projects` without mutating metadata.
+fn compute_project_path_health(projects: &[Project]) -> BTreeMap<i64, ProjectPathHealth> {
+    projects
+        .iter()
+        .map(|project| (project.id, project.check_path_health()))
+        .collect()
+}
+
 /// Resolves or allocates persisted TCP ports for every managed `(engine, version)` pair used by
 /// `projects` so the UI always displays stable ports matching `phloxd`.
 fn load_or_allocate_project_db_ports(
@@ -1898,5 +1971,111 @@ mod tests {
         let _ = fs::remove_file(&sock_path);
         let _ = fs::remove_dir_all(&dir_a);
         let _ = fs::remove_dir_all(&dir_b);
+    }
+
+    #[test]
+    fn flags_missing_root_and_public_subfolder_preserves_metadata_and_recovers_cleanly() {
+        let project_dir = create_temp_project("fs-resilient", Some("public"));
+        let relink_dir = create_temp_project("fs-relinked", Some("public"));
+        let moved_root = project_dir.with_file_name(format!(
+            "{}-moved",
+            project_dir.file_name().unwrap().to_string_lossy()
+        ));
+        let public_dir = project_dir.join("public");
+        let moved_public = project_dir.join("public-moved");
+
+        let registry = ProjectRegistry::open_in_memory().expect("open in-memory registry");
+        let php_ver = registry.available_php_versions()[0].clone();
+        let created = registry
+            .add_project(NewProject {
+                name: Some("External Drive App".to_string()),
+                domain: Some("extapp.test".to_string()),
+                protocol: Some(PROTOCOL_HTTPS.to_string()),
+                root_path: project_dir.clone(),
+                public_subfolder: Some("public".to_string()),
+                php_version: php_ver.clone(),
+                db_engine: None,
+                db_version: None,
+                db_name: None,
+            })
+            .expect("register project");
+
+        let mut panel = ProjectsPanel::from_registry(registry);
+        let mut downloads = RuntimeDownloadController::with_error("test offline".to_string());
+        let mut lifecycle = ProjectLifecycleController::new();
+        let mut hosts = HostsController::with_hosts_path(
+            relink_dir.join("hosts.test"),
+            phlox_core::SetupPlatform::MacOs,
+            panel.projects(),
+        );
+
+        assert_eq!(
+            panel.project_path_health(created.id),
+            Some(&ProjectPathHealth::Available)
+        );
+        assert!(panel.can_start_project(created.id));
+
+        // 1. Temporarily rename `public/` subfolder: UI flags it and disables Start while preserving metadata.
+        fs::rename(&public_dir, &moved_public).expect("rename public");
+        panel.refresh_path_health();
+
+        assert!(matches!(
+            panel.project_path_health(created.id),
+            Some(ProjectPathHealth::PublicSubfolderMissing {
+                public_subfolder,
+                ..
+            }) if public_subfolder == "public"
+        ));
+        assert!(!panel.can_start_project(created.id));
+        assert_eq!(panel.projects()[0].name, "External Drive App");
+        assert_eq!(panel.projects()[0].domain, "extapp.test");
+        assert_eq!(panel.projects()[0].protocol, PROTOCOL_HTTPS);
+
+        // Restoring `public/` and refreshing restores Available health.
+        fs::rename(&moved_public, &public_dir).expect("restore public");
+        panel.refresh_path_health();
+        assert_eq!(
+            panel.project_path_health(created.id),
+            Some(&ProjectPathHealth::Available)
+        );
+        assert!(panel.can_start_project(created.id));
+
+        // 2. Temporarily rename entire project root (simulating unmounted external drive).
+        fs::rename(&project_dir, &moved_root).expect("rename root");
+        panel.refresh_path_health();
+
+        assert!(matches!(
+            panel.project_path_health(created.id),
+            Some(ProjectPathHealth::RootMissing { .. })
+        ));
+        assert!(!panel.can_start_project(created.id));
+        assert_eq!(panel.projects()[0].php_version, php_ver);
+
+        // 3. Edit allows relinking the missing project to a valid directory without losing settings.
+        let mut edit_form = ProjectFormState::from_project(&panel.projects()[0]);
+        edit_form.root_path = relink_dir.display().to_string();
+        panel.form = Some(edit_form);
+        panel.submit_active_form(&mut downloads, &mut lifecycle, &mut hosts, None);
+
+        assert!(panel.form.is_none());
+        assert_eq!(
+            panel.project_path_health(created.id),
+            Some(&ProjectPathHealth::Available)
+        );
+        assert!(panel.can_start_project(created.id));
+        assert_eq!(panel.projects()[0].domain, "extapp.test");
+        assert_eq!(panel.projects()[0].protocol, PROTOCOL_HTTPS);
+
+        // 4. Remove works cleanly even when the project directory is missing on disk.
+        fs::remove_dir_all(&relink_dir).expect("delete relinked dir");
+        panel.refresh_path_health();
+        assert!(!panel.can_start_project(created.id));
+
+        let to_remove = PendingRemoveState::new(panel.projects()[0].clone());
+        panel.confirm_remove(to_remove, &lifecycle, &mut hosts, None);
+        assert!(panel.projects().is_empty());
+
+        let _ = fs::remove_dir_all(&moved_root);
+        let _ = fs::remove_dir_all(&project_dir);
     }
 }
