@@ -6,9 +6,9 @@ Tracks all v1 work derived from [product.md](../product.md), sequenced in observ
 
 | Status | Count |
 | --- | --- |
-| Done | 14 |
+| Done | 15 |
 | In Progress | 0 |
-| Todo | 10 |
+| Todo | 9 |
 | Blocked | 0 |
 
 ## Milestone 0 - Product & Technical Foundation
@@ -49,7 +49,7 @@ Tracks all v1 work derived from [product.md](../product.md), sequenced in observ
 
 | Ticket | Title | Status |
 | --- | --- | --- |
-| [PHX-015](./PHX-015-standalone-php-composer-mysql-and-psql-cli-shims.md) | Standalone `php`, `composer`, `mysql` & `psql` CLI Shims | `Todo` |
+| [PHX-015](./PHX-015-standalone-php-composer-mysql-and-psql-cli-shims.md) | Standalone `php`, `composer`, `mysql` & `psql` CLI Shims | `Done` |
 | [PHX-016](./PHX-016-managed-composer-phar-and-runtime-manager-ui.md) | Managed Composer PHAR & Runtime Manager UI | `Todo` |
 
 ## Milestone 5 - Logs, System Tray, Hardening & Diagnostics

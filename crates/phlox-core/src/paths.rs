@@ -9,6 +9,9 @@ use crate::error::CoreError;
 /// Environment variable that overrides the default Phlox data directory (`~/.phlox`).
 pub const PHLOX_DATA_DIR_ENV: &str = "PHLOX_DATA_DIR";
 
+/// Alias environment variable that overrides the default Phlox home directory (`~/.phlox`).
+pub const PHLOX_HOME_ENV: &str = "PHLOX_HOME";
+
 /// Environment variable that overrides the default `phloxd` Unix domain socket path.
 pub const PHLOX_SOCKET_ENV: &str = "PHLOX_SOCKET_PATH";
 
@@ -20,6 +23,9 @@ pub const PHLOX_RUNTIMES_ENV: &str = "PHLOX_RUNTIMES_DIR";
 
 /// Default Phlox application directory name under the user's home directory.
 pub const PHLOX_DIR_NAME: &str = ".phlox";
+
+/// Subdirectory under `~/.phlox` for standalone CLI shim binaries (`~/.phlox/bin`).
+pub const BIN_DIR_NAME: &str = "bin";
 
 /// Subdirectory under `~/.phlox` for runtime sockets and PID files.
 pub const RUN_DIR_NAME: &str = "run";
@@ -54,6 +60,12 @@ pub const DB_FILE_NAME: &str = "phlox.db";
 /// Default filename for a shared per-version PHP configuration file.
 pub const PHP_INI_FILE_NAME: &str = "php.ini";
 
+/// Subdirectory under `~/.phlox/runtimes` for the managed Composer PHAR.
+pub const COMPOSER_DIR_NAME: &str = "composer";
+
+/// Default filename for the managed Composer PHAR archive.
+pub const COMPOSER_PHAR_FILE_NAME: &str = "composer.phar";
+
 /// Resolves the Phlox data directory (`<home>/.phlox`) from an explicit home directory path.
 pub fn phlox_dir_from_home(home: &Path) -> PathBuf {
     home.join(PHLOX_DIR_NAME)
@@ -79,6 +91,23 @@ pub fn runtimes_dir_from_home(home: &Path) -> PathBuf {
 /// Returns the installation directory `<runtimes_root>/<runtime>/<version>` for a runtime version.
 pub fn runtime_install_dir(runtimes_root: &Path, runtime: &str, version: &str) -> PathBuf {
     runtimes_root.join(runtime).join(version)
+}
+
+/// Returns the CLI shims directory (`<phlox_dir>/bin`).
+pub fn bin_dir_from_phlox_dir(phlox_dir: &Path) -> PathBuf {
+    phlox_dir.join(BIN_DIR_NAME)
+}
+
+/// Returns the managed Composer PHAR path (`<runtimes_root>/composer/composer.phar`).
+pub fn composer_phar_path(runtimes_root: &Path) -> PathBuf {
+    runtimes_root
+        .join(COMPOSER_DIR_NAME)
+        .join(COMPOSER_PHAR_FILE_NAME)
+}
+
+/// Returns the managed Composer PHAR path (`<phlox_dir>/runtimes/composer/composer.phar`).
+pub fn composer_phar_path_from_phlox_dir(phlox_dir: &Path) -> PathBuf {
+    composer_phar_path(&phlox_dir.join(RUNTIMES_DIR_NAME))
 }
 
 /// Returns the runtime state directory (`<phlox_dir>/run`) for sockets and PID files.
@@ -192,14 +221,17 @@ pub fn php_ini_path_from_phlox_dir(phlox_dir: &Path, php_version: &str) -> PathB
 /// Resolves the effective Phlox data directory with precedence:
 /// 1. Explicit path (`explicit`), if provided.
 /// 2. `PHLOX_DATA_DIR` environment variable, if set and non-empty.
-/// 3. Default path (`~/.phlox`).
+/// 3. `PHLOX_HOME` environment variable, if set and non-empty.
+/// 4. Default path (`~/.phlox`).
 ///
 /// # Errors
 ///
-/// Returns [`CoreError::MissingHomeDir`] if neither an explicit path nor `PHLOX_DATA_DIR`
+/// Returns [`CoreError::MissingHomeDir`] if neither an explicit path nor an env override
 /// is provided and `HOME` is unset.
 pub fn resolve_phlox_dir(explicit: Option<PathBuf>) -> Result<PathBuf, CoreError> {
-    let env_override = std::env::var_os(PHLOX_DATA_DIR_ENV);
+    let env_override = std::env::var_os(PHLOX_DATA_DIR_ENV)
+        .filter(|value| !value.is_empty())
+        .or_else(|| std::env::var_os(PHLOX_HOME_ENV));
 
     resolve_phlox_dir_with_env(explicit, env_override)
 }
@@ -235,6 +267,17 @@ pub fn default_phlox_dir() -> Result<PathBuf, CoreError> {
     let home = read_home_dir()?;
 
     Ok(phlox_dir_from_home(&home))
+}
+
+/// Returns the default CLI shims directory (`~/.phlox/bin`) using the `HOME` environment variable.
+///
+/// # Errors
+///
+/// Returns [`CoreError::MissingHomeDir`] if `HOME` is unset or empty.
+pub fn default_bin_dir() -> Result<PathBuf, CoreError> {
+    let phlox_dir = default_phlox_dir()?;
+
+    Ok(bin_dir_from_phlox_dir(&phlox_dir))
 }
 
 /// Returns the default `phloxd` Unix domain socket path (`~/.phlox/run/phloxd.sock`).

@@ -1,6 +1,6 @@
 # PHX-015 - Standalone `php`, `composer`, `mysql` & `psql` CLI Shims
 
-- **Status:** `Todo`
+- **Status:** `Done`
 - **Milestone:** Milestone 4 - CLI Shims & Runtime Manager UI
 
 ## Summary

@@ -14,6 +14,7 @@ pub mod project;
 pub mod registry;
 pub mod runtime;
 pub mod setup;
+pub mod shim;
 
 pub use archive::{extract_archive, ArchiveError};
 pub use ca_trust::{
@@ -57,16 +58,18 @@ pub use ipc::{
 };
 pub use ports::{check_caddy_ports, probe_port_conflict, PortCheckOptions, PortConflict};
 pub use paths::{
-    adminer_entrypoint_path, caddy_data_dir_from_phlox_dir, caddy_local_ca_cert_path,
+    adminer_entrypoint_path, bin_dir_from_phlox_dir, caddy_data_dir_from_phlox_dir,
+    caddy_local_ca_cert_path, composer_phar_path, composer_phar_path_from_phlox_dir,
     config_dir_from_phlox_dir, data_dir_from_phlox_dir, db_data_dir, db_pid_path, db_socket_path,
-    default_db_path, default_phlox_dir, default_runtimes_dir, default_socket_path,
-    ensure_parent_dir, httpd_pid_path, logs_dir_from_phlox_dir, php_fpm_pid_path,
-    php_fpm_socket_path, php_ini_path, php_ini_path_from_phlox_dir, phpmyadmin_config_path,
-    phpmyadmin_temp_dir, postgres_data_dir, postgres_socket_dir, postgres_socket_file,
-    resolve_db_path, resolve_phlox_dir, resolve_runtimes_dir, resolve_socket_path,
-    run_dir_from_phlox_dir, runtime_install_dir, tmp_dir_from_phlox_dir, CADDY_DIR_NAME,
-    CADDY_LOCAL_CA_REL_PATH, DATA_DIR_NAME, PHLOX_DATA_DIR_ENV, PHLOX_DB_ENV, PHLOX_RUNTIMES_ENV,
-    PHLOX_SOCKET_ENV, PHP_INI_FILE_NAME, TMP_DIR_NAME,
+    default_bin_dir, default_db_path, default_phlox_dir, default_runtimes_dir,
+    default_socket_path, ensure_parent_dir, httpd_pid_path, logs_dir_from_phlox_dir,
+    php_fpm_pid_path, php_fpm_socket_path, php_ini_path, php_ini_path_from_phlox_dir,
+    phpmyadmin_config_path, phpmyadmin_temp_dir, postgres_data_dir, postgres_socket_dir,
+    postgres_socket_file, resolve_db_path, resolve_phlox_dir, resolve_runtimes_dir,
+    resolve_socket_path, run_dir_from_phlox_dir, runtime_install_dir, tmp_dir_from_phlox_dir,
+    BIN_DIR_NAME, CADDY_DIR_NAME, CADDY_LOCAL_CA_REL_PATH, COMPOSER_DIR_NAME,
+    COMPOSER_PHAR_FILE_NAME, DATA_DIR_NAME, PHLOX_DATA_DIR_ENV, PHLOX_DB_ENV, PHLOX_HOME_ENV,
+    PHLOX_RUNTIMES_ENV, PHLOX_SOCKET_ENV, PHP_INI_FILE_NAME, TMP_DIR_NAME,
 };
 pub use project::{
     default_domain_for_slug, default_project_name, derive_db_name, detect_public_subfolder,
@@ -89,4 +92,10 @@ pub use setup::{
     SystemCommandRunner, DEFAULT_DNS_ADDR, DEFAULT_DNS_HOST, DEFAULT_DNS_PORT,
     LINUX_NETWORK_MANAGER_DNSMASQ_REL_PATH, LINUX_SYSTEMD_RESOLVED_REL_PATH,
     MACOS_RESOLVER_REL_PATH,
+};
+pub use shim::{
+    canonicalize_best_effort, find_host_binary, install_shims, install_shims_for_phlox_dir,
+    load_projects_readonly, lookup_db_port_readonly, match_project_for_dir,
+    resolve_project_for_dir, resolve_shim_execution, ShimContext, ShimError, ShimExecutionPlan,
+    ShimTool, PHLOX_SHIM_TOOL_ENV, PHLOX_SHIM_TOOL_FLAG_PREFIX,
 };
