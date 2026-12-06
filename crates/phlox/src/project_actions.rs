@@ -96,6 +96,16 @@ impl ProjectLifecycleController {
         !self.running_projects.is_empty()
     }
 
+    /// Returns the number of projects currently reported as running by `phloxd`.
+    pub fn running_count(&self) -> usize {
+        self.running_projects.len()
+    }
+
+    /// Iterates over all live [`ProjectRuntimeState`] entries currently running under `phloxd`.
+    pub fn running_states(&self) -> impl Iterator<Item = &ProjectRuntimeState> {
+        self.running_projects.values()
+    }
+
     /// Returns the live [`ProjectRuntimeState`] for `project_id` when running.
     pub fn runtime_state(&self, project_id: i64) -> Option<&ProjectRuntimeState> {
         self.running_projects.get(&project_id)

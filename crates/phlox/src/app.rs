@@ -16,6 +16,10 @@ use crate::runtime_downloads::RuntimeDownloadController;
 use crate::runtimes_panel::RuntimesPanel;
 use crate::setup_panel::SetupController;
 use crate::sidecar::SidecarDaemon;
+use crate::tray::{
+    render_quit_confirmation_dialog, ActiveProjectSummary, QuitDialogChoice, SystemTray,
+    TrayQuitStateMachine, WindowLifecycleEffect,
+};
 
 /// Interval between automatic daemon status refreshes in the GUI.
 const STATUS_POLL_INTERVAL: Duration = Duration::from_secs(1);
@@ -62,6 +66,8 @@ pub struct PhloxApp {
     php_ini: PhpIniController,
     setup: SetupController,
     hosts: HostsController,
+    tray: Option<SystemTray>,
+    tray_state: TrayQuitStateMachine,
     last_poll: Instant,
 }
 
@@ -95,6 +101,8 @@ impl PhloxApp {
             php_ini: PhpIniController::open_default(),
             setup,
             hosts,
+            tray: None,
+            tray_state: TrayQuitStateMachine::new(false),
             last_poll: Instant::now(),
         }
     }
@@ -116,8 +124,19 @@ impl PhloxApp {
             php_ini: PhpIniController::open_default(),
             setup: SetupController::open_default(),
             hosts,
+            tray: None,
+            tray_state: TrayQuitStateMachine::new(false),
             last_poll: Instant::now(),
         }
+    }
+
+    /// Attempts to initialize the native OS system tray icon on the active `eframe` UI thread.
+    ///
+    /// Falls back cleanly to standard window close behavior when tray initialization fails.
+    pub fn init_tray(&mut self, ctx: &egui::Context) {
+        let tray = SystemTray::try_init(ctx, self.lifecycle.running_count());
+        self.tray_state.set_tray_active(tray.is_some());
+        self.tray = tray;
     }
 
     /// Returns a cloned [`DnsResponderStatus`] snapshot when the sidecar daemon is connected.
@@ -191,6 +210,107 @@ impl PhloxApp {
         }
     }
 
+    /// Collects human-readable summaries of all projects currently running under `phloxd`.
+    fn active_project_summaries(&self) -> Vec<ActiveProjectSummary> {
+        let registered = self.projects.projects();
+
+        self.lifecycle
+            .running_states()
+            .map(|state| {
+                let name = registered
+                    .iter()
+                    .find(|project| project.id == state.project_id)
+                    .map(|project| project.name.clone())
+                    .unwrap_or_else(|| state.domain.clone());
+
+                ActiveProjectSummary {
+                    id: state.project_id,
+                    name,
+                    domain: state.domain.clone(),
+                }
+            })
+            .collect()
+    }
+
+    /// Executes viewport and daemon lifecycle effects emitted by [`TrayQuitStateMachine`].
+    fn apply_lifecycle_effects(&mut self, ctx: &egui::Context, effects: Vec<WindowLifecycleEffect>) {
+        for effect in effects {
+            match effect {
+                WindowLifecycleEffect::CancelClose => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                }
+                WindowLifecycleEffect::HideWindow => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                }
+                WindowLifecycleEffect::ShowWindow => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+                WindowLifecycleEffect::ShutdownAndClose => {
+                    self.shutdown_sidecar();
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+        }
+    }
+
+    /// Polls system tray menu events, syncs tray status text, and intercepts window close events.
+    fn poll_tray_and_window_lifecycle(&mut self, ctx: &egui::Context) {
+        let running = self.active_project_summaries();
+
+        if let Some(tray) = &mut self.tray {
+            tray.update_status(running.len());
+        }
+
+        self.tray_state.sync_confirmation_projects(&running);
+
+        let tray_actions = self
+            .tray
+            .as_ref()
+            .map(SystemTray::poll_actions)
+            .unwrap_or_default();
+
+        for action in tray_actions {
+            let effects = self.tray_state.handle_tray_action(action, &running);
+            self.apply_lifecycle_effects(ctx, effects);
+        }
+
+        if ctx.input(|input| input.viewport().close_requested()) {
+            let effects = self.tray_state.on_window_close_requested(&running);
+            self.apply_lifecycle_effects(ctx, effects);
+        }
+    }
+
+    /// Renders the quit confirmation modal if a quit was requested while services are running.
+    fn render_quit_confirmation_if_open(&mut self, ctx: &egui::Context) {
+        let Some(confirmation) = self.tray_state.quit_confirmation().cloned() else {
+            return;
+        };
+
+        let Some(choice) = render_quit_confirmation_dialog(
+            ctx,
+            &confirmation,
+            self.tray_state.is_tray_active(),
+        ) else {
+            return;
+        };
+
+        match choice {
+            QuitDialogChoice::Cancel => {
+                self.tray_state.on_quit_cancelled();
+            }
+            QuitDialogChoice::MinimizeToTray => {
+                let effects = self.tray_state.on_minimize_to_tray();
+                self.apply_lifecycle_effects(ctx, effects);
+            }
+            QuitDialogChoice::ConfirmShutdown => {
+                let effects = self.tray_state.on_quit_confirmed();
+                self.apply_lifecycle_effects(ctx, effects);
+            }
+        }
+    }
+
     /// Renders the top status bar with daemon health summary and window actions.
     fn render_top_bar(&mut self, ctx: &egui::Context) {
         egui::TopBottomPanel::top("phlox_top_bar").show(ctx, |ui| {
@@ -248,7 +368,14 @@ impl PhloxApp {
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button("Quit").clicked() {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        let running = self.active_project_summaries();
+                        let effects = self.tray_state.on_quit_requested(&running);
+                        self.apply_lifecycle_effects(ctx, effects);
+                    }
+
+                    if self.tray_state.is_tray_active() && ui.button("Minimize to Tray").clicked() {
+                        let effects = self.tray_state.on_minimize_to_tray();
+                        self.apply_lifecycle_effects(ctx, effects);
                     }
 
                     if ui.button("Refresh").clicked() {
@@ -286,6 +413,8 @@ impl eframe::App for PhloxApp {
         for url in self.db_webui.drain_ready_urls() {
             ctx.open_url(egui::OpenUrl::new_tab(url));
         }
+
+        self.poll_tray_and_window_lifecycle(ctx);
 
         if has_active_downloads
             || has_pending_actions
@@ -363,6 +492,8 @@ impl eframe::App for PhloxApp {
                 }
             }
         });
+
+        self.render_quit_confirmation_if_open(ctx);
     }
 
     /// Ensures `phloxd` is shut down cleanly before the GUI exits.

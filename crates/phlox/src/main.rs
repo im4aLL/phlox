@@ -17,7 +17,7 @@ const MIN_WINDOW_SIZE: [f32; 2] = [600.0, 420.0];
 fn run() -> Result<(), String> {
     let socket_path = resolve_socket_path(None).map_err(|err| err.to_string())?;
 
-    let app = match SidecarDaemon::spawn(socket_path.clone()) {
+    let mut app = match SidecarDaemon::spawn(socket_path.clone()) {
         Ok((sidecar, status)) => PhloxApp::connected(sidecar, status),
         Err(err) => PhloxApp::startup_failed(socket_path, err.to_string()),
     };
@@ -32,7 +32,10 @@ fn run() -> Result<(), String> {
     eframe::run_native(
         "Phlox",
         native_options,
-        Box::new(move |_cc| Ok(Box::new(app))),
+        Box::new(move |cc| {
+            app.init_tray(&cc.egui_ctx);
+            Ok(Box::new(app))
+        }),
     )
     .map_err(|err| format!("failed to start Phlox GUI: {err}"))
 }

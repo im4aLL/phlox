@@ -1,6 +1,6 @@
 # PHX-018 - System Tray (`tray-icon`) & Clean Quit Confirmation
 
-- **Status:** `Todo`
+- **Status:** `Done`
 - **Milestone:** Milestone 5 - Logs, System Tray, Hardening & Diagnostics
 
 ## Summary
