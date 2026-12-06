@@ -26,3 +26,6 @@ jobs:
           password: ${{ secrets.FTP_PASSWORD }}
           local-dir: ./web/
           server-dir: ./
+          protocol: ftps
+          security: loose
+          log-level: verbose
