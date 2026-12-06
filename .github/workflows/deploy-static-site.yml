@@ -18,14 +18,27 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
 
+      - name: Install lftp
+        run: sudo apt-get update && sudo apt-get install -y lftp
+
       - name: Sync web/ to FTP server root
-        uses: SamKirkland/FTP-Deploy-Action@v4.4.0
-        with:
-          server: ${{ secrets.FTP_SERVER }}
-          username: ${{ secrets.FTP_USERNAME }}
-          password: ${{ secrets.FTP_PASSWORD }}
-          local-dir: ./web/
-          server-dir: ./
-          protocol: ftps
-          security: loose
-          log-level: verbose
+        env:
+          FTP_SERVER: ${{ secrets.FTP_SERVER }}
+          FTP_USERNAME: ${{ secrets.FTP_USERNAME }}
+          LFTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
+        run: |
+          lftp --env-password -u "$FTP_USERNAME" "$FTP_SERVER" <<'EOF'
+          set cmd:fail-exit yes
+          set net:max-retries 3
+          set net:reconnect-interval-base 5
+          set ftp:ssl-allow yes
+          set ftp:ssl-protect-data yes
+          set ssl:verify-certificate no
+          mirror --reverse --delete --no-perms --verbose \
+            --exclude-glob .git* \
+            --exclude-glob .DS_Store \
+            --exclude-glob .htaccess \
+            --exclude-glob .well-known/ \
+            ./web ./
+          bye
+          EOF
