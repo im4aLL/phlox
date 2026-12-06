@@ -6,9 +6,9 @@ Tracks all v1 work derived from [product.md](../product.md), sequenced in observ
 
 | Status | Count |
 | --- | --- |
-| Done | 9 |
+| Done | 10 |
 | In Progress | 0 |
-| Todo | 15 |
+| Todo | 14 |
 | Blocked | 0 |
 
 ## Milestone 0 - Product & Technical Foundation
@@ -34,7 +34,7 @@ Tracks all v1 work derived from [product.md](../product.md), sequenced in observ
 | --- | --- | --- |
 | [PHX-008](./PHX-008-embedded-wildcard-dns-test-and-one-time-privileged-setup.md) | Embedded Wildcard DNS (`*.test`) & One-Time Privileged Setup | `Done` |
 | [PHX-009](./PHX-009-editable-domains-custom-tld-etchosts-fallback-and-conflict-detection.md) | Editable Domains, Custom TLD `/etc/hosts` Fallback & Conflict Detection | `Done` |
-| [PHX-010](./PHX-010-per-project-httphttps-toggle-and-local-ca-trust.md) | Per-Project HTTP/HTTPS Toggle & Local CA Trust | `Todo` |
+| [PHX-010](./PHX-010-per-project-httphttps-toggle-and-local-ca-trust.md) | Per-Project HTTP/HTTPS Toggle & Local CA Trust | `Done` |
 
 ## Milestone 3 - Managed Databases & Web UIs
 

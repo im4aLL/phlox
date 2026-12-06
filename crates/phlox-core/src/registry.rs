@@ -9,8 +9,8 @@ use crate::catalog::{current_target, RuntimeCatalog};
 use crate::paths::{ensure_parent_dir, resolve_db_path};
 use crate::project::{
     canonicalize_root_path, default_domain_for_slug, default_project_name, is_reserved_domain,
-    normalize_domain, normalize_public_subfolder, slugify, NewProject, Project, RegistryError,
-    UpdateProject, DEFAULT_PROTOCOL,
+    normalize_domain, normalize_protocol, normalize_public_subfolder, slugify, NewProject, Project,
+    RegistryError, UpdateProject, DEFAULT_PROTOCOL, PROTOCOL_HTTP, PROTOCOL_HTTPS,
 };
 
 /// Current SQLite schema version stored in `PRAGMA user_version`.
@@ -143,6 +143,15 @@ impl ProjectRegistry {
 
         let public_subfolder = normalize_public_subfolder(input.public_subfolder.as_deref())?;
         let name = resolve_new_project_name(input.name.as_deref(), &canonical_root);
+        let protocol = match input
+            .protocol
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            Some(raw_protocol) => normalize_protocol(raw_protocol)?,
+            None => DEFAULT_PROTOCOL.to_string(),
+        };
 
         if self.root_path_exists(&root_path_str, None)? {
             return Err(RegistryError::DuplicateRootPath(canonical_root));
@@ -177,7 +186,7 @@ impl ProjectRegistry {
                 name,
                 slug,
                 domain,
-                DEFAULT_PROTOCOL,
+                protocol,
                 root_path_str,
                 public_subfolder,
                 input.php_version,
@@ -212,6 +221,7 @@ impl ProjectRegistry {
         let canonical_root = canonicalize_root_path(&input.root_path)?;
         let root_path_str = path_to_utf8(&canonical_root)?;
         let domain = normalize_domain(&input.domain)?;
+        let protocol = normalize_protocol(&input.protocol)?;
 
         self.validate_php_version(&input.php_version)?;
 
@@ -231,14 +241,16 @@ impl ProjectRegistry {
             "UPDATE projects
              SET name = ?1,
                  domain = ?2,
-                 root_path = ?3,
-                 public_subfolder = ?4,
-                 php_version = ?5,
-                 updated_at = ?6
-             WHERE id = ?7",
+                 protocol = ?3,
+                 root_path = ?4,
+                 public_subfolder = ?5,
+                 php_version = ?6,
+                 updated_at = ?7
+             WHERE id = ?8",
             params![
                 name,
                 domain,
+                protocol,
                 root_path_str,
                 public_subfolder,
                 input.php_version,
@@ -249,6 +261,57 @@ impl ProjectRegistry {
 
         self.get_project(id)?
             .ok_or(RegistryError::ProjectNotFound(id))
+    }
+
+    /// Updates only the `protocol` (`"http"` or `"https"`) for project `id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RegistryError::ProjectNotFound`] if no project matches `id`,
+    /// [`RegistryError::InvalidProtocol`] if `protocol` is invalid, or [`RegistryError::Sqlite`]
+    /// if the update fails.
+    pub fn set_project_protocol(
+        &self,
+        id: i64,
+        protocol: &str,
+    ) -> Result<Project, RegistryError> {
+        if self.get_project(id)?.is_none() {
+            return Err(RegistryError::ProjectNotFound(id));
+        }
+
+        let normalized = normalize_protocol(protocol)?;
+        let updated_at = current_unix_timestamp();
+
+        self.conn.execute(
+            "UPDATE projects
+             SET protocol = ?1,
+                 updated_at = ?2
+             WHERE id = ?3",
+            params![normalized, updated_at, id],
+        )?;
+
+        self.get_project(id)?
+            .ok_or(RegistryError::ProjectNotFound(id))
+    }
+
+    /// Toggles project `id` between `"http"` and `"https"` and returns the updated [`Project`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RegistryError::ProjectNotFound`] if no project matches `id`, or
+    /// [`RegistryError::Sqlite`] if the query or update fails.
+    pub fn toggle_project_protocol(&self, id: i64) -> Result<Project, RegistryError> {
+        let project = self
+            .get_project(id)?
+            .ok_or(RegistryError::ProjectNotFound(id))?;
+
+        let next_protocol = if project.is_https() {
+            PROTOCOL_HTTP
+        } else {
+            PROTOCOL_HTTPS
+        };
+
+        self.set_project_protocol(id, next_protocol)
     }
 
     /// Removes a project entry from the SQLite registry without touching any files on disk.

@@ -6,8 +6,9 @@ use phlox_core::config::{
     DEFAULT_APACHE_PORT, DEFAULT_CADDY_ADMIN_ADDR, DEFAULT_HTTPS_PORT, DEFAULT_HTTP_PORT,
 };
 use phlox_core::paths::{
-    config_dir_from_phlox_dir, logs_dir_from_phlox_dir, resolve_db_path, resolve_phlox_dir,
-    resolve_runtimes_dir, resolve_socket_path, run_dir_from_phlox_dir,
+    caddy_data_dir_from_phlox_dir, caddy_local_ca_cert_path, config_dir_from_phlox_dir,
+    logs_dir_from_phlox_dir, resolve_db_path, resolve_phlox_dir, resolve_runtimes_dir,
+    resolve_socket_path, run_dir_from_phlox_dir,
 };
 use phlox_core::setup::DEFAULT_DNS_ADDR;
 use phlox_core::CoreError;
@@ -151,6 +152,16 @@ impl DaemonConfig {
         logs_dir_from_phlox_dir(&self.phlox_dir)
     }
 
+    /// Returns Caddy's persistent data directory (`<phlox_dir>/caddy`).
+    pub fn caddy_data_dir(&self) -> PathBuf {
+        caddy_data_dir_from_phlox_dir(&self.phlox_dir)
+    }
+
+    /// Returns Caddy's local root CA certificate path (`<phlox_dir>/caddy/pki/authorities/local/root.crt`).
+    pub fn caddy_local_ca_cert_path(&self) -> PathBuf {
+        caddy_local_ca_cert_path(&self.phlox_dir)
+    }
+
     /// Returns the internal loopback upstream address (`127.0.0.1:<apache_port>`) for Caddy.
     pub fn apache_upstream(&self) -> String {
         format!("127.0.0.1:{}", self.apache_port)
@@ -263,5 +274,13 @@ mod tests {
             PathBuf::from("/tmp/test-phlox-data/config")
         );
         assert_eq!(config.logs_dir(), PathBuf::from("/tmp/test-phlox-data/logs"));
+        assert_eq!(
+            config.caddy_data_dir(),
+            PathBuf::from("/tmp/test-phlox-data/caddy")
+        );
+        assert_eq!(
+            config.caddy_local_ca_cert_path(),
+            PathBuf::from("/tmp/test-phlox-data/caddy/pki/authorities/local/root.crt")
+        );
     }
 }

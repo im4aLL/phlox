@@ -6,7 +6,7 @@ use eframe::egui;
 use phlox_core::{
     default_domain_for_slug, default_project_name, detect_public_subfolder,
     requires_hosts_fallback, slugify, IpcClient, NewProject, Project, ProjectRegistry,
-    RegistryError, RuntimeKind, UpdateProject,
+    RegistryError, RuntimeKind, UpdateProject, DEFAULT_PROTOCOL, PROTOCOL_HTTP, PROTOCOL_HTTPS,
 };
 
 use crate::hosts_panel::HostsController;
@@ -31,6 +31,7 @@ struct ProjectFormState {
     name_edited_manually: bool,
     domain: String,
     domain_edited_manually: bool,
+    protocol: String,
     root_path: String,
     public_subfolder: String,
     php_version: String,
@@ -46,6 +47,7 @@ impl ProjectFormState {
             name_edited_manually: false,
             domain: String::new(),
             domain_edited_manually: false,
+            protocol: DEFAULT_PROTOCOL.to_string(),
             root_path: String::new(),
             public_subfolder: String::new(),
             php_version: default_php_version,
@@ -63,6 +65,7 @@ impl ProjectFormState {
             name_edited_manually: true,
             domain: project.domain.clone(),
             domain_edited_manually: true,
+            protocol: project.protocol.clone(),
             root_path: project.root_path.display().to_string(),
             public_subfolder: project.public_subfolder.clone().unwrap_or_default(),
             php_version: project.php_version.clone(),
@@ -287,6 +290,7 @@ impl ProjectsPanel {
 
         let mut edit_target: Option<Project> = None;
         let mut remove_target: Option<Project> = None;
+        let mut toggle_protocol_id: Option<i64> = None;
         let mut install_php_version: Option<String> = None;
         let mut lifecycle_request: Option<(i64, String, ProjectActionKind)> = None;
         let mut copy_ini_version: Option<String> = None;
@@ -323,6 +327,30 @@ impl ProjectsPanel {
 
                             ui.strong(&project.name);
                             ui.label(format!("({})", project.domain));
+
+                            let protocol_button = if project.is_https() {
+                                egui::Button::new(
+                                    egui::RichText::new("HTTPS")
+                                        .color(egui::Color32::from_rgb(46, 160, 67))
+                                        .strong(),
+                                )
+                                .small()
+                            } else {
+                                egui::Button::new(egui::RichText::new("HTTP")).small()
+                            };
+                            let protocol_tooltip = if project.is_https() {
+                                "Serving over HTTPS (local CA). Click to switch to HTTP."
+                            } else {
+                                "Serving over HTTP. Click to switch to HTTPS (local CA)."
+                            };
+
+                            if ui
+                                .add_enabled(pending_action.is_none(), protocol_button)
+                                .on_hover_text(protocol_tooltip)
+                                .clicked()
+                            {
+                                toggle_protocol_id = Some(project.id);
+                            }
 
                             if requires_hosts_fallback(&project.domain) {
                                 if hosts.is_domain_synced(&project.domain) {
@@ -475,6 +503,10 @@ impl ProjectsPanel {
                 }
             });
 
+        if let Some(project_id) = toggle_protocol_id {
+            self.toggle_project_protocol(project_id, lifecycle, ipc_client);
+        }
+
         if let (Some(client), Some((project_id, project_name, action))) =
             (ipc_client, lifecycle_request)
         {
@@ -607,6 +639,21 @@ impl ProjectsPanel {
                             );
                             ui.end_row();
                         }
+
+                        ui.label("Protocol:");
+                        ui.horizontal(|ui| {
+                            ui.selectable_value(
+                                &mut form.protocol,
+                                PROTOCOL_HTTP.to_string(),
+                                "HTTP",
+                            );
+                            ui.selectable_value(
+                                &mut form.protocol,
+                                PROTOCOL_HTTPS.to_string(),
+                                "HTTPS (Local CA)",
+                            );
+                        });
+                        ui.end_row();
 
                         ui.label("Public Subfolder:");
                         ui.horizontal(|ui| {
@@ -767,6 +814,7 @@ impl ProjectsPanel {
                 registry.add_project(NewProject {
                     name: normalize_optional_input(&form.name),
                     domain: explicit_domain,
+                    protocol: Some(form.protocol.clone()),
                     root_path,
                     public_subfolder,
                     php_version: form.php_version.clone(),
@@ -777,6 +825,7 @@ impl ProjectsPanel {
                 UpdateProject {
                     name: form.name.clone(),
                     domain: form.domain.clone(),
+                    protocol: form.protocol.clone(),
                     root_path,
                     public_subfolder,
                     php_version: form.php_version.clone(),
@@ -819,6 +868,50 @@ impl ProjectsPanel {
                 if let Some(active) = self.form.as_mut() {
                     active.error = Some(err.to_string());
                 }
+            }
+        }
+    }
+
+    /// Toggles `project_id` between HTTP and HTTPS in SQLite and reloads Caddy routes with
+    /// zero downtime if the project is currently running.
+    fn toggle_project_protocol(
+        &mut self,
+        project_id: i64,
+        lifecycle: &mut ProjectLifecycleController,
+        ipc_client: Option<&IpcClient>,
+    ) {
+        let Some(registry) = &self.registry else {
+            return;
+        };
+
+        match registry.toggle_project_protocol(project_id) {
+            Ok(updated) => {
+                let protocol_upper = updated.protocol.to_ascii_uppercase();
+                self.reload();
+
+                if lifecycle.is_running(updated.id) {
+                    if let Some(client) = ipc_client {
+                        lifecycle.dispatch(
+                            client.clone(),
+                            updated.id,
+                            updated.name.clone(),
+                            ProjectActionKind::Restart,
+                        );
+                        self.banner_message = Some(format!(
+                            "Switched \"{}\" ({}) to {} and reloading routes.",
+                            updated.name, updated.domain, protocol_upper
+                        ));
+                        return;
+                    }
+                }
+
+                self.banner_message = Some(format!(
+                    "Switched \"{}\" ({}) to {}.",
+                    updated.name, updated.domain, protocol_upper
+                ));
+            }
+            Err(err) => {
+                self.registry_error = Some(err.to_string());
             }
         }
     }
@@ -929,16 +1022,27 @@ mod tests {
         assert_eq!(panel.projects.len(), 1);
         assert_eq!(panel.projects[0].public_subfolder.as_deref(), Some("web"));
 
-        // Edit domain to a custom non-.test TLD via form.
+        // Edit domain to a custom non-.test TLD and switch protocol to HTTPS via form.
         let mut edit_form = ProjectFormState::from_project(&panel.projects[0]);
         edit_form.name = "My Shop".to_string();
         edit_form.domain = "shop.local".to_string();
+        edit_form.protocol = PROTOCOL_HTTPS.to_string();
         panel.form = Some(edit_form);
         panel.submit_active_form(&mut downloads, &mut lifecycle, &mut hosts, None);
 
         assert_eq!(panel.projects[0].name, "My Shop");
         assert_eq!(panel.projects[0].domain, "shop.local");
+        assert_eq!(panel.projects[0].protocol, "https");
         assert!(hosts.status().expect("hosts status").needs_sync);
+
+        // Inline row protocol toggle flips HTTPS -> HTTP cleanly.
+        let project_id = panel.projects[0].id;
+        panel.toggle_project_protocol(project_id, &mut lifecycle, None);
+        assert_eq!(panel.projects[0].protocol, "http");
+
+        // Inline row protocol toggle flips HTTP -> HTTPS cleanly.
+        panel.toggle_project_protocol(project_id, &mut lifecycle, None);
+        assert_eq!(panel.projects[0].protocol, "https");
 
         // Adding a second project with a duplicate domain surfaces an inline validation error.
         let mut dup_form = ProjectFormState::new_add(php_ver);

@@ -111,6 +111,11 @@ pub struct CaddyConfig {
     pub apache_upstream: String,
     /// Active project routes to expose through Caddy.
     pub routes: Vec<CaddyRouteConfig>,
+    /// When `true`, HTTPS projects also receive a 308 HTTP->HTTPS redirect route on `http_port`.
+    pub redirect_http_to_https: bool,
+    /// Optional explicit Caddy file-system storage root (e.g. `~/.phlox/caddy`) so Caddy always
+    /// stores its local PKI root CA at `<storage_dir>/pki/authorities/local/root.crt`.
+    pub storage_dir: Option<PathBuf>,
 }
 
 /// Renders a sensible default shared `php.ini` file for local development with `php_version`.
@@ -298,18 +303,44 @@ pub fn render_httpd_conf(config: &ApacheHttpdConfig) -> String {
 /// Binds Caddy's Admin API to `admin_addr` with no active HTTP servers until routes are pushed
 /// via `/load`.
 pub fn build_caddy_bootstrap_config(admin_addr: &str) -> Value {
-    json!({
-        "admin": {
+    build_caddy_bootstrap_config_with_storage(admin_addr, None)
+}
+
+/// Builds the minimal bootstrap JSON passed to `caddy run --config` on startup, optionally pinning
+/// Caddy's file-system storage root to `storage_dir` (e.g. `~/.phlox/caddy`).
+pub fn build_caddy_bootstrap_config_with_storage(
+    admin_addr: &str,
+    storage_dir: Option<&Path>,
+) -> Value {
+    let mut root = Map::new();
+
+    root.insert(
+        "admin".to_string(),
+        json!({
             "listen": admin_addr
-        }
-    })
+        }),
+    );
+
+    if let Some(dir) = storage_dir {
+        root.insert(
+            "storage".to_string(),
+            json!({
+                "module": "file_system",
+                "root": dir.display().to_string()
+            }),
+        );
+    }
+
+    Value::Object(root)
 }
 
 /// Builds the full Caddy JSON configuration for zero-downtime route updates via `/load`.
 ///
 /// Active HTTP projects are served on `config.http_port` with automatic HTTPS disabled so
 /// non-privileged test ports work without certificate provisioning. Active HTTPS projects are
-/// served on `config.https_port` with Caddy's local internal TLS issuer.
+/// served on `config.https_port` with Caddy's local internal TLS issuer, and optionally receive
+/// an explicit 308 HTTP->HTTPS redirect on `config.http_port` when `config.redirect_http_to_https`
+/// is enabled.
 pub fn build_caddy_config(config: &CaddyConfig) -> Value {
     let mut http_routes = Vec::new();
     let mut https_routes = Vec::new();
@@ -321,6 +352,13 @@ pub fn build_caddy_config(config: &CaddyConfig) -> Value {
         if route.protocol.eq_ignore_ascii_case("https") {
             https_routes.push(proxy_route);
             https_domains.push(route.domain.clone());
+
+            if config.redirect_http_to_https {
+                http_routes.push(build_caddy_https_redirect_route(
+                    &route.domain,
+                    config.https_port,
+                ));
+            }
         } else {
             http_routes.push(proxy_route);
         }
@@ -346,6 +384,9 @@ pub fn build_caddy_config(config: &CaddyConfig) -> Value {
             "phlox_https".to_string(),
             json!({
                 "listen": [format!(":{}", config.https_port)],
+                "automatic_https": {
+                    "disable_redirects": true
+                },
                 "routes": https_routes
             }),
         );
@@ -376,15 +417,34 @@ pub fn build_caddy_config(config: &CaddyConfig) -> Value {
     }
 
     if apps.is_empty() {
-        return build_caddy_bootstrap_config(&config.admin_addr);
+        return build_caddy_bootstrap_config_with_storage(
+            &config.admin_addr,
+            config.storage_dir.as_deref(),
+        );
     }
 
-    json!({
-        "admin": {
+    let mut root = Map::new();
+
+    root.insert(
+        "admin".to_string(),
+        json!({
             "listen": config.admin_addr
-        },
-        "apps": apps
-    })
+        }),
+    );
+
+    if let Some(dir) = &config.storage_dir {
+        root.insert(
+            "storage".to_string(),
+            json!({
+                "module": "file_system",
+                "root": dir.display().to_string()
+            }),
+        );
+    }
+
+    root.insert("apps".to_string(), Value::Object(apps));
+
+    Value::Object(root)
 }
 
 /// Formats the user-facing URL for a running project, omitting standard default ports (`80`/`443`).
@@ -423,6 +483,31 @@ fn build_caddy_proxy_route(domain: &str, apache_upstream: &str) -> Value {
                             "X-Forwarded-Proto": ["{http.request.scheme}"]
                         }
                     }
+                }
+            }
+        ],
+        "terminal": true
+    })
+}
+
+/// Builds a 308 Permanent Redirect route on the HTTP listener forwarding `domain` to HTTPS.
+fn build_caddy_https_redirect_route(domain: &str, https_port: u16) -> Value {
+    let location = if https_port == DEFAULT_HTTPS_PORT {
+        format!("https://{domain}{{http.request.uri}}")
+    } else {
+        format!("https://{domain}:{https_port}{{http.request.uri}}")
+    };
+
+    json!({
+        "match": [
+            { "host": [domain] }
+        ],
+        "handle": [
+            {
+                "handler": "static_response",
+                "status_code": 308,
+                "headers": {
+                    "Location": [location]
                 }
             }
         ],
@@ -539,9 +624,13 @@ mod tests {
                     protocol: "https".to_string(),
                 },
             ],
+            redirect_http_to_https: true,
+            storage_dir: Some(PathBuf::from("/tmp/phlox/caddy")),
         });
 
         assert_eq!(config["admin"]["listen"], "127.0.0.1:12019");
+        assert_eq!(config["storage"]["module"], "file_system");
+        assert_eq!(config["storage"]["root"], "/tmp/phlox/caddy");
         assert_eq!(
             config["apps"]["http"]["servers"]["phlox_http"]["listen"],
             json!([":18000"])
@@ -560,13 +649,81 @@ mod tests {
             json!("127.0.0.1:18080")
         );
         assert_eq!(
+            config["apps"]["http"]["servers"]["phlox_http"]["routes"][1]["match"][0]["host"],
+            json!(["secure.test"])
+        );
+        assert_eq!(
+            config["apps"]["http"]["servers"]["phlox_http"]["routes"][1]["handle"][0]["handler"],
+            json!("static_response")
+        );
+        assert_eq!(
+            config["apps"]["http"]["servers"]["phlox_http"]["routes"][1]["handle"][0]["status_code"],
+            json!(308)
+        );
+        assert_eq!(
+            config["apps"]["http"]["servers"]["phlox_http"]["routes"][1]["handle"][0]["headers"]
+                ["Location"],
+            json!(["https://secure.test:18443{http.request.uri}"])
+        );
+        assert_eq!(
             config["apps"]["http"]["servers"]["phlox_https"]["listen"],
             json!([":18443"])
+        );
+        assert_eq!(
+            config["apps"]["http"]["servers"]["phlox_https"]["automatic_https"]["disable_redirects"],
+            json!(true)
         );
         assert_eq!(
             config["apps"]["tls"]["automation"]["policies"][0]["subjects"],
             json!(["secure.test"])
         );
+        assert_eq!(
+            config["apps"]["tls"]["automation"]["policies"][0]["issuers"],
+            json!([{ "module": "internal" }])
+        );
+    }
+
+    #[test]
+    fn builds_https_redirect_without_port_on_default_443_and_can_disable_redirect() {
+        let with_redirect = build_caddy_config(&CaddyConfig {
+            admin_addr: "127.0.0.1:2019".to_string(),
+            http_port: DEFAULT_HTTP_PORT,
+            https_port: DEFAULT_HTTPS_PORT,
+            apache_upstream: "127.0.0.1:18080".to_string(),
+            routes: vec![CaddyRouteConfig {
+                domain: "secure.test".to_string(),
+                protocol: "https".to_string(),
+            }],
+            redirect_http_to_https: true,
+            storage_dir: None,
+        });
+
+        assert_eq!(
+            with_redirect["apps"]["http"]["servers"]["phlox_http"]["routes"][0]["handle"][0]
+                ["headers"]["Location"],
+            json!(["https://secure.test{http.request.uri}"])
+        );
+        assert!(with_redirect.get("storage").is_none());
+
+        let without_redirect = build_caddy_config(&CaddyConfig {
+            admin_addr: "127.0.0.1:2019".to_string(),
+            http_port: DEFAULT_HTTP_PORT,
+            https_port: DEFAULT_HTTPS_PORT,
+            apache_upstream: "127.0.0.1:18080".to_string(),
+            routes: vec![CaddyRouteConfig {
+                domain: "secure.test".to_string(),
+                protocol: "https".to_string(),
+            }],
+            redirect_http_to_https: false,
+            storage_dir: None,
+        });
+
+        assert!(without_redirect["apps"]["http"]["servers"]
+            .get("phlox_http")
+            .is_none());
+        assert!(without_redirect["apps"]["http"]["servers"]
+            .get("phlox_https")
+            .is_some());
     }
 
     #[test]
@@ -577,6 +734,8 @@ mod tests {
             https_port: 443,
             apache_upstream: "127.0.0.1:18080".to_string(),
             routes: Vec::new(),
+            redirect_http_to_https: true,
+            storage_dir: None,
         });
 
         assert_eq!(config, build_caddy_bootstrap_config("127.0.0.1:2019"));

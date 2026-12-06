@@ -10,9 +10,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use phlox_core::{
-    build_caddy_bootstrap_config, build_caddy_config, check_caddy_ports, current_target,
-    ensure_php_ini, httpd_pid_path, php_fpm_pid_path, php_fpm_socket_path, project_url,
-    render_httpd_conf, render_php_fpm_conf, runtime_install_dir, ApacheHttpdConfig,
+    build_caddy_bootstrap_config_with_storage, build_caddy_config, check_caddy_ports,
+    current_target, ensure_php_ini, httpd_pid_path, php_fpm_pid_path, php_fpm_socket_path,
+    project_url, render_httpd_conf, render_php_fpm_conf, runtime_install_dir, ApacheHttpdConfig,
     ApacheVhostConfig, CaddyConfig, CaddyRouteConfig, CoreError, PhpFpmConfig, PhpReloadStatus,
     PortCheckOptions, PortConflict, Project, ProjectRegistry, ProjectRunState, ProjectRuntimeState,
     RegistryError, RuntimeCatalog, RuntimeKind,
@@ -597,14 +597,8 @@ impl ProcessSupervisor {
             return Ok(());
         }
 
-        let needs_http = self
-            .active_projects
-            .values()
-            .any(|project| !project.protocol.eq_ignore_ascii_case("https"));
-        let needs_https = self
-            .active_projects
-            .values()
-            .any(|project| project.protocol.eq_ignore_ascii_case("https"));
+        let needs_http = !self.active_projects.is_empty();
+        let needs_https = self.active_projects.values().any(Project::is_https);
 
         self.reap_exited_children();
 
@@ -641,6 +635,8 @@ impl ProcessSupervisor {
             https_port: self.config.https_port,
             apache_upstream: self.config.apache_upstream(),
             routes,
+            redirect_http_to_https: true,
+            storage_dir: Some(self.config.caddy_data_dir()),
         });
 
         let rendered_path = self.config.config_dir().join("caddy.json");
@@ -685,7 +681,10 @@ impl ProcessSupervisor {
 
         let binary = self.resolve_caddy_binary()?;
         let bootstrap_path = self.config.config_dir().join("caddy-bootstrap.json");
-        let bootstrap_json = build_caddy_bootstrap_config(&self.config.caddy_admin_addr);
+        let bootstrap_json = build_caddy_bootstrap_config_with_storage(
+            &self.config.caddy_admin_addr,
+            Some(&self.config.caddy_data_dir()),
+        );
         let bootstrap_text =
             serde_json::to_string_pretty(&bootstrap_json).map_err(CaddyApiError::from)?;
 
@@ -695,6 +694,8 @@ impl ProcessSupervisor {
             .arg("run")
             .arg("--config")
             .arg(&bootstrap_path)
+            .env("XDG_DATA_HOME", &self.config.phlox_dir)
+            .env("XDG_CONFIG_HOME", self.config.config_dir())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::inherit())
@@ -768,12 +769,13 @@ impl ProcessSupervisor {
         Ok(())
     }
 
-    /// Ensures `<phlox_dir>/run`, `<phlox_dir>/config`, and `<phlox_dir>/logs` exist.
+    /// Ensures `<phlox_dir>/run`, `<phlox_dir>/config`, `<phlox_dir>/logs`, and `<phlox_dir>/caddy` exist.
     fn ensure_state_dirs(&self) -> Result<(), SupervisorError> {
         for dir in [
             self.config.run_dir(),
             self.config.config_dir(),
             self.config.logs_dir(),
+            self.config.caddy_data_dir(),
         ] {
             fs::create_dir_all(&dir).map_err(|source| SupervisorError::Io { path: dir, source })?;
         }

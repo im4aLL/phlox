@@ -81,6 +81,7 @@ fn crud_persists_across_reopened_database() {
             .add_project(NewProject {
                 name: None,
                 domain: None,
+                protocol: None,
                 root_path: project_dir.clone(),
                 public_subfolder: detect_public_subfolder(&project_dir),
                 php_version: php_first.clone(),
@@ -117,6 +118,7 @@ fn crud_persists_across_reopened_database() {
                 UpdateProject {
                     name: "Symfony Portal".to_string(),
                     domain: "api.symfony-portal.test".to_string(),
+                    protocol: "https".to_string(),
                     root_path: updated_dir.clone(),
                     public_subfolder: Some("/web/".to_string()),
                     php_version: php_second.clone(),
@@ -127,6 +129,8 @@ fn crud_persists_across_reopened_database() {
         assert_eq!(updated.name, "Symfony Portal");
         assert_eq!(updated.slug, "laravel-app");
         assert_eq!(updated.domain, "api.symfony-portal.test");
+        assert_eq!(updated.protocol, "https");
+        assert!(updated.is_https());
         assert_eq!(updated.root_path, canonical_updated);
         assert_eq!(updated.public_subfolder.as_deref(), Some("web"));
         assert_eq!(updated.document_root(), canonical_updated.join("web"));
@@ -143,6 +147,7 @@ fn crud_persists_across_reopened_database() {
 
         assert_eq!(fetched.name, "Symfony Portal");
         assert_eq!(fetched.domain, "api.symfony-portal.test");
+        assert_eq!(fetched.protocol, "https");
         assert_eq!(fetched.root_path, canonical_updated);
         assert_eq!(fetched.public_subfolder.as_deref(), Some("web"));
         assert_eq!(fetched.php_version, php_second);
@@ -199,6 +204,7 @@ fn removing_project_never_deletes_files_on_disk() {
         .add_project(NewProject {
             name: Some(default_project_name(&project_dir)),
             domain: None,
+            protocol: None,
             root_path: project_dir.clone(),
             public_subfolder: Some("public".to_string()),
             php_version,
@@ -234,6 +240,7 @@ fn rejects_duplicate_and_invalid_paths_subfolders_and_php_versions() {
         .add_project(NewProject {
             name: None,
             domain: None,
+            protocol: None,
             root_path: temp.path().join("does-not-exist"),
             public_subfolder: None,
             php_version: valid_php.clone(),
@@ -246,6 +253,7 @@ fn rejects_duplicate_and_invalid_paths_subfolders_and_php_versions() {
         .add_project(NewProject {
             name: None,
             domain: None,
+            protocol: None,
             root_path: regular_file,
             public_subfolder: None,
             php_version: valid_php.clone(),
@@ -258,6 +266,7 @@ fn rejects_duplicate_and_invalid_paths_subfolders_and_php_versions() {
         .add_project(NewProject {
             name: None,
             domain: None,
+            protocol: None,
             root_path: dir_a.clone(),
             public_subfolder: None,
             php_version: "5.6.40".to_string(),
@@ -270,6 +279,7 @@ fn rejects_duplicate_and_invalid_paths_subfolders_and_php_versions() {
         .add_project(NewProject {
             name: None,
             domain: None,
+            protocol: None,
             root_path: dir_a.clone(),
             public_subfolder: Some("../etc".to_string()),
             php_version: valid_php.clone(),
@@ -282,6 +292,7 @@ fn rejects_duplicate_and_invalid_paths_subfolders_and_php_versions() {
         .add_project(NewProject {
             name: None,
             domain: None,
+            protocol: None,
             root_path: dir_a.clone(),
             public_subfolder: None,
             php_version: valid_php.clone(),
@@ -292,6 +303,7 @@ fn rejects_duplicate_and_invalid_paths_subfolders_and_php_versions() {
         .add_project(NewProject {
             name: None,
             domain: None,
+            protocol: None,
             root_path: dir_b.clone(),
             public_subfolder: None,
             php_version: valid_php.clone(),
@@ -303,6 +315,7 @@ fn rejects_duplicate_and_invalid_paths_subfolders_and_php_versions() {
         .add_project(NewProject {
             name: Some("Duplicate".to_string()),
             domain: None,
+            protocol: None,
             root_path: dir_a.join("."),
             public_subfolder: None,
             php_version: valid_php.clone(),
@@ -317,6 +330,7 @@ fn rejects_duplicate_and_invalid_paths_subfolders_and_php_versions() {
             UpdateProject {
                 name: "Site B".to_string(),
                 domain: second.domain.clone(),
+                protocol: second.protocol.clone(),
                 root_path: dir_a.clone(),
                 public_subfolder: None,
                 php_version: valid_php.clone(),
@@ -332,6 +346,7 @@ fn rejects_duplicate_and_invalid_paths_subfolders_and_php_versions() {
             UpdateProject {
                 name: "   ".to_string(),
                 domain: first.domain.clone(),
+                protocol: first.protocol.clone(),
                 root_path: dir_a,
                 public_subfolder: None,
                 php_version: valid_php.clone(),
@@ -347,6 +362,7 @@ fn rejects_duplicate_and_invalid_paths_subfolders_and_php_versions() {
             UpdateProject {
                 name: "Ghost".to_string(),
                 domain: "ghost.test".to_string(),
+                protocol: "http".to_string(),
                 root_path: dir_b,
                 public_subfolder: None,
                 php_version: valid_php,
@@ -372,6 +388,7 @@ fn disambiguates_slug_and_domain_for_same_folder_name() {
         .add_project(NewProject {
             name: None,
             domain: None,
+            protocol: None,
             root_path: first_dir,
             public_subfolder: None,
             php_version: valid_php.clone(),
@@ -382,6 +399,7 @@ fn disambiguates_slug_and_domain_for_same_folder_name() {
         .add_project(NewProject {
             name: None,
             domain: None,
+            protocol: None,
             root_path: second_dir,
             public_subfolder: None,
             php_version: valid_php,
@@ -413,6 +431,7 @@ fn validates_custom_domains_prevents_duplicates_and_rejects_reserved_domains() {
         .add_project(NewProject {
             name: Some("Tools".to_string()),
             domain: Some("PMA.TEST".to_string()),
+            protocol: None,
             root_path: dir_a.clone(),
             public_subfolder: None,
             php_version: valid_php.clone(),
@@ -424,6 +443,7 @@ fn validates_custom_domains_prevents_duplicates_and_rejects_reserved_domains() {
         .add_project(NewProject {
             name: Some("Tools".to_string()),
             domain: Some("adminer.test".to_string()),
+            protocol: None,
             root_path: dir_a.clone(),
             public_subfolder: None,
             php_version: valid_php.clone(),
@@ -436,6 +456,7 @@ fn validates_custom_domains_prevents_duplicates_and_rejects_reserved_domains() {
         .add_project(NewProject {
             name: Some("API".to_string()),
             domain: Some("  API.MyApp.TEST ".to_string()),
+            protocol: None,
             root_path: dir_a.clone(),
             public_subfolder: None,
             php_version: valid_php.clone(),
@@ -448,6 +469,7 @@ fn validates_custom_domains_prevents_duplicates_and_rejects_reserved_domains() {
         .add_project(NewProject {
             name: Some("Portal".to_string()),
             domain: Some("api.myapp.test".to_string()),
+            protocol: None,
             root_path: dir_b.clone(),
             public_subfolder: None,
             php_version: valid_php.clone(),
@@ -460,6 +482,7 @@ fn validates_custom_domains_prevents_duplicates_and_rejects_reserved_domains() {
         .add_project(NewProject {
             name: Some("Portal".to_string()),
             domain: Some("Portal.Local".to_string()),
+            protocol: None,
             root_path: dir_b.clone(),
             public_subfolder: None,
             php_version: valid_php.clone(),
@@ -474,6 +497,7 @@ fn validates_custom_domains_prevents_duplicates_and_rejects_reserved_domains() {
             UpdateProject {
                 name: second.name.clone(),
                 domain: "API.MYAPP.TEST".to_string(),
+                protocol: second.protocol.clone(),
                 root_path: dir_b.clone(),
                 public_subfolder: None,
                 php_version: valid_php.clone(),
@@ -489,6 +513,7 @@ fn validates_custom_domains_prevents_duplicates_and_rejects_reserved_domains() {
             UpdateProject {
                 name: second.name.clone(),
                 domain: "portal.dev".to_string(),
+                protocol: second.protocol.clone(),
                 root_path: dir_b,
                 public_subfolder: None,
                 php_version: valid_php.clone(),
@@ -502,6 +527,7 @@ fn validates_custom_domains_prevents_duplicates_and_rejects_reserved_domains() {
         .add_project(NewProject {
             name: None,
             domain: None,
+            protocol: None,
             root_path: dir_pma,
             public_subfolder: None,
             php_version: valid_php,
@@ -509,4 +535,94 @@ fn validates_custom_domains_prevents_duplicates_and_rejects_reserved_domains() {
         .expect("auto-allocate non-reserved domain for pma folder");
     assert_ne!(pma_folder.domain, "pma.test");
     assert_eq!(pma_folder.domain, "pma-2.test");
+}
+
+#[test]
+fn persists_and_toggles_project_protocol_across_reopened_database() {
+    let temp = TempDir::new("protocol");
+    let db_path = temp.path().join("phlox.db");
+    let secure_dir = temp.path().join("secure-app");
+    let plain_dir = temp.path().join("plain-app");
+
+    fs::create_dir_all(&secure_dir).expect("create secure_dir");
+    fs::create_dir_all(&plain_dir).expect("create plain_dir");
+
+    let (secure_id, plain_id) = {
+        let registry = ProjectRegistry::open(&db_path).expect("open registry");
+        let valid_php = default_php_version(&registry);
+
+        // Explicit HTTPS on add is normalized and persisted.
+        let secure = registry
+            .add_project(NewProject {
+                name: Some("Secure App".to_string()),
+                domain: None,
+                protocol: Some("  HTTPS ".to_string()),
+                root_path: secure_dir.clone(),
+                public_subfolder: None,
+                php_version: valid_php.clone(),
+            })
+            .expect("add HTTPS project");
+        assert_eq!(secure.protocol, "https");
+        assert!(secure.is_https());
+
+        // Invalid protocol is rejected cleanly on add.
+        let err = registry
+            .add_project(NewProject {
+                name: Some("Bad Proto".to_string()),
+                domain: None,
+                protocol: Some("ftp".to_string()),
+                root_path: plain_dir.clone(),
+                public_subfolder: None,
+                php_version: valid_php.clone(),
+            })
+            .expect_err("invalid protocol should fail");
+        assert!(matches!(err, RegistryError::InvalidProtocol(_)));
+
+        // Omitted protocol defaults to "http".
+        let plain = registry
+            .add_project(NewProject {
+                name: Some("Plain App".to_string()),
+                domain: None,
+                protocol: None,
+                root_path: plain_dir,
+                public_subfolder: None,
+                php_version: valid_php,
+            })
+            .expect("add default HTTP project");
+        assert_eq!(plain.protocol, "http");
+        assert!(!plain.is_https());
+
+        // Toggle plain app from http -> https and reject invalid set_project_protocol.
+        assert!(matches!(
+            registry.set_project_protocol(plain.id, "ws"),
+            Err(RegistryError::InvalidProtocol(_))
+        ));
+
+        let toggled = registry
+            .toggle_project_protocol(plain.id)
+            .expect("toggle http -> https");
+        assert_eq!(toggled.protocol, "https");
+
+        // Toggle secure app from https -> http.
+        let toggled_back = registry
+            .toggle_project_protocol(secure.id)
+            .expect("toggle https -> http");
+        assert_eq!(toggled_back.protocol, "http");
+
+        (secure.id, plain.id)
+    };
+
+    // Reopen SQLite database and verify toggled protocols persisted.
+    let reopened = ProjectRegistry::open(&db_path).expect("reopen registry");
+    let secure_after = reopened
+        .get_project(secure_id)
+        .expect("get secure")
+        .expect("secure exists");
+    let plain_after = reopened
+        .get_project(plain_id)
+        .expect("get plain")
+        .expect("plain exists");
+
+    assert_eq!(secure_after.protocol, "http");
+    assert_eq!(plain_after.protocol, "https");
 }

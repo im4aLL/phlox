@@ -1,6 +1,6 @@
 # PHX-010 - Per-Project HTTP/HTTPS Toggle & Local CA Trust
 
-- **Status:** `Todo`
+- **Status:** `Done`
 - **Milestone:** Milestone 2 - Domains, Wildcard DNS & HTTPS
 
 ## Summary

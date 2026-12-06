@@ -93,6 +93,7 @@ impl TestHarness {
             .add_project(NewProject {
                 name: Some(name.to_string()),
                 domain: None,
+                protocol: None,
                 root_path: project_dir,
                 public_subfolder: subfolder.map(str::to_string),
                 php_version: php_version.to_string(),
@@ -740,6 +741,7 @@ fn editing_running_project_domain_updates_caddy_routes_with_zero_downtime() {
             UpdateProject {
                 name: existing.name,
                 domain: "api.shop.local".to_string(),
+                protocol: existing.protocol,
                 root_path: existing.root_path,
                 public_subfolder: existing.public_subfolder,
                 php_version: existing.php_version,
@@ -773,6 +775,111 @@ fn editing_running_project_domain_updates_caddy_routes_with_zero_downtime() {
         fs::read_to_string(harness.data_dir.join("config/httpd.conf")).expect("read httpd.conf");
     assert!(httpd_conf.contains("ServerName api.shop.local"));
     assert!(!httpd_conf.contains("ServerName shop.test"));
+
+    supervisor.shutdown_all();
+}
+
+#[test]
+fn toggling_running_project_http_https_updates_caddy_with_zero_downtime() {
+    let harness = TestHarness::new("http-https-toggle");
+    harness.install_mock_runtimes(&["8.4.23"]);
+
+    let project_id = harness.add_project("portal", Some("public"), "8.4.23");
+    let mut supervisor = ProcessSupervisor::new(harness.daemon_config());
+
+    let started = supervisor
+        .start_project(project_id)
+        .expect("start HTTP project");
+    assert_eq!(started.state, ProjectRunState::Running);
+    assert_eq!(
+        started.url,
+        format!("http://portal.test:{}", harness.http_port)
+    );
+
+    let caddy_pid_before = supervisor.caddy_pid().expect("caddy running");
+    let fpm_pid_before = supervisor.php_fpm_pid("8.4.23").expect("php-fpm running");
+
+    let initial_caddy = harness.fetch_caddy_config();
+    assert_eq!(
+        initial_caddy["storage"]["root"],
+        harness.data_dir.join("caddy").display().to_string()
+    );
+    assert!(initial_caddy["apps"]["http"]["servers"]
+        .get("phlox_https")
+        .is_none());
+    assert!(initial_caddy["apps"].get("tls").is_none());
+
+    // Toggle project from HTTP -> HTTPS and reload with zero downtime.
+    let registry = ProjectRegistry::open(&harness.db_path).expect("open registry");
+    let toggled_https = registry
+        .toggle_project_protocol(project_id)
+        .expect("toggle project to https");
+    assert_eq!(toggled_https.protocol, "https");
+
+    let https_state = supervisor
+        .restart_project(project_id)
+        .expect("reload project as HTTPS");
+    assert_eq!(https_state.state, ProjectRunState::Running);
+    assert_eq!(
+        https_state.url,
+        format!("https://portal.test:{}", harness.https_port)
+    );
+    assert_eq!(supervisor.caddy_pid(), Some(caddy_pid_before));
+    assert_eq!(supervisor.php_fpm_pid("8.4.23"), Some(fpm_pid_before));
+
+    let https_caddy = harness.fetch_caddy_config();
+    assert_eq!(
+        https_caddy["apps"]["http"]["servers"]["phlox_https"]["listen"],
+        serde_json::json!([format!(":{}", harness.https_port)])
+    );
+    assert_eq!(
+        https_caddy["apps"]["http"]["servers"]["phlox_https"]["routes"][0]["match"][0]["host"],
+        serde_json::json!(["portal.test"])
+    );
+    assert_eq!(
+        https_caddy["apps"]["http"]["servers"]["phlox_http"]["routes"][0]["handle"][0]["handler"],
+        serde_json::json!("static_response")
+    );
+    assert_eq!(
+        https_caddy["apps"]["http"]["servers"]["phlox_http"]["routes"][0]["handle"][0]
+            ["status_code"],
+        serde_json::json!(308)
+    );
+    assert_eq!(
+        https_caddy["apps"]["tls"]["automation"]["policies"][0]["subjects"],
+        serde_json::json!(["portal.test"])
+    );
+    assert_eq!(
+        https_caddy["apps"]["tls"]["automation"]["policies"][0]["issuers"],
+        serde_json::json!([{ "module": "internal" }])
+    );
+
+    // Toggle project back from HTTPS -> HTTP and verify zero-downtime revert.
+    let toggled_http = registry
+        .toggle_project_protocol(project_id)
+        .expect("toggle project back to http");
+    assert_eq!(toggled_http.protocol, "http");
+
+    let http_state = supervisor
+        .restart_project(project_id)
+        .expect("reload project back as HTTP");
+    assert_eq!(
+        http_state.url,
+        format!("http://portal.test:{}", harness.http_port)
+    );
+    assert_eq!(supervisor.caddy_pid(), Some(caddy_pid_before));
+    assert_eq!(supervisor.php_fpm_pid("8.4.23"), Some(fpm_pid_before));
+
+    let reverted_caddy = harness.fetch_caddy_config();
+    assert!(reverted_caddy["apps"]["http"]["servers"]
+        .get("phlox_https")
+        .is_none());
+    assert!(reverted_caddy["apps"].get("tls").is_none());
+    assert_eq!(
+        reverted_caddy["apps"]["http"]["servers"]["phlox_http"]["routes"][0]["handle"][0]
+            ["handler"],
+        serde_json::json!("reverse_proxy")
+    );
 
     supervisor.shutdown_all();
 }

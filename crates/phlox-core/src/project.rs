@@ -9,8 +9,14 @@ use thiserror::Error;
 use crate::catalog::CatalogError;
 use crate::error::CoreError;
 
+/// HTTP protocol value stored for plain HTTP projects.
+pub const PROTOCOL_HTTP: &str = "http";
+
+/// HTTPS protocol value stored for TLS-enabled local projects.
+pub const PROTOCOL_HTTPS: &str = "https";
+
 /// Default HTTP protocol stored for newly registered projects.
-pub const DEFAULT_PROTOCOL: &str = "http";
+pub const DEFAULT_PROTOCOL: &str = PROTOCOL_HTTP;
 
 /// Default local TLD appended to project slugs for default domains.
 pub const DEFAULT_LOCAL_TLD: &str = "test";
@@ -72,6 +78,11 @@ impl Project {
     pub fn root_exists(&self) -> bool {
         self.root_path.is_dir()
     }
+
+    /// Returns `true` if this project is configured to serve over HTTPS.
+    pub fn is_https(&self) -> bool {
+        self.protocol.eq_ignore_ascii_case(PROTOCOL_HTTPS)
+    }
 }
 
 /// Input payload for adding a new project to the registry.
@@ -81,6 +92,8 @@ pub struct NewProject {
     pub name: Option<String>,
     /// Optional custom domain (e.g. `api.myapp.test`, `myapp.local`); defaults to `<slug>.test`.
     pub domain: Option<String>,
+    /// Optional site protocol (`"http"` or `"https"`); defaults to `"http"` when `None` or blank.
+    pub protocol: Option<String>,
     /// Directory path to the project root on disk.
     pub root_path: PathBuf,
     /// Optional relative document-root subfolder (e.g. `"public"`, `"web"`, or `None`).
@@ -96,6 +109,8 @@ pub struct UpdateProject {
     pub name: String,
     /// Updated local domain (normalized to lowercase and validated for uniqueness/reserved names).
     pub domain: String,
+    /// Updated site protocol (`"http"` or `"https"`).
+    pub protocol: String,
     /// Updated project root directory path on disk.
     pub root_path: PathBuf,
     /// Updated optional relative document-root subfolder.
@@ -170,6 +185,10 @@ pub enum RegistryError {
     /// Another registered project already uses the same normalized domain.
     #[error("domain `{0}` is already used by another project")]
     DuplicateDomain(String),
+
+    /// The supplied protocol is not `"http"` or `"https"`.
+    #[error("invalid protocol `{0}`: expected `http` or `https`")]
+    InvalidProtocol(String),
 
     /// No project exists with the specified ID.
     #[error("project with id {0} was not found")]
@@ -251,6 +270,22 @@ pub fn is_test_tld(domain: &str) -> bool {
 /// Returns `true` if `domain` uses a non-`.test` TLD requiring `/etc/hosts` fallback management.
 pub fn requires_hosts_fallback(domain: &str) -> bool {
     !is_test_tld(domain)
+}
+
+/// Validates and normalizes a project protocol string to lowercase `"http"` or `"https"`.
+///
+/// # Errors
+///
+/// Returns [`RegistryError::InvalidProtocol`] if `raw` is not `"http"` or `"https"`
+/// (case-insensitive after trimming whitespace).
+pub fn normalize_protocol(raw: &str) -> Result<String, RegistryError> {
+    let normalized = raw.trim().to_ascii_lowercase();
+
+    match normalized.as_str() {
+        PROTOCOL_HTTP => Ok(PROTOCOL_HTTP.to_string()),
+        PROTOCOL_HTTPS => Ok(PROTOCOL_HTTPS.to_string()),
+        _ => Err(RegistryError::InvalidProtocol(raw.to_string())),
+    }
 }
 
 /// Validates and normalizes a custom project domain to lowercase ASCII.
@@ -566,6 +601,21 @@ mod tests {
         assert!(matches!(
             normalize_domain("127.0.0.1"),
             Err(RegistryError::InvalidDomain { .. })
+        ));
+    }
+
+    #[test]
+    fn validates_and_normalizes_protocols() {
+        assert_eq!(normalize_protocol("http").unwrap(), "http");
+        assert_eq!(normalize_protocol("  HTTPS ").unwrap(), "https");
+        assert_eq!(normalize_protocol("Http").unwrap(), "http");
+        assert!(matches!(
+            normalize_protocol("ftp"),
+            Err(RegistryError::InvalidProtocol(_))
+        ));
+        assert!(matches!(
+            normalize_protocol(""),
+            Err(RegistryError::InvalidProtocol(_))
         ));
     }
 }

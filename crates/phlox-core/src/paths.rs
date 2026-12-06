@@ -33,6 +33,12 @@ pub const LOGS_DIR_NAME: &str = "logs";
 /// Subdirectory under `~/.phlox` for extracted runtime binaries (`~/.phlox/runtimes`).
 pub const RUNTIMES_DIR_NAME: &str = "runtimes";
 
+/// Subdirectory under `~/.phlox` for Caddy's persistent data and local PKI (`~/.phlox/caddy`).
+pub const CADDY_DIR_NAME: &str = "caddy";
+
+/// Relative path under Caddy's data directory to Caddy's local root CA certificate.
+pub const CADDY_LOCAL_CA_REL_PATH: &str = "pki/authorities/local/root.crt";
+
 /// Default filename for the `phloxd` Unix domain socket.
 pub const DAEMON_SOCKET_FILE_NAME: &str = "phloxd.sock";
 
@@ -82,6 +88,16 @@ pub fn config_dir_from_phlox_dir(phlox_dir: &Path) -> PathBuf {
 /// Returns the logs directory (`<phlox_dir>/logs`).
 pub fn logs_dir_from_phlox_dir(phlox_dir: &Path) -> PathBuf {
     phlox_dir.join(LOGS_DIR_NAME)
+}
+
+/// Returns Caddy's persistent data directory (`<phlox_dir>/caddy`).
+pub fn caddy_data_dir_from_phlox_dir(phlox_dir: &Path) -> PathBuf {
+    phlox_dir.join(CADDY_DIR_NAME)
+}
+
+/// Returns Caddy's local root CA certificate path (`<phlox_dir>/caddy/pki/authorities/local/root.crt`).
+pub fn caddy_local_ca_cert_path(phlox_dir: &Path) -> PathBuf {
+    caddy_data_dir_from_phlox_dir(phlox_dir).join(CADDY_LOCAL_CA_REL_PATH)
 }
 
 /// Returns the Unix domain socket path (`<run_dir>/php-fpm-<php_version>.sock`) for a PHP version.
@@ -469,6 +485,14 @@ mod tests {
         assert_eq!(
             php_ini_path_from_phlox_dir(phlox_dir, "8.4.23"),
             PathBuf::from("/tmp/phlox-state/config/php/8.4.23/php.ini")
+        );
+        assert_eq!(
+            caddy_data_dir_from_phlox_dir(phlox_dir),
+            PathBuf::from("/tmp/phlox-state/caddy")
+        );
+        assert_eq!(
+            caddy_local_ca_cert_path(phlox_dir),
+            PathBuf::from("/tmp/phlox-state/caddy/pki/authorities/local/root.crt")
         );
 
         let explicit = Some(PathBuf::from("/tmp/explicit-phlox"));

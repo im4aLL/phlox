@@ -1,6 +1,7 @@
 //! Shared core library for Phlox binaries (`phlox`, `phloxd`, `phlox-shim`).
 
 pub mod archive;
+pub mod ca_trust;
 pub mod catalog;
 pub mod config;
 pub mod error;
@@ -14,15 +15,24 @@ pub mod runtime;
 pub mod setup;
 
 pub use archive::{extract_archive, ArchiveError};
+pub use ca_trust::{
+    apply_ca_trust_plan_to_root, build_ca_trust_plan, build_elevated_ca_trust_command,
+    check_ca_trust_status, discover_firefox_profiles, execute_ca_trust_plan, has_valid_ca_cert,
+    is_certutil_available, render_firefox_policies_json, CaTrustConfig, CaTrustError, CaTrustPlan,
+    CaTrustPlatform, CaTrustStatus, LinuxCaStore, LINUX_DEBIAN_CA_REL_PATH,
+    LINUX_FIREFOX_POLICIES_REL_PATH, LINUX_RHEL_CA_REL_PATH, MACOS_FIREFOX_POLICIES_REL_PATH,
+    MACOS_SYSTEM_KEYCHAIN_PATH, PHLOX_CA_NICKNAME,
+};
 pub use catalog::{
     current_target, ArchiveFormat, CatalogError, DownloadArtifact, RuntimeCatalog,
     RuntimeDownloadPlan, RuntimeKind,
 };
 pub use config::{
-    build_caddy_bootstrap_config, build_caddy_config, ensure_php_ini, ensure_php_ini_at,
-    project_url, render_default_php_ini, render_httpd_conf, render_php_fpm_conf, ApacheHttpdConfig,
-    ApacheVhostConfig, CaddyConfig, CaddyRouteConfig, PhpFpmConfig, DEFAULT_APACHE_PORT,
-    DEFAULT_CADDY_ADMIN_ADDR, DEFAULT_HTTPS_PORT, DEFAULT_HTTP_PORT,
+    build_caddy_bootstrap_config, build_caddy_bootstrap_config_with_storage, build_caddy_config,
+    ensure_php_ini, ensure_php_ini_at, project_url, render_default_php_ini, render_httpd_conf,
+    render_php_fpm_conf, ApacheHttpdConfig, ApacheVhostConfig, CaddyConfig, CaddyRouteConfig,
+    PhpFpmConfig, DEFAULT_APACHE_PORT, DEFAULT_CADDY_ADMIN_ADDR, DEFAULT_HTTPS_PORT,
+    DEFAULT_HTTP_PORT,
 };
 pub use error::{CoreError, IpcError};
 pub use hosts::{
@@ -38,17 +48,19 @@ pub use ipc::{
 };
 pub use ports::{check_caddy_ports, probe_port_conflict, PortCheckOptions, PortConflict};
 pub use paths::{
-    config_dir_from_phlox_dir, default_db_path, default_phlox_dir, default_runtimes_dir,
-    default_socket_path, ensure_parent_dir, httpd_pid_path, logs_dir_from_phlox_dir,
-    php_fpm_pid_path, php_fpm_socket_path, php_ini_path, php_ini_path_from_phlox_dir,
-    resolve_db_path, resolve_phlox_dir, resolve_runtimes_dir, resolve_socket_path,
-    run_dir_from_phlox_dir, runtime_install_dir, PHLOX_DATA_DIR_ENV, PHLOX_DB_ENV,
-    PHLOX_RUNTIMES_ENV, PHLOX_SOCKET_ENV, PHP_INI_FILE_NAME,
+    caddy_data_dir_from_phlox_dir, caddy_local_ca_cert_path, config_dir_from_phlox_dir,
+    default_db_path, default_phlox_dir, default_runtimes_dir, default_socket_path,
+    ensure_parent_dir, httpd_pid_path, logs_dir_from_phlox_dir, php_fpm_pid_path,
+    php_fpm_socket_path, php_ini_path, php_ini_path_from_phlox_dir, resolve_db_path,
+    resolve_phlox_dir, resolve_runtimes_dir, resolve_socket_path, run_dir_from_phlox_dir,
+    runtime_install_dir, CADDY_DIR_NAME, CADDY_LOCAL_CA_REL_PATH, PHLOX_DATA_DIR_ENV,
+    PHLOX_DB_ENV, PHLOX_RUNTIMES_ENV, PHLOX_SOCKET_ENV, PHP_INI_FILE_NAME,
 };
 pub use project::{
     default_domain_for_slug, default_project_name, detect_public_subfolder, is_reserved_domain,
-    is_test_tld, normalize_domain, normalize_public_subfolder, requires_hosts_fallback, slugify,
-    NewProject, Project, RegistryError, UpdateProject, RESERVED_DOMAINS,
+    is_test_tld, normalize_domain, normalize_protocol, normalize_public_subfolder,
+    requires_hosts_fallback, slugify, NewProject, Project, RegistryError, UpdateProject,
+    DEFAULT_PROTOCOL, PROTOCOL_HTTP, PROTOCOL_HTTPS, RESERVED_DOMAINS,
 };
 pub use registry::ProjectRegistry;
 pub use runtime::{
