@@ -155,4 +155,87 @@
       }
     });
   }
+
+  const canvas = document.getElementById("hero-canvas");
+  if (canvas && canvas.getContext) {
+    const ctx = canvas.getContext("2d");
+    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const rootStyle = getComputedStyle(document.documentElement);
+    const accent = rootStyle.getPropertyValue("--color-accent").trim() || "oklch(74% 0.15 276)";
+    const cool = rootStyle.getPropertyValue("--color-cool").trim() || "oklch(78% 0.11 220)";
+    const rule = rootStyle.getPropertyValue("--color-rule").trim() || "oklch(31% 0.014 272)";
+
+    const waves = [
+      { y: 0.28, amp: 28, freq: 0.0022, speed: 0.00024, phase: 0.0, color: rule, alpha: 0.14, width: 18 },
+      { y: 0.40, amp: 36, freq: 0.0018, speed: 0.00030, phase: 1.1, color: accent, alpha: 0.07, width: 30 },
+      { y: 0.50, amp: 24, freq: 0.0025, speed: 0.00021, phase: 2.3, color: cool, alpha: 0.06, width: 22 },
+      { y: 0.58, amp: 40, freq: 0.0016, speed: 0.00027, phase: 3.4, color: accent, alpha: 0.09, width: 38 },
+      { y: 0.68, amp: 30, freq: 0.0023, speed: 0.00019, phase: 4.5, color: rule, alpha: 0.12, width: 24 },
+      { y: 0.78, amp: 22, freq: 0.0027, speed: 0.00023, phase: 5.2, color: cool, alpha: 0.05, width: 16 }
+    ];
+
+    let width = 0;
+    let height = 0;
+    let dpr = 1;
+    let visible = true;
+    let rafId = 0;
+
+    function resize() {
+      const rect = canvas.getBoundingClientRect();
+      dpr = Math.min(window.devicePixelRatio || 1, 2);
+      width = rect.width;
+      height = rect.height;
+      canvas.width = Math.max(1, Math.floor(width * dpr));
+      canvas.height = Math.max(1, Math.floor(height * dpr));
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      if (reducedMotion) draw(0);
+    }
+
+    function draw(now) {
+      ctx.clearRect(0, 0, width, height);
+      for (const w of waves) {
+        ctx.beginPath();
+        ctx.strokeStyle = w.color;
+        ctx.globalAlpha = w.alpha;
+        ctx.lineWidth = w.width;
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        const baseY = height * w.y;
+        const drift = now * w.speed + w.phase;
+        for (let x = 0; x <= width; x += 12) {
+          const y =
+            baseY +
+            Math.sin(x * w.freq + drift) * w.amp +
+            Math.cos(x * w.freq * 0.55 - drift * 0.7) * (w.amp * 0.45);
+          if (x === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+    }
+
+    function frame(now) {
+      if (!visible) {
+        rafId = 0;
+        return;
+      }
+      draw(now);
+      rafId = window.requestAnimationFrame(frame);
+    }
+
+    resize();
+    window.addEventListener("resize", resize);
+
+    if (!reducedMotion) {
+      const hero = canvas.closest(".hero");
+      if (hero && "IntersectionObserver" in window) {
+        new IntersectionObserver((entries) => {
+          visible = entries[0].isIntersecting;
+          if (visible && !rafId) rafId = window.requestAnimationFrame(frame);
+        }).observe(hero);
+      }
+      rafId = window.requestAnimationFrame(frame);
+    }
+  }
 })();
