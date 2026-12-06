@@ -1,6 +1,6 @@
 # PHX-016 - Managed Composer PHAR & Runtime Manager UI
 
-- **Status:** `Todo`
+- **Status:** `Done`
 - **Milestone:** Milestone 4 - CLI Shims & Runtime Manager UI
 
 ## Summary

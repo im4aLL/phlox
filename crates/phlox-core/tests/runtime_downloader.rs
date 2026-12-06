@@ -13,8 +13,10 @@ use std::time::Duration;
 use flate2::write::GzEncoder;
 use flate2::Compression;
 use phlox_core::{
-    ArchiveFormat, ChecksumPolicy, DownloadArtifact, DownloadPhase, DownloadProgress,
-    RuntimeCatalog, RuntimeDownloadPlan, RuntimeError, RuntimeKind, RuntimeManager,
+    composer_phar_path, composer_version_phar_path, directory_size_bytes, resolve_shim_execution,
+    ArchiveFormat, ChecksumPolicy, DbEngine, DownloadArtifact, DownloadPhase, DownloadProgress,
+    NewProject, Project, ProjectRegistry, RuntimeCatalog, RuntimeDownloadPlan, RuntimeError,
+    RuntimeKind, RuntimeManager, ShimContext, ShimTool,
 };
 use sha2::{Digest, Sha256};
 
@@ -875,4 +877,278 @@ fn downloads_verifies_and_extracts_phpmyadmin_and_adminer_from_catalog() {
     assert!(manager.is_installed(RuntimeKind::Adminer, "6.3.2", "macos-aarch64"));
 
     let _ = fs::remove_dir_all(&runtimes_root);
+}
+
+#[test]
+fn downloads_verifies_and_links_composer_phar_for_phlox_shim() {
+    let composer_bytes = b"#!/usr/bin/env php\n<?php echo 'Composer 2.11.3';\n".to_vec();
+    let composer_sha = sha256_hex(&composer_bytes);
+    let sha_sidecar = format!("{composer_sha}  composer.phar\n").into_bytes();
+
+    let mut routes = HashMap::new();
+    routes.insert(
+        "/download/2.11.3/composer.phar".to_string(),
+        RouteResponse::Ok(composer_bytes.clone()),
+    );
+    routes.insert(
+        "/download/2.11.3/composer.phar.sha256sum".to_string(),
+        RouteResponse::Ok(sha_sidecar),
+    );
+
+    let server = TestHttpServer::start(routes);
+    let catalog_json = format!(
+        r#"{{
+          "schema_version": 1,
+          "targets": ["macos-aarch64", "linux-x86_64"],
+          "runtimes": {{
+            "php": {{ "versions": {{}} }},
+            "caddy": {{ "versions": {{}} }},
+            "httpd": {{ "versions": {{}} }},
+            "composer": {{
+              "archive_format": "phar",
+              "platform_independent": true,
+              "versions": {{
+                "2.11.3": {{
+                  "url": "{composer_url}",
+                  "sha256_url": "{composer_sha_url}",
+                  "sha256": "{composer_sha}",
+                  "min_php": "7.2.5",
+                  "filename": "composer.phar"
+                }}
+              }}
+            }}
+          }}
+        }}"#,
+        composer_url = server.url("/download/2.11.3/composer.phar"),
+        composer_sha_url = server.url("/download/2.11.3/composer.phar.sha256sum"),
+        composer_sha = composer_sha,
+    );
+
+    let catalog = RuntimeCatalog::from_json(&catalog_json).expect("parse composer catalog");
+    let phlox_dir = create_temp_root("composer-shim");
+    let runtimes_root = phlox_dir.join("runtimes");
+    let manager = RuntimeManager::new(runtimes_root.clone(), catalog);
+
+    let installed = manager
+        .install(RuntimeKind::Composer, "2.11.3", "macos-aarch64", |_| {})
+        .expect("install composer phar");
+
+    let expected_versioned = composer_version_phar_path(&runtimes_root, "2.11.3");
+    let expected_shim_path = composer_phar_path(&runtimes_root);
+
+    assert_eq!(installed.install_dir, runtimes_root.join("composer/2.11.3"));
+    assert!(expected_versioned.is_file());
+    assert!(expected_shim_path.is_file());
+    assert_eq!(
+        fs::read(&expected_shim_path).expect("read linked composer.phar"),
+        composer_bytes
+    );
+    assert!(manager.is_installed(RuntimeKind::Composer, "2.11.3", "linux-x86_64"));
+
+    // Verify phlox-shim resolves `composer` inside a registered project to this exact PHAR.
+    let project_dir = phlox_dir.join("sites/demo");
+    let php_dir = runtimes_root.join("php/8.4.23");
+    fs::create_dir_all(&project_dir).expect("create project dir");
+    fs::create_dir_all(&php_dir).expect("create php dir");
+    fs::write(php_dir.join("php"), b"#!/bin/sh\necho php\n").expect("write fake php");
+
+    let db_path = phlox_dir.join("phlox.db");
+    let registry = ProjectRegistry::open(&db_path).expect("open registry");
+    registry
+        .add_project(NewProject {
+            name: Some("Demo".to_string()),
+            domain: None,
+            protocol: None,
+            root_path: project_dir.clone(),
+            public_subfolder: None,
+            php_version: "8.4.23".to_string(),
+            db_engine: None,
+            db_version: None,
+            db_name: None,
+        })
+        .expect("register project");
+
+    let ctx = ShimContext {
+        phlox_dir: phlox_dir.clone(),
+        db_path,
+        runtimes_dir: runtimes_root.clone(),
+        cwd: project_dir,
+        path_env: None,
+        current_exe: None,
+        existing_env: Default::default(),
+    };
+
+    let plan = resolve_shim_execution(
+        ShimTool::Composer,
+        &[std::ffi::OsString::from("install")],
+        &ctx,
+    )
+    .expect("resolve composer shim plan");
+
+    assert_eq!(plan.program, php_dir.join("php"));
+    assert!(plan.args.contains(&expected_shim_path.into_os_string()));
+    assert_eq!(plan.args.last().unwrap(), "install");
+
+    let _ = fs::remove_dir_all(&phlox_dir);
+}
+
+#[test]
+fn calculates_recursive_directory_size_without_double_counting_symlinks() {
+    let root = create_temp_root("dir-size");
+    let nested = root.join("bin/sub");
+    fs::create_dir_all(&nested).expect("create nested dir");
+
+    let file_a = root.join("a.bin");
+    let file_b = nested.join("b.bin");
+    fs::write(&file_a, vec![1u8; 1024]).expect("write file_a");
+    fs::write(&file_b, vec![2u8; 2048]).expect("write file_b");
+
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&file_a, root.join("a-link.bin")).expect("symlink file");
+        std::os::unix::fs::symlink(&root, nested.join("loop-link")).expect("symlink parent dir");
+    }
+
+    let size = directory_size_bytes(&root).expect("compute recursive dir size");
+    assert_eq!(size, 3072);
+    assert_eq!(
+        directory_size_bytes(&root.join("does-not-exist")).expect("missing path returns 0"),
+        0
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn inspects_installed_runtimes_and_uninstalls_only_unused_versions() {
+    let root = create_temp_root("inventory-uninstall");
+    let catalog = RuntimeCatalog::embedded().expect("embedded catalog");
+    let manager = RuntimeManager::new(root.clone(), catalog);
+
+    // Pre-populate installed PHP 8.4.23 (in use), PHP 8.2.32 (unused), MySQL 8.4.13.1 (in use),
+    // and two Composer versions (2.11.3 and 2.10.0) to test symlink reconciliation.
+    let php_84 = root.join("php/8.4.23");
+    let php_82 = root.join("php/8.2.32");
+    let mysql_84 = root.join("mysql/8.4.13.1");
+    let composer_new = root.join("composer/2.11.3");
+    let composer_old = root.join("composer/2.10.0");
+
+    fs::create_dir_all(&php_84).expect("create php 8.4 dir");
+    fs::write(php_84.join("php"), vec![b'x'; 400]).expect("write php 8.4 cli");
+    fs::write(php_84.join("php-fpm"), vec![b'y'; 600]).expect("write php 8.4 fpm");
+
+    fs::create_dir_all(&php_82).expect("create php 8.2 dir");
+    fs::write(php_82.join("php"), vec![b'a'; 500]).expect("write php 8.2 cli");
+    fs::write(php_82.join("php-fpm"), vec![b'b'; 700]).expect("write php 8.2 fpm");
+
+    fs::create_dir_all(mysql_84.join("bin")).expect("create mysql 8.4 dir");
+    fs::write(mysql_84.join("bin/mysqld"), vec![b'm'; 1200]).expect("write mysqld");
+    fs::write(mysql_84.join("bin/mysql"), vec![b'c'; 300]).expect("write mysql");
+
+    fs::create_dir_all(&composer_new).expect("create composer 2.11.3");
+    fs::write(composer_new.join("composer.phar"), vec![b'n'; 900]).expect("write new phar");
+    fs::create_dir_all(&composer_old).expect("create composer 2.10.0");
+    fs::write(composer_old.join("composer.phar"), vec![b'o'; 800]).expect("write old phar");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("2.11.3/composer.phar", composer_phar_path(&root))
+        .expect("create composer symlink");
+    #[cfg(not(unix))]
+    fs::copy(composer_new.join("composer.phar"), composer_phar_path(&root))
+        .expect("copy composer phar");
+
+    let projects = vec![Project {
+        id: 1,
+        name: "Alpha Shop".to_string(),
+        slug: "alpha-shop".to_string(),
+        domain: "alpha-shop.test".to_string(),
+        protocol: "http".to_string(),
+        root_path: PathBuf::from("/tmp/alpha-shop"),
+        public_subfolder: Some("public".to_string()),
+        php_version: "8.4.23".to_string(),
+        db_engine: Some(DbEngine::Mysql.as_str().to_string()),
+        db_version: Some("8.4.13.1".to_string()),
+        db_name: Some("alpha_shop".to_string()),
+        created_at: 1,
+        updated_at: 1,
+    }];
+
+    let all = manager.inspect_all_runtimes("macos-aarch64", &projects);
+
+    let php84_info = all
+        .iter()
+        .find(|entry| entry.runtime == RuntimeKind::Php && entry.version == "8.4.23")
+        .expect("php 8.4.23 entry");
+    assert!(php84_info.installed);
+    assert_eq!(php84_info.disk_usage_bytes, 1000);
+    assert!(php84_info.is_in_use());
+    assert_eq!(php84_info.referencing_projects.len(), 1);
+    assert_eq!(php84_info.referencing_projects[0].project_name, "Alpha Shop");
+
+    let php82_info = all
+        .iter()
+        .find(|entry| entry.runtime == RuntimeKind::Php && entry.version == "8.2.32")
+        .expect("php 8.2.32 entry");
+    assert!(php82_info.installed);
+    assert_eq!(php82_info.disk_usage_bytes, 1200);
+    assert!(!php82_info.is_in_use());
+
+    let mysql84_info = all
+        .iter()
+        .find(|entry| entry.runtime == RuntimeKind::Mysql && entry.version == "8.4.13.1")
+        .expect("mysql 8.4.13.1 entry");
+    assert!(mysql84_info.installed);
+    assert_eq!(mysql84_info.disk_usage_bytes, 1500);
+    assert!(mysql84_info.is_in_use());
+
+    // Refuses to uninstall in-use PHP 8.4.23 and MySQL 8.4.13.1.
+    let err_php = manager
+        .uninstall_runtime(RuntimeKind::Php, "8.4.23", &projects)
+        .expect_err("must refuse uninstalling in-use PHP");
+    assert!(matches!(err_php, RuntimeError::InUse { .. }));
+    assert!(php_84.is_dir(), "in-use PHP dir must remain on disk");
+
+    let err_mysql = manager
+        .uninstall_runtime(RuntimeKind::Mysql, "8.4.13.1", &projects)
+        .expect_err("must refuse uninstalling in-use MySQL");
+    assert!(matches!(err_mysql, RuntimeError::InUse { .. }));
+    assert!(mysql_84.is_dir(), "in-use MySQL dir must remain on disk");
+
+    // Refuses unsafe path traversal version and missing runtime version.
+    assert!(matches!(
+        manager.uninstall_runtime(RuntimeKind::Php, "../mysql", &projects),
+        Err(RuntimeError::InvalidVersion { .. })
+    ));
+    assert!(matches!(
+        manager.uninstall_runtime(RuntimeKind::Php, "8.0.30", &projects),
+        Err(RuntimeError::NotInstalled { .. })
+    ));
+
+    // Uninstalls unused PHP 8.2.32 and reclaims disk space cleanly.
+    let outcome = manager
+        .uninstall_runtime(RuntimeKind::Php, "8.2.32", &projects)
+        .expect("uninstall unused php 8.2.32");
+    assert_eq!(outcome.reclaimed_bytes, 1200);
+    assert!(!php_82.exists(), "unused PHP dir must be deleted");
+    assert!(!manager.is_installed(RuntimeKind::Php, "8.2.32", "macos-aarch64"));
+
+    // Uninstalling Composer 2.11.3 reconciles symlink to remaining 2.10.0.
+    let comp_out_1 = manager
+        .uninstall_runtime(RuntimeKind::Composer, "2.11.3", &projects)
+        .expect("uninstall composer 2.11.3");
+    assert_eq!(comp_out_1.reclaimed_bytes, 900);
+    assert!(!composer_new.exists());
+    assert_eq!(
+        fs::read(composer_phar_path(&root)).expect("composer.phar falls back to 2.10.0"),
+        vec![b'o'; 800]
+    );
+
+    // Uninstalling the last Composer version removes composer.phar link completely.
+    let comp_out_2 = manager
+        .uninstall_runtime(RuntimeKind::Composer, "2.10.0", &projects)
+        .expect("uninstall composer 2.10.0");
+    assert_eq!(comp_out_2.reclaimed_bytes, 800);
+    assert!(!composer_old.exists());
+    assert!(fs::symlink_metadata(composer_phar_path(&root)).is_err());
+
+    let _ = fs::remove_dir_all(&root);
 }

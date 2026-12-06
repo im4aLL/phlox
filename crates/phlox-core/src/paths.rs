@@ -105,6 +105,11 @@ pub fn composer_phar_path(runtimes_root: &Path) -> PathBuf {
         .join(COMPOSER_PHAR_FILE_NAME)
 }
 
+/// Returns the versioned Composer PHAR path (`<runtimes_root>/composer/<version>/composer.phar`).
+pub fn composer_version_phar_path(runtimes_root: &Path, version: &str) -> PathBuf {
+    runtime_install_dir(runtimes_root, COMPOSER_DIR_NAME, version).join(COMPOSER_PHAR_FILE_NAME)
+}
+
 /// Returns the managed Composer PHAR path (`<phlox_dir>/runtimes/composer/composer.phar`).
 pub fn composer_phar_path_from_phlox_dir(phlox_dir: &Path) -> PathBuf {
     composer_phar_path(&phlox_dir.join(RUNTIMES_DIR_NAME))

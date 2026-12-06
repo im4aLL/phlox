@@ -18,7 +18,17 @@ use crate::catalog::{
 };
 use crate::db_webui::write_adminer_wrapper;
 use crate::error::CoreError;
-use crate::paths::{resolve_runtimes_dir, runtime_install_dir};
+use crate::paths::{composer_phar_path, resolve_runtimes_dir, runtime_install_dir};
+use crate::project::Project;
+use crate::runtime_inventory::{
+    inspect_all_runtime_versions, inspect_runtime_versions, sync_composer_phar_link,
+    uninstall_runtime_version,
+};
+
+pub use crate::runtime_inventory::{
+    directory_size_bytes, projects_referencing_runtime, RuntimeProjectRef, RuntimeVersionInfo,
+    UninstallOutcome,
+};
 
 /// Buffer size used when streaming HTTP response bodies to disk and hashing.
 const DOWNLOAD_CHUNK_BYTES: usize = 64 * 1024;
@@ -173,6 +183,37 @@ pub enum RuntimeError {
         /// Expected filesystem path inside the staging directory.
         expected_path: PathBuf,
     },
+
+    /// Refused to uninstall a runtime version because one or more registered projects reference it.
+    #[error("cannot uninstall {runtime} {version}: in use by {}", projects.join(", "))]
+    InUse {
+        /// Runtime kind that was requested for removal.
+        runtime: RuntimeKind,
+        /// Version string that was requested for removal.
+        version: String,
+        /// Names of registered projects referencing this runtime version.
+        projects: Vec<String>,
+    },
+
+    /// Requested runtime version is not installed on disk.
+    #[error("runtime {runtime} {version} is not installed at {install_dir}")]
+    NotInstalled {
+        /// Runtime kind that was requested for removal.
+        runtime: RuntimeKind,
+        /// Version string that was requested for removal.
+        version: String,
+        /// Expected installation directory.
+        install_dir: PathBuf,
+    },
+
+    /// Supplied runtime version string is empty or contains unsafe path traversal characters.
+    #[error("invalid version `{version}` for runtime {runtime}")]
+    InvalidVersion {
+        /// Runtime kind.
+        runtime: RuntimeKind,
+        /// Invalid version string.
+        version: String,
+    },
 }
 
 /// Manages on-demand downloading, SHA-256 verification, and extraction of Phlox runtimes.
@@ -260,6 +301,74 @@ impl RuntimeManager {
         let target = current_target()?;
 
         Ok(self.is_installed(runtime, version, target))
+    }
+
+    /// Inspects all available and installed versions for `runtime` on `target`, including
+    /// recursive disk usage in bytes and registered projects referencing each version.
+    pub fn inspect_runtime(
+        &self,
+        runtime: RuntimeKind,
+        target: &str,
+        projects: &[Project],
+    ) -> Vec<RuntimeVersionInfo> {
+        inspect_runtime_versions(self, runtime, target, projects)
+    }
+
+    /// Inspects all available and installed versions for `runtime` on the current host target.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RuntimeError::Catalog`] if the current OS/architecture is unsupported.
+    pub fn inspect_runtime_for_current_target(
+        &self,
+        runtime: RuntimeKind,
+        projects: &[Project],
+    ) -> Result<Vec<RuntimeVersionInfo>, RuntimeError> {
+        let target = current_target()?;
+
+        Ok(self.inspect_runtime(runtime, target, projects))
+    }
+
+    /// Inspects all managed runtime kinds on `target`, including installed status, disk usage,
+    /// and registered project references.
+    pub fn inspect_all_runtimes(
+        &self,
+        target: &str,
+        projects: &[Project],
+    ) -> Vec<RuntimeVersionInfo> {
+        inspect_all_runtime_versions(self, target, projects)
+    }
+
+    /// Inspects all managed runtime kinds for the current host OS and architecture.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RuntimeError::Catalog`] if the current OS/architecture is unsupported.
+    pub fn inspect_all_runtimes_for_current_target(
+        &self,
+        projects: &[Project],
+    ) -> Result<Vec<RuntimeVersionInfo>, RuntimeError> {
+        let target = current_target()?;
+
+        Ok(self.inspect_all_runtimes(target, projects))
+    }
+
+    /// Safely uninstalls an unused runtime version directory from disk, reclaiming its disk space.
+    ///
+    /// Refuses with [`RuntimeError::InUse`] if any project in `projects` references `(runtime, version)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RuntimeError::InUse`] when referenced by a project, [`RuntimeError::NotInstalled`]
+    /// when absent on disk, [`RuntimeError::InvalidVersion`] for unsafe version strings, or
+    /// [`RuntimeError::Io`] on filesystem failure.
+    pub fn uninstall_runtime(
+        &self,
+        runtime: RuntimeKind,
+        version: &str,
+        projects: &[Project],
+    ) -> Result<UninstallOutcome, RuntimeError> {
+        uninstall_runtime_version(self, runtime, version, projects)
     }
 
     /// Installs `(runtime, version)` for the current host platform, reporting progress via `on_progress`.
@@ -412,6 +521,24 @@ impl RuntimeManager {
             return Err(err);
         }
 
+        if plan.runtime == RuntimeKind::Composer {
+            if let Err(err) = sync_composer_phar_link(&self.runtimes_root, &plan.version) {
+                on_progress(DownloadProgress {
+                    runtime: plan.runtime,
+                    version: plan.version.clone(),
+                    artifact_label: plan.runtime.as_str().to_string(),
+                    artifact_index: artifact_count,
+                    artifact_count,
+                    phase: DownloadPhase::Failed,
+                    bytes_downloaded: 0,
+                    total_bytes: None,
+                    message: Some(err.to_string()),
+                });
+
+                return Err(err);
+            }
+        }
+
         staging.cleanup_after_commit();
 
         on_progress(DownloadProgress {
@@ -439,11 +566,21 @@ impl RuntimeManager {
 
         let expected = plan.expected_binaries();
 
-        if expected.is_empty() {
-            return true;
+        let binaries_present = if expected.is_empty() {
+            true
+        } else {
+            expected.iter().all(|rel| final_dir.join(rel).is_file())
+        };
+
+        if !binaries_present {
+            return false;
         }
 
-        expected.iter().all(|rel| final_dir.join(rel).is_file())
+        if plan.runtime == RuntimeKind::Composer {
+            return composer_phar_path(&self.runtimes_root).is_file();
+        }
+
+        true
     }
 
     /// Downloads, verifies, and extracts a single [`DownloadArtifact`] inside the staging area.

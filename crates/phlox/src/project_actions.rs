@@ -91,6 +91,11 @@ impl ProjectLifecycleController {
         self.running_projects.contains_key(&project_id)
     }
 
+    /// Returns `true` if at least one project is currently running under `phloxd`.
+    pub fn has_running_projects(&self) -> bool {
+        !self.running_projects.is_empty()
+    }
+
     /// Returns the live [`ProjectRuntimeState`] for `project_id` when running.
     pub fn runtime_state(&self, project_id: i64) -> Option<&ProjectRuntimeState> {
         self.running_projects.get(&project_id)

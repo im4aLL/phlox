@@ -26,6 +26,8 @@ pub enum RuntimeKind {
     /// PostgreSQL Server (`postgres` + `psql` + `initdb`).
     #[serde(alias = "postgresql")]
     Postgres,
+    /// Managed Composer PHAR executed via the project's PHP runtime.
+    Composer,
     /// phpMyAdmin web UI for MySQL and MariaDB.
     #[serde(rename = "phpmyadmin")]
     PhpMyAdmin,
@@ -35,6 +37,19 @@ pub enum RuntimeKind {
 }
 
 impl RuntimeKind {
+    /// All runtime kinds managed by Phlox in display order.
+    pub const ALL: [Self; 9] = [
+        Self::Php,
+        Self::Mysql,
+        Self::Mariadb,
+        Self::Postgres,
+        Self::Composer,
+        Self::Caddy,
+        Self::Httpd,
+        Self::PhpMyAdmin,
+        Self::Adminer,
+    ];
+
     /// Returns the canonical lowercase directory and catalog key for this runtime.
     pub fn as_str(self) -> &'static str {
         match self {
@@ -44,6 +59,7 @@ impl RuntimeKind {
             Self::Mysql => "mysql",
             Self::Mariadb => "mariadb",
             Self::Postgres => "postgres",
+            Self::Composer => "composer",
             Self::PhpMyAdmin => "phpmyadmin",
             Self::Adminer => "adminer",
         }
@@ -58,6 +74,7 @@ impl RuntimeKind {
             Self::Mysql => "MySQL",
             Self::Mariadb => "MariaDB",
             Self::Postgres => "PostgreSQL",
+            Self::Composer => "Composer",
             Self::PhpMyAdmin => "phpMyAdmin",
             Self::Adminer => "Adminer",
         }
@@ -152,6 +169,9 @@ pub struct CatalogRuntimes {
     /// PostgreSQL Server feed metadata and version matrix.
     #[serde(default)]
     pub postgresql: StandardRuntimeCatalog,
+    /// Managed Composer PHAR feed metadata and versions.
+    #[serde(default)]
+    pub composer: PlatformIndependentCatalog,
     /// phpMyAdmin web UI feed metadata and versions.
     #[serde(default)]
     pub phpmyadmin: PlatformIndependentCatalog,
@@ -263,6 +283,9 @@ pub struct PlatformIndependentVersion {
     /// Optional upstream PHP version constraint string (e.g. `">=7.2,<8.4"`).
     #[serde(default)]
     pub php_constraint: Option<String>,
+    /// Optional minimum PHP version required by this runtime (e.g. `"7.2.5"` for Composer).
+    #[serde(default)]
+    pub min_php: Option<String>,
 }
 
 /// Single downloadable archive or binary entry inside `feeds/catalog.json`.
@@ -413,6 +436,13 @@ impl RuntimeCatalog {
                 .filter(|(_version, entry)| entry.targets.contains_key(target))
                 .map(|(version, _entry)| version.clone())
                 .collect(),
+            RuntimeKind::Composer => self
+                .runtimes
+                .composer
+                .versions
+                .keys()
+                .cloned()
+                .collect(),
             RuntimeKind::PhpMyAdmin => self
                 .runtimes
                 .phpmyadmin
@@ -484,6 +514,11 @@ impl RuntimeCatalog {
     /// Returns PostgreSQL versions available for `target`, sorted from newest to oldest.
     pub fn available_postgres_versions(&self, target: &str) -> Vec<String> {
         self.available_versions(RuntimeKind::Postgres, target)
+    }
+
+    /// Returns platform-independent Composer PHAR versions available in the catalog, newest first.
+    pub fn available_composer_versions(&self) -> Vec<String> {
+        self.available_versions(RuntimeKind::Composer, "any")
     }
 
     /// Returns platform-independent phpMyAdmin versions available in the catalog, newest first.
@@ -636,6 +671,21 @@ impl RuntimeCatalog {
                     self.runtimes.postgresql.strip_components,
                 )]
             }
+            RuntimeKind::Composer => {
+                let entry = resolve_platform_independent_version(
+                    &self.runtimes.composer,
+                    runtime,
+                    version,
+                    target,
+                )?;
+
+                vec![build_platform_independent_artifact(
+                    "composer",
+                    entry,
+                    self.runtimes.composer.archive_format,
+                    self.runtimes.composer.strip_components,
+                )]
+            }
             RuntimeKind::PhpMyAdmin => {
                 let entry = resolve_platform_independent_version(
                     &self.runtimes.phpmyadmin,
@@ -760,7 +810,7 @@ fn build_platform_independent_artifact(
     let format = entry.archive_format.unwrap_or(default_format);
     let mut expected_binaries = Vec::new();
 
-    if format == ArchiveFormat::RawFile {
+    if matches!(format, ArchiveFormat::RawFile | ArchiveFormat::Phar) {
         if let Some(filename) = &entry.filename {
             expected_binaries.push(filename.clone());
         }
@@ -812,7 +862,7 @@ fn build_download_artifact(
 }
 
 /// Sorts dotted version strings in descending semantic-like numeric order.
-fn sort_versions_descending(versions: &mut [String]) {
+pub(crate) fn sort_versions_descending(versions: &mut [String]) {
     versions.sort_by(|left, right| {
         parse_version_key(right)
             .cmp(&parse_version_key(left))
@@ -1019,5 +1069,28 @@ mod tests {
         assert_eq!(adminer_plan.artifacts[0].archive_format, ArchiveFormat::RawFile);
         assert!(adminer_plan.artifacts[0].sha256.is_some());
         assert_eq!(adminer_plan.expected_binaries(), vec!["adminer-6.3.2.php"]);
+    }
+
+    #[test]
+    fn resolves_composer_download_plan() {
+        let catalog = RuntimeCatalog::embedded().expect("parse embedded catalog");
+
+        assert_eq!(catalog.available_composer_versions(), vec!["2.11.3"]);
+
+        for target in ["linux-x86_64", "linux-aarch64", "macos-x86_64", "macos-aarch64"] {
+            let plan = catalog
+                .resolve_download_plan(RuntimeKind::Composer, "2.11.3", target)
+                .expect("resolve composer plan");
+            assert_eq!(plan.artifacts.len(), 1);
+            assert_eq!(plan.artifacts[0].label, "composer");
+            assert_eq!(plan.artifacts[0].archive_format, ArchiveFormat::Phar);
+            assert!(plan.artifacts[0].sha256.is_some());
+            assert!(plan.artifacts[0].sha256_url.is_some());
+            assert_eq!(plan.expected_binaries(), vec!["composer.phar"]);
+        }
+
+        assert!(catalog
+            .resolve_download_plan(RuntimeKind::Composer, "1.0.0", "macos-aarch64")
+            .is_err());
     }
 }

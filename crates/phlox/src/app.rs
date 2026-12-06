@@ -12,6 +12,7 @@ use crate::php_ini::PhpIniController;
 use crate::project_actions::ProjectLifecycleController;
 use crate::projects_panel::ProjectsPanel;
 use crate::runtime_downloads::RuntimeDownloadController;
+use crate::runtimes_panel::RuntimesPanel;
 use crate::setup_panel::SetupController;
 use crate::sidecar::SidecarDaemon;
 
@@ -36,10 +37,21 @@ enum DaemonState {
     },
 }
 
+/// Active primary view tab in the Phlox desktop window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActiveTab {
+    /// Registered PHP projects list and lifecycle controls.
+    Projects,
+    /// Runtime Manager view for installing, inspecting disk usage of, and uninstalling runtimes.
+    Runtimes,
+}
+
 /// Root `eframe::App` implementation for the Phlox desktop window.
 pub struct PhloxApp {
     state: DaemonState,
+    active_tab: ActiveTab,
     projects: ProjectsPanel,
+    runtimes: RuntimesPanel,
     runtime_downloads: RuntimeDownloadController,
     lifecycle: ProjectLifecycleController,
     db_webui: DbWebUiController,
@@ -69,7 +81,9 @@ impl PhloxApp {
                 status: Box::new(status),
                 last_error: None,
             },
+            active_tab: ActiveTab::Projects,
             projects,
+            runtimes: RuntimesPanel::new(),
             runtime_downloads: RuntimeDownloadController::open_default(),
             lifecycle,
             db_webui: DbWebUiController::new(),
@@ -87,7 +101,9 @@ impl PhloxApp {
 
         Self {
             state: DaemonState::StartupFailed { socket_path, error },
+            active_tab: ActiveTab::Projects,
             projects,
+            runtimes: RuntimesPanel::new(),
             runtime_downloads: RuntimeDownloadController::open_default(),
             lifecycle: ProjectLifecycleController::new(),
             db_webui: DbWebUiController::new(),
@@ -177,6 +193,16 @@ impl PhloxApp {
                 ui.heading("Phlox");
                 ui.separator();
 
+                ui.selectable_value(&mut self.active_tab, ActiveTab::Projects, "Projects");
+                if ui
+                    .selectable_value(&mut self.active_tab, ActiveTab::Runtimes, "Runtimes")
+                    .clicked()
+                {
+                    self.runtimes.mark_dirty();
+                }
+
+                ui.separator();
+
                 match &self.state {
                     DaemonState::Running {
                         status,
@@ -218,6 +244,7 @@ impl PhloxApp {
                         self.setup.refresh_status();
                         self.projects.reload();
                         self.hosts.refresh(self.projects.projects());
+                        self.runtimes.mark_dirty();
                     }
                 });
             });
@@ -234,6 +261,9 @@ impl eframe::App for PhloxApp {
         }
 
         let has_active_downloads = self.runtime_downloads.poll();
+        if self.runtime_downloads.take_completed_flag() {
+            self.runtimes.mark_dirty();
+        }
         let has_pending_actions = self.lifecycle.poll();
         let has_pending_db_webui = self.db_webui.poll(&self.runtime_downloads);
         let has_pending_reloads = self.php_ini.poll();
@@ -290,19 +320,32 @@ impl eframe::App for PhloxApp {
             }
 
             render_port_conflicts_banner(ui, &port_conflicts);
-            self.setup.render_section(ui, dns_status.as_ref());
-            self.hosts.render_section(ui, self.projects.projects());
-            self.runtime_downloads.render_section(ui);
-            self.projects.show(
-                ctx,
-                ui,
-                &mut self.runtime_downloads,
-                &mut self.lifecycle,
-                &mut self.db_webui,
-                &mut self.php_ini,
-                &mut self.hosts,
-                ipc_client.as_ref(),
-            );
+
+            match self.active_tab {
+                ActiveTab::Projects => {
+                    self.setup.render_section(ui, dns_status.as_ref());
+                    self.hosts.render_section(ui, self.projects.projects());
+                    self.runtime_downloads.render_section(ui);
+                    self.projects.show(
+                        ctx,
+                        ui,
+                        &mut self.runtime_downloads,
+                        &mut self.lifecycle,
+                        &mut self.db_webui,
+                        &mut self.php_ini,
+                        &mut self.hosts,
+                        ipc_client.as_ref(),
+                    );
+                }
+                ActiveTab::Runtimes => {
+                    self.runtimes.show(
+                        ui,
+                        &mut self.runtime_downloads,
+                        self.projects.projects(),
+                        &self.lifecycle,
+                    );
+                }
+            }
         });
     }
 

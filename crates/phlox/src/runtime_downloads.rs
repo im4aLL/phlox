@@ -24,6 +24,7 @@ pub struct RuntimeDownloadController {
     target: Option<String>,
     init_error: Option<String>,
     jobs: BTreeMap<(RuntimeKind, String), DownloadJob>,
+    completed_since_last_check: bool,
 }
 
 impl RuntimeDownloadController {
@@ -53,6 +54,7 @@ impl RuntimeDownloadController {
             target: Some(target),
             init_error: None,
             jobs: BTreeMap::new(),
+            completed_since_last_check: false,
         }
     }
 
@@ -63,6 +65,36 @@ impl RuntimeDownloadController {
             target: None,
             init_error: Some(error),
             jobs: BTreeMap::new(),
+            completed_since_last_check: false,
+        }
+    }
+
+    /// Returns a reference to the underlying [`RuntimeManager`], if initialized.
+    pub fn manager(&self) -> Option<&RuntimeManager> {
+        self.manager.as_deref()
+    }
+
+    /// Returns the resolved platform target identifier (e.g. `"macos-aarch64"`), if initialized.
+    pub fn target(&self) -> Option<&str> {
+        self.target.as_deref()
+    }
+
+    /// Returns the initialization error message when runtime management could not start.
+    pub fn init_error(&self) -> Option<&str> {
+        self.init_error.as_deref()
+    }
+
+    /// Returns `true` once if any download job finished since the previous check.
+    pub fn take_completed_flag(&mut self) -> bool {
+        std::mem::take(&mut self.completed_since_last_check)
+    }
+
+    /// Removes any completed or failed job card for `(runtime, version)` (for example after uninstall).
+    pub fn clear_job(&mut self, runtime: RuntimeKind, version: &str) {
+        let key = (runtime, version.to_string());
+
+        if self.jobs.get(&key).is_some_and(|job| job.rx.is_none()) {
+            self.jobs.remove(&key);
         }
     }
 
@@ -103,6 +135,7 @@ impl RuntimeDownloadController {
 
             if disconnected {
                 job.rx = None;
+                self.completed_since_last_check = true;
             } else {
                 any_active = true;
             }
@@ -311,7 +344,7 @@ impl RuntimeDownloadController {
     }
 
     /// Renders progress cards for every active, completed, or failed runtime installation job.
-    fn render_active_jobs(&mut self, ui: &mut egui::Ui) {
+    pub fn render_active_jobs(&mut self, ui: &mut egui::Ui) {
         if self.jobs.is_empty() {
             return;
         }

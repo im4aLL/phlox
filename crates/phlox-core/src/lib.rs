@@ -13,6 +13,7 @@ pub mod ports;
 pub mod project;
 pub mod registry;
 pub mod runtime;
+pub mod runtime_inventory;
 pub mod setup;
 pub mod shim;
 
@@ -60,7 +61,7 @@ pub use ports::{check_caddy_ports, probe_port_conflict, PortCheckOptions, PortCo
 pub use paths::{
     adminer_entrypoint_path, bin_dir_from_phlox_dir, caddy_data_dir_from_phlox_dir,
     caddy_local_ca_cert_path, composer_phar_path, composer_phar_path_from_phlox_dir,
-    config_dir_from_phlox_dir, data_dir_from_phlox_dir, db_data_dir, db_pid_path, db_socket_path,
+    composer_version_phar_path, config_dir_from_phlox_dir, data_dir_from_phlox_dir, db_data_dir, db_pid_path, db_socket_path,
     default_bin_dir, default_db_path, default_phlox_dir, default_runtimes_dir,
     default_socket_path, ensure_parent_dir, httpd_pid_path, logs_dir_from_phlox_dir,
     php_fpm_pid_path, php_fpm_socket_path, php_ini_path, php_ini_path_from_phlox_dir,
@@ -80,8 +81,9 @@ pub use project::{
 };
 pub use registry::ProjectRegistry;
 pub use runtime::{
-    ChecksumPolicy, DownloadPhase, DownloadProgress, InstalledRuntime, RuntimeError,
-    RuntimeManager,
+    directory_size_bytes, projects_referencing_runtime, ChecksumPolicy, DownloadPhase,
+    DownloadProgress, InstalledRuntime, RuntimeError, RuntimeManager, RuntimeProjectRef,
+    RuntimeVersionInfo, UninstallOutcome,
 };
 pub use setup::{
     apply_setup_plan_to_root, build_elevated_command, build_setup_plan, check_setup_status,
