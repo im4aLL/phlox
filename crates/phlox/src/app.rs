@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 use phlox_core::{DaemonStatus, DnsResponderStatus, IpcClient, PortConflict};
 
+use crate::db_webui_actions::DbWebUiController;
 use crate::hosts_panel::HostsController;
 use crate::php_ini::PhpIniController;
 use crate::project_actions::ProjectLifecycleController;
@@ -41,6 +42,7 @@ pub struct PhloxApp {
     projects: ProjectsPanel,
     runtime_downloads: RuntimeDownloadController,
     lifecycle: ProjectLifecycleController,
+    db_webui: DbWebUiController,
     php_ini: PhpIniController,
     setup: SetupController,
     hosts: HostsController,
@@ -70,6 +72,7 @@ impl PhloxApp {
             projects,
             runtime_downloads: RuntimeDownloadController::open_default(),
             lifecycle,
+            db_webui: DbWebUiController::new(),
             php_ini: PhpIniController::open_default(),
             setup,
             hosts,
@@ -87,6 +90,7 @@ impl PhloxApp {
             projects,
             runtime_downloads: RuntimeDownloadController::open_default(),
             lifecycle: ProjectLifecycleController::new(),
+            db_webui: DbWebUiController::new(),
             php_ini: PhpIniController::open_default(),
             setup: SetupController::open_default(),
             hosts,
@@ -231,12 +235,18 @@ impl eframe::App for PhloxApp {
 
         let has_active_downloads = self.runtime_downloads.poll();
         let has_pending_actions = self.lifecycle.poll();
+        let has_pending_db_webui = self.db_webui.poll(&self.runtime_downloads);
         let has_pending_reloads = self.php_ini.poll();
         let has_pending_setup = self.setup.poll();
         let has_pending_hosts = self.hosts.poll(self.projects.projects());
 
+        for url in self.db_webui.drain_ready_urls() {
+            ctx.open_url(egui::OpenUrl::new_tab(url));
+        }
+
         if has_active_downloads
             || has_pending_actions
+            || has_pending_db_webui
             || has_pending_reloads
             || has_pending_setup
             || has_pending_hosts
@@ -288,6 +298,7 @@ impl eframe::App for PhloxApp {
                 ui,
                 &mut self.runtime_downloads,
                 &mut self.lifecycle,
+                &mut self.db_webui,
                 &mut self.php_ini,
                 &mut self.hosts,
                 ipc_client.as_ref(),

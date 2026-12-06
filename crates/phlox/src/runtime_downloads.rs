@@ -7,8 +7,9 @@ use std::thread;
 
 use eframe::egui;
 use phlox_core::{
-    current_target, ensure_php_ini, resolve_phlox_dir, ChecksumPolicy, DownloadPhase,
-    DownloadProgress, RuntimeKind, RuntimeManager,
+    current_target, discover_installed_php_fpm_versions, ensure_php_ini, resolve_phlox_dir,
+    select_compatible_php_version, ChecksumPolicy, DownloadPhase, DownloadProgress, PhpSelection,
+    RuntimeKind, RuntimeManager,
 };
 
 /// State of a single runtime download job tracked by [`RuntimeDownloadController`].
@@ -144,6 +145,35 @@ impl RuntimeDownloadController {
             .available_versions(runtime, target)
             .into_iter()
             .next()
+    }
+
+    /// Selects the highest installed compatible PHP version (7.4-8.4) for built-in DB web UIs,
+    /// or returns the recommended catalog version to auto-download if none is installed.
+    pub fn select_compatible_php_for_db_webui(&self) -> PhpSelection {
+        let (Some(manager), Some(target)) = (&self.manager, &self.target) else {
+            return PhpSelection::Unavailable;
+        };
+
+        let installed = discover_installed_php_fpm_versions(manager.runtimes_root());
+        let catalog = manager.catalog().available_php_versions(target);
+
+        select_compatible_php_version(&installed, &catalog)
+    }
+
+    /// Returns the error message if the most recent download job for `(runtime, version)` failed.
+    pub fn failed_download_error(&self, runtime: RuntimeKind, version: &str) -> Option<&str> {
+        let job = self.jobs.get(&(runtime, version.to_string()))?;
+
+        if job.rx.is_none() && job.latest.phase == DownloadPhase::Failed {
+            return Some(
+                job.latest
+                    .message
+                    .as_deref()
+                    .unwrap_or("runtime download failed"),
+            );
+        }
+
+        None
     }
 
     /// Starts downloading `(runtime, version)` if it is not already installed or downloading.

@@ -772,3 +772,107 @@ fn downloads_verifies_and_extracts_postgres_from_catalog() {
 
     let _ = fs::remove_dir_all(&runtimes_root);
 }
+
+#[test]
+fn downloads_verifies_and_extracts_phpmyadmin_and_adminer_from_catalog() {
+    let pma_archive = build_tar_gz(&[
+        (
+            "phpMyAdmin-5.2.3-all-languages/index.php",
+            b"<?php echo 'phpMyAdmin 5.2.3';",
+            0o644,
+        ),
+        (
+            "phpMyAdmin-5.2.3-all-languages/config.sample.inc.php",
+            b"<?php // sample",
+            0o644,
+        ),
+    ]);
+    let pma_sha = sha256_hex(&pma_archive);
+    let adminer_script = b"<?php // Adminer 6.3.2\necho 'Adminer';\n".to_vec();
+    let adminer_sha = sha256_hex(&adminer_script);
+
+    let mut routes = HashMap::new();
+    routes.insert(
+        "/phpMyAdmin-5.2.3-all-languages.tar.gz".to_string(),
+        RouteResponse::Ok(pma_archive),
+    );
+    routes.insert(
+        "/adminer-6.3.2.php".to_string(),
+        RouteResponse::Ok(adminer_script.clone()),
+    );
+
+    let server = TestHttpServer::start(routes);
+    let catalog_json = format!(
+        r#"{{
+          "schema_version": 1,
+          "targets": ["macos-aarch64", "linux-x86_64"],
+          "runtimes": {{
+            "php": {{ "versions": {{}} }},
+            "caddy": {{ "versions": {{}} }},
+            "httpd": {{ "versions": {{}} }},
+            "phpmyadmin": {{
+              "archive_format": "tar.gz",
+              "strip_components": 1,
+              "platform_independent": true,
+              "versions": {{
+                "5.2.3": {{
+                  "url": "{pma_url}",
+                  "sha256": "{pma_sha}",
+                  "entrypoint": "index.php"
+                }}
+              }}
+            }},
+            "adminer": {{
+              "archive_format": "php",
+              "platform_independent": true,
+              "versions": {{
+                "6.3.2": {{
+                  "url": "{adminer_url}",
+                  "sha256": "{adminer_sha}",
+                  "filename": "adminer-6.3.2.php",
+                  "entrypoint": "index.php"
+                }}
+              }}
+            }}
+          }}
+        }}"#,
+        pma_url = server.url("/phpMyAdmin-5.2.3-all-languages.tar.gz"),
+        pma_sha = pma_sha,
+        adminer_url = server.url("/adminer-6.3.2.php"),
+        adminer_sha = adminer_sha,
+    );
+
+    let catalog = RuntimeCatalog::from_json(&catalog_json).expect("parse db webui catalog");
+    let runtimes_root = create_temp_root("db-webui");
+    let manager = RuntimeManager::new(runtimes_root.clone(), catalog);
+
+    let installed_pma = manager
+        .install(RuntimeKind::PhpMyAdmin, "5.2.3", "macos-aarch64", |_| {})
+        .expect("install phpmyadmin");
+    assert_eq!(
+        installed_pma.install_dir,
+        runtimes_root.join("phpmyadmin/5.2.3")
+    );
+    assert!(installed_pma.binaries["index.php"].is_file());
+    assert!(installed_pma.install_dir.join("config.sample.inc.php").is_file());
+    assert!(manager.is_installed(RuntimeKind::PhpMyAdmin, "5.2.3", "linux-x86_64"));
+
+    let installed_adminer = manager
+        .install(RuntimeKind::Adminer, "6.3.2", "linux-x86_64", |_| {})
+        .expect("install adminer");
+    assert_eq!(
+        installed_adminer.install_dir,
+        runtimes_root.join("adminer/6.3.2")
+    );
+    assert_eq!(
+        fs::read(&installed_adminer.binaries["adminer-6.3.2.php"]).expect("read adminer script"),
+        adminer_script
+    );
+    let wrapper_path = installed_adminer.install_dir.join("index.php");
+    assert!(wrapper_path.is_file());
+    let wrapper_text = fs::read_to_string(&wrapper_path).expect("read adminer wrapper");
+    assert!(wrapper_text.contains("require __DIR__ . '/adminer-6.3.2.php';"));
+    assert!(manager.is_installed(RuntimeKind::Adminer, "6.3.2", "macos-aarch64"));
+
+    let _ = fs::remove_dir_all(&runtimes_root);
+}

@@ -6,14 +6,15 @@ use std::path::{Path, PathBuf};
 use eframe::egui;
 use phlox_core::{
     default_domain_for_slug, default_project_name, derive_db_name, detect_public_subfolder,
-    requires_hosts_fallback, resolve_phlox_dir, slugify, DbEngine, IpcClient, NewProject, Project,
-    ProjectRegistry, RegistryError, RuntimeKind, UpdateProject, DEFAULT_PROTOCOL, PROTOCOL_HTTP,
-    PROTOCOL_HTTPS,
+    requires_hosts_fallback, resolve_phlox_dir, slugify, DbEngine, DbWebUiTool, IpcClient,
+    NewProject, Project, ProjectRegistry, RegistryError, RuntimeKind, UpdateProject,
+    DEFAULT_PROTOCOL, PROTOCOL_HTTP, PROTOCOL_HTTPS,
 };
 
 use crate::db_connection::{
     format_db_selection_label, resolve_db_connection_details, DbConnectionDetails,
 };
+use crate::db_webui_actions::{available_db_web_ui_tools, DbWebUiController};
 use crate::hosts_panel::HostsController;
 use crate::php_ini::PhpIniController;
 use crate::project_actions::{ProjectActionKind, ProjectLifecycleController};
@@ -335,6 +336,7 @@ impl ProjectsPanel {
         ui: &mut egui::Ui,
         downloads: &mut RuntimeDownloadController,
         lifecycle: &mut ProjectLifecycleController,
+        db_webui: &mut DbWebUiController,
         php_ini: &mut PhpIniController,
         hosts: &mut HostsController,
         ipc_client: Option<&IpcClient>,
@@ -379,6 +381,14 @@ impl ProjectsPanel {
             ui.add_space(6.0);
         }
 
+        if let Some(err) = db_webui.last_error() {
+            ui.colored_label(egui::Color32::from_rgb(218, 54, 51), err);
+            ui.add_space(6.0);
+        } else if let Some(notice) = db_webui.last_notice() {
+            ui.colored_label(egui::Color32::from_rgb(46, 160, 67), notice);
+            ui.add_space(6.0);
+        }
+
         if let Some(err) = php_ini.last_error() {
             ui.colored_label(egui::Color32::from_rgb(218, 54, 51), err);
             ui.add_space(6.0);
@@ -392,7 +402,16 @@ impl ProjectsPanel {
             ui.add_space(6.0);
         }
 
-        self.render_project_list(ctx, ui, downloads, lifecycle, php_ini, hosts, ipc_client);
+        self.render_project_list(
+            ctx,
+            ui,
+            downloads,
+            lifecycle,
+            db_webui,
+            php_ini,
+            hosts,
+            ipc_client,
+        );
         self.render_form_modal(ctx, downloads, lifecycle, hosts, ipc_client);
         self.render_db_switch_warning(ctx, downloads, lifecycle, hosts, ipc_client);
         self.render_remove_confirmation(ctx, lifecycle, hosts, ipc_client);
@@ -406,6 +425,7 @@ impl ProjectsPanel {
         ui: &mut egui::Ui,
         downloads: &mut RuntimeDownloadController,
         lifecycle: &mut ProjectLifecycleController,
+        db_webui: &mut DbWebUiController,
         php_ini: &mut PhpIniController,
         hosts: &HostsController,
         ipc_client: Option<&IpcClient>,
@@ -433,6 +453,7 @@ impl ProjectsPanel {
         let mut reveal_ini_version: Option<String> = None;
         let mut reload_php_version: Option<String> = None;
         let mut copy_clipboard_request: Option<(String, String)> = None;
+        let mut open_db_webui_request: Option<(DbWebUiTool, i64)> = None;
 
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -727,6 +748,32 @@ impl ProjectsPanel {
                                         ),
                                     ));
                                 }
+
+                                ui.separator();
+
+                                for &tool in available_db_web_ui_tools(conn.engine) {
+                                    let is_tool_busy = db_webui.is_busy(tool);
+                                    let label = if is_tool_busy {
+                                        format!("Opening {}...", tool.display_name())
+                                    } else {
+                                        tool.display_name().to_string()
+                                    };
+                                    let tooltip = format!(
+                                        "Open {} ({}) for `{}` (auto-downloads tool or compatible PHP 7.4-8.4 if needed)",
+                                        tool.display_name(),
+                                        tool.domain(),
+                                        conn.db_name
+                                    );
+                                    let can_open = ipc_client.is_some() && !is_tool_busy;
+
+                                    if ui
+                                        .add_enabled(can_open, egui::Button::new(label).small())
+                                        .on_hover_text(tooltip)
+                                        .clicked()
+                                    {
+                                        open_db_webui_request = Some((tool, project.id));
+                                    }
+                                }
                             });
                         }
                     });
@@ -764,6 +811,11 @@ impl ProjectsPanel {
         if let Some((text, notice)) = copy_clipboard_request {
             ctx.copy_text(text);
             self.banner_message = Some(notice);
+        }
+
+        if let (Some(client), Some((tool, project_id))) = (ipc_client, open_db_webui_request) {
+            db_webui.launch(tool, Some(project_id), client.clone(), downloads);
+            self.banner_message = None;
         }
 
         if let Some((kind, version)) = install_runtime_request {

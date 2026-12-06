@@ -4,6 +4,7 @@ pub mod archive;
 pub mod ca_trust;
 pub mod catalog;
 pub mod config;
+pub mod db_webui;
 pub mod error;
 pub mod hosts;
 pub mod ipc;
@@ -34,6 +35,13 @@ pub use config::{
     PhpFpmConfig, DEFAULT_APACHE_PORT, DEFAULT_CADDY_ADMIN_ADDR, DEFAULT_HTTPS_PORT,
     DEFAULT_HTTP_PORT,
 };
+pub use db_webui::{
+    build_adminer_url, build_phpmyadmin_url, discover_installed_php_fpm_versions,
+    is_php_version_compatible, render_adminer_wrapper, render_phpmyadmin_config,
+    select_compatible_php_from_runtimes, select_compatible_php_version, write_adminer_wrapper,
+    write_phpmyadmin_config, DbWebUiTarget, DbWebUiTool, PhpSelection, RunningDbInstance,
+    ADMINER_DOMAIN, MAX_COMPATIBLE_PHP, MIN_COMPATIBLE_PHP, PMA_DOMAIN,
+};
 pub use error::{CoreError, IpcError};
 pub use hosts::{
     apply_hosts_plan_to_path, build_elevated_hosts_command, build_hosts_sync_plan,
@@ -43,21 +51,22 @@ pub use hosts::{
     HOSTS_END_MARKER,
 };
 pub use ipc::{
-    DaemonStatus, DnsResponderStatus, DropDatabaseStatus, IpcClient, IpcRequest, IpcResponse,
-    PhpReloadStatus, ProjectRunState, ProjectRuntimeState, DEFAULT_IPC_TIMEOUT,
+    DaemonStatus, DbWebUiStatus, DnsResponderStatus, DropDatabaseStatus, IpcClient, IpcRequest,
+    IpcResponse, PhpReloadStatus, ProjectRunState, ProjectRuntimeState, DEFAULT_IPC_TIMEOUT,
     LIFECYCLE_IPC_TIMEOUT,
 };
 pub use ports::{check_caddy_ports, probe_port_conflict, PortCheckOptions, PortConflict};
 pub use paths::{
-    caddy_data_dir_from_phlox_dir, caddy_local_ca_cert_path, config_dir_from_phlox_dir,
-    data_dir_from_phlox_dir, db_data_dir, db_pid_path, db_socket_path, default_db_path,
-    default_phlox_dir, default_runtimes_dir, default_socket_path, ensure_parent_dir,
-    httpd_pid_path, logs_dir_from_phlox_dir, php_fpm_pid_path, php_fpm_socket_path, php_ini_path,
-    php_ini_path_from_phlox_dir, postgres_data_dir, postgres_socket_dir, postgres_socket_file,
-    resolve_db_path, resolve_phlox_dir, resolve_runtimes_dir,
-    resolve_socket_path, run_dir_from_phlox_dir, runtime_install_dir, CADDY_DIR_NAME,
+    adminer_entrypoint_path, caddy_data_dir_from_phlox_dir, caddy_local_ca_cert_path,
+    config_dir_from_phlox_dir, data_dir_from_phlox_dir, db_data_dir, db_pid_path, db_socket_path,
+    default_db_path, default_phlox_dir, default_runtimes_dir, default_socket_path,
+    ensure_parent_dir, httpd_pid_path, logs_dir_from_phlox_dir, php_fpm_pid_path,
+    php_fpm_socket_path, php_ini_path, php_ini_path_from_phlox_dir, phpmyadmin_config_path,
+    phpmyadmin_temp_dir, postgres_data_dir, postgres_socket_dir, postgres_socket_file,
+    resolve_db_path, resolve_phlox_dir, resolve_runtimes_dir, resolve_socket_path,
+    run_dir_from_phlox_dir, runtime_install_dir, tmp_dir_from_phlox_dir, CADDY_DIR_NAME,
     CADDY_LOCAL_CA_REL_PATH, DATA_DIR_NAME, PHLOX_DATA_DIR_ENV, PHLOX_DB_ENV, PHLOX_RUNTIMES_ENV,
-    PHLOX_SOCKET_ENV, PHP_INI_FILE_NAME,
+    PHLOX_SOCKET_ENV, PHP_INI_FILE_NAME, TMP_DIR_NAME,
 };
 pub use project::{
     default_domain_for_slug, default_project_name, derive_db_name, detect_public_subfolder,

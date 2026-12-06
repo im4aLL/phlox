@@ -16,6 +16,7 @@ use crate::catalog::{
     current_target, CatalogError, DownloadArtifact, RuntimeCatalog, RuntimeDownloadPlan,
     RuntimeKind,
 };
+use crate::db_webui::write_adminer_wrapper;
 use crate::error::CoreError;
 use crate::paths::{resolve_runtimes_dir, runtime_install_dir};
 
@@ -515,7 +516,13 @@ impl RuntimeManager {
                 });
             }
 
-            ensure_executable(&binary_path)?;
+            if !plan.runtime.is_web_tool() {
+                ensure_executable(&binary_path)?;
+            }
+
+            if plan.runtime == RuntimeKind::Adminer {
+                write_adminer_wrapper(extracted_dir, rel_binary, &[])?;
+            }
         }
 
         Ok(())

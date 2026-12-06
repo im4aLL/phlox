@@ -10,12 +10,16 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use phlox_core::{
-    build_caddy_bootstrap_config_with_storage, build_caddy_config, check_caddy_ports,
-    current_target, ensure_php_ini, httpd_pid_path, php_fpm_pid_path, php_fpm_socket_path,
-    project_url, render_httpd_conf, render_php_fpm_conf, runtime_install_dir, ApacheHttpdConfig,
-    ApacheVhostConfig, CaddyConfig, CaddyRouteConfig, CoreError, DbEngine, DropDatabaseStatus,
-    PhpFpmConfig, PhpReloadStatus, PortCheckOptions, PortConflict, Project, ProjectRegistry,
-    ProjectRunState, ProjectRuntimeState, RegistryError, RuntimeCatalog, RuntimeKind,
+    build_adminer_url, build_caddy_bootstrap_config_with_storage, build_caddy_config,
+    build_phpmyadmin_url, check_caddy_ports, current_target, discover_installed_php_fpm_versions,
+    ensure_php_ini, httpd_pid_path, php_fpm_pid_path, php_fpm_socket_path, phpmyadmin_temp_dir,
+    project_url, render_httpd_conf, render_php_fpm_conf, runtime_install_dir,
+    select_compatible_php_version, write_adminer_wrapper, write_phpmyadmin_config,
+    ApacheHttpdConfig, ApacheVhostConfig, CaddyConfig, CaddyRouteConfig, CoreError, DbEngine,
+    DbWebUiStatus, DbWebUiTarget, DbWebUiTool, DropDatabaseStatus, PhpFpmConfig, PhpReloadStatus,
+    PhpSelection, PortCheckOptions, PortConflict, Project, ProjectRegistry, ProjectRunState,
+    ProjectRuntimeState, RegistryError, RunningDbInstance, RuntimeCatalog, RuntimeKind,
+    PROTOCOL_HTTP,
 };
 use thiserror::Error;
 
@@ -137,6 +141,24 @@ pub enum SupervisorError {
         /// Command exit status and stderr detail.
         detail: String,
     },
+
+    /// A requested database web UI does not support the target project's database engine.
+    #[error("{tool} does not support {engine} databases")]
+    UnsupportedDbWebUiEngine {
+        /// Web UI display name (e.g. `"phpMyAdmin"`).
+        tool: String,
+        /// Database engine display name (e.g. `"PostgreSQL"`).
+        engine: String,
+    },
+}
+
+/// Active built-in database web UI (`pma.test` or `adminer.test`) mounted in `httpd` and Caddy.
+#[derive(Debug, Clone)]
+struct ActiveDbWebUi {
+    tool: DbWebUiTool,
+    php_version: String,
+    document_root: PathBuf,
+    adminer_script: Option<String>,
 }
 
 /// Supervises shared `php-fpm` pools, shared MySQL/MariaDB/PostgreSQL servers, Apache `httpd`, and Caddy.
@@ -147,6 +169,7 @@ pub struct ProcessSupervisor {
     config: DaemonConfig,
     caddy_client: CaddyAdminClient,
     active_projects: BTreeMap<i64, Project>,
+    active_db_web_uis: BTreeMap<DbWebUiTool, ActiveDbWebUi>,
     php_fpm_masters: BTreeMap<String, ManagedProcess>,
     mysql: MysqlSupervisor,
     postgres: PostgresSupervisor,
@@ -165,6 +188,7 @@ impl ProcessSupervisor {
             config,
             caddy_client,
             active_projects: BTreeMap::new(),
+            active_db_web_uis: BTreeMap::new(),
             php_fpm_masters: BTreeMap::new(),
             mysql: MysqlSupervisor::new(),
             postgres: PostgresSupervisor::new(),
@@ -198,6 +222,18 @@ impl ProcessSupervisor {
     /// Returns the number of currently active (running) projects.
     pub fn active_project_count(&self) -> usize {
         self.active_projects.len()
+    }
+
+    /// Returns `true` if the given built-in database web UI (`pma.test` or `adminer.test`) is mounted.
+    pub fn is_db_web_ui_active(&self, tool: DbWebUiTool) -> bool {
+        self.active_db_web_uis.contains_key(&tool)
+    }
+
+    /// Returns snapshots of all currently running managed database instances (MySQL, MariaDB, PostgreSQL).
+    pub fn running_db_instances(&self) -> Vec<RunningDbInstance> {
+        let mut instances = self.mysql.running_instances();
+        instances.extend(self.postgres.running_instances());
+        instances
     }
 
     /// Returns the PID of the running `php-fpm` master for `php_version`, if active.
@@ -278,6 +314,8 @@ impl ProcessSupervisor {
             return Err(err);
         }
 
+        self.refresh_active_db_web_ui_configs();
+
         Ok(self.project_state(&project, ProjectRunState::Running))
     }
 
@@ -296,7 +334,7 @@ impl ProcessSupervisor {
             None => self.load_project(project_id)?,
         };
 
-        if self.active_projects.is_empty() {
+        if !self.has_active_sites() {
             self.shutdown_all();
         } else {
             self.sync_caddy()?;
@@ -304,6 +342,7 @@ impl ProcessSupervisor {
             self.prune_unused_php_fpm();
             self.mysql.prune_unused(&self.active_projects);
             self.postgres.prune_unused(&self.active_projects);
+            self.refresh_active_db_web_ui_configs();
         }
 
         Ok(self.project_state(&project, ProjectRunState::Stopped))
@@ -345,8 +384,90 @@ impl ProcessSupervisor {
         self.prune_unused_php_fpm();
         self.mysql.prune_unused(&self.active_projects);
         self.postgres.prune_unused(&self.active_projects);
+        self.refresh_active_db_web_ui_configs();
 
         Ok(self.project_state(&project, ProjectRunState::Running))
+    }
+
+    /// Starts or refreshes a built-in database web UI (`pma.test` or `adminer.test`), regenerates
+    /// its configuration with currently running DB instances, mounts it through Caddy -> Apache
+    /// `httpd` -> compatible `php-fpm` (7.4-8.4), and returns the exact URL to open.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SupervisorError`] if the tool runtime or a compatible PHP runtime is not
+    /// installed, the target project uses an unsupported database engine, or starting backing
+    /// services fails.
+    pub fn start_db_web_ui(
+        &mut self,
+        tool: DbWebUiTool,
+        project_id: Option<i64>,
+    ) -> Result<DbWebUiStatus, SupervisorError> {
+        self.ensure_state_dirs()?;
+        self.reap_exited_children();
+
+        let (tool_version, install_dir, adminer_script) = self.resolve_db_web_ui_runtime(tool)?;
+        let php_version = self.resolve_compatible_php_version()?;
+        let target = match project_id {
+            Some(pid) => self.resolve_db_web_ui_target(tool, pid)?,
+            None => None,
+        };
+
+        let instances = self.running_db_instances();
+
+        match tool {
+            DbWebUiTool::PhpMyAdmin => {
+                write_phpmyadmin_config(
+                    &install_dir,
+                    &phpmyadmin_temp_dir(&self.config.phlox_dir),
+                    &instances,
+                )?;
+            }
+            DbWebUiTool::Adminer => {
+                let script_name = adminer_script
+                    .as_deref()
+                    .unwrap_or("adminer.php");
+                write_adminer_wrapper(&install_dir, script_name, &instances)?;
+            }
+        }
+
+        let entry = ActiveDbWebUi {
+            tool,
+            php_version: php_version.clone(),
+            document_root: install_dir,
+            adminer_script,
+        };
+
+        let previous = self.active_db_web_uis.insert(tool, entry);
+
+        if let Err(err) = self.reconcile_for_db_web_ui(&php_version) {
+            match previous {
+                Some(prev) => {
+                    self.active_db_web_uis.insert(tool, prev);
+                }
+                None => {
+                    self.active_db_web_uis.remove(&tool);
+                }
+            }
+
+            self.prune_unused_services();
+            return Err(err);
+        }
+
+        let url = match tool {
+            DbWebUiTool::PhpMyAdmin => {
+                build_phpmyadmin_url(self.config.http_port, target.as_ref(), &instances)
+            }
+            DbWebUiTool::Adminer => build_adminer_url(self.config.http_port, target.as_ref()),
+        };
+
+        Ok(DbWebUiStatus {
+            tool,
+            domain: tool.domain().to_string(),
+            php_version,
+            tool_version,
+            url,
+        })
     }
 
     /// Reloads the running `php-fpm` master for `php_version` so edits to its shared `php.ini`
@@ -520,6 +641,7 @@ impl ProcessSupervisor {
     /// Cleanly terminates all supervised child processes and removes their sockets and PID files.
     pub fn shutdown_all(&mut self) {
         self.active_projects.clear();
+        self.active_db_web_uis.clear();
         self.caddy_listening_http = false;
         self.caddy_listening_https = false;
 
@@ -586,9 +708,54 @@ impl ProcessSupervisor {
         Ok(())
     }
 
+    /// Returns `true` if at least one project or built-in DB web UI is currently active.
+    fn has_active_sites(&self) -> bool {
+        !self.active_projects.is_empty() || !self.active_db_web_uis.is_empty()
+    }
+
+    /// Reconciles `php-fpm`, `httpd`, and `caddy` so an active DB web UI is served.
+    fn reconcile_for_db_web_ui(&mut self, php_version: &str) -> Result<(), SupervisorError> {
+        self.ensure_php_fpm(php_version)?;
+        self.sync_httpd()?;
+        self.sync_caddy()?;
+
+        Ok(())
+    }
+
+    /// Regenerates `config.inc.php` and Adminer `index.php` for any mounted DB web UIs whenever
+    /// the set of running Phlox database instances changes.
+    fn refresh_active_db_web_ui_configs(&self) {
+        if self.active_db_web_uis.is_empty() {
+            return;
+        }
+
+        let instances = self.running_db_instances();
+
+        for active in self.active_db_web_uis.values() {
+            match active.tool {
+                DbWebUiTool::PhpMyAdmin => {
+                    let _ = write_phpmyadmin_config(
+                        &active.document_root,
+                        &phpmyadmin_temp_dir(&self.config.phlox_dir),
+                        &instances,
+                    );
+                }
+                DbWebUiTool::Adminer => {
+                    if let Some(script_name) = &active.adminer_script {
+                        let _ = write_adminer_wrapper(
+                            &active.document_root,
+                            script_name,
+                            &instances,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     /// Stops services that are no longer needed after a failed start or empty active set.
     fn prune_unused_services(&mut self) {
-        if self.active_projects.is_empty() {
+        if !self.has_active_sites() {
             self.shutdown_all();
             return;
         }
@@ -670,13 +837,17 @@ impl ProcessSupervisor {
         Ok(())
     }
 
-    /// Stops any running `php-fpm` master whose PHP version has zero active projects.
+    /// Stops any running `php-fpm` master whose PHP version has zero active projects or DB web UIs.
     fn prune_unused_php_fpm(&mut self) {
-        let needed_versions: BTreeSet<String> = self
+        let mut needed_versions: BTreeSet<String> = self
             .active_projects
             .values()
             .map(|project| project.php_version.clone())
             .collect();
+
+        for web_ui in self.active_db_web_uis.values() {
+            needed_versions.insert(web_ui.php_version.clone());
+        }
 
         let unused: Vec<String> = self
             .php_fpm_masters
@@ -696,9 +867,9 @@ impl ProcessSupervisor {
         stop_all_processes(to_stop, DEFAULT_STOP_GRACE_PERIOD);
     }
 
-    /// Regenerates `httpd.conf` for all active projects and starts or cleanly restarts Apache `httpd`.
+    /// Regenerates `httpd.conf` for all active sites and starts or cleanly restarts Apache `httpd`.
     fn sync_httpd(&mut self) -> Result<(), SupervisorError> {
-        if self.active_projects.is_empty() {
+        if !self.has_active_sites() {
             if let Some(httpd) = self.httpd.take() {
                 httpd.stop(DEFAULT_STOP_GRACE_PERIOD);
             }
@@ -710,7 +881,7 @@ impl ProcessSupervisor {
         let pid_path = httpd_pid_path(&run_dir);
         let conf_path = self.config.config_dir().join("httpd.conf");
 
-        let vhosts = self
+        let mut vhosts: Vec<ApacheVhostConfig> = self
             .active_projects
             .values()
             .map(|project| ApacheVhostConfig {
@@ -721,6 +892,16 @@ impl ProcessSupervisor {
                 mysql_socket: project_mysql_socket_path(&run_dir, project),
             })
             .collect();
+
+        for web_ui in self.active_db_web_uis.values() {
+            vhosts.push(ApacheVhostConfig {
+                slug: web_ui.tool.slug().to_string(),
+                domain: web_ui.tool.domain().to_string(),
+                document_root: web_ui.document_root.clone(),
+                php_fpm_socket: php_fpm_socket_path(&run_dir, &web_ui.php_version),
+                mysql_socket: None,
+            });
+        }
 
         let conf = render_httpd_conf(&ApacheHttpdConfig {
             server_root,
@@ -769,7 +950,7 @@ impl ProcessSupervisor {
 
     /// Ensures Caddy is running and pushes zero-downtime route updates via its Admin API `/load`.
     fn sync_caddy(&mut self) -> Result<(), SupervisorError> {
-        if self.active_projects.is_empty() {
+        if !self.has_active_sites() {
             if let Some(caddy) = self.caddy.take() {
                 caddy.stop(DEFAULT_STOP_GRACE_PERIOD);
             }
@@ -778,7 +959,7 @@ impl ProcessSupervisor {
             return Ok(());
         }
 
-        let needs_http = !self.active_projects.is_empty();
+        let needs_http = self.has_active_sites();
         let needs_https = self.active_projects.values().any(Project::is_https);
 
         self.reap_exited_children();
@@ -801,7 +982,7 @@ impl ProcessSupervisor {
 
         self.ensure_caddy_running()?;
 
-        let routes = self
+        let mut routes: Vec<CaddyRouteConfig> = self
             .active_projects
             .values()
             .map(|project| CaddyRouteConfig {
@@ -809,6 +990,13 @@ impl ProcessSupervisor {
                 protocol: project.protocol.clone(),
             })
             .collect();
+
+        for web_ui in self.active_db_web_uis.values() {
+            routes.push(CaddyRouteConfig {
+                domain: web_ui.tool.domain().to_string(),
+                protocol: PROTOCOL_HTTP.to_string(),
+            });
+        }
 
         let caddy_json = build_caddy_config(&CaddyConfig {
             admin_addr: self.config.caddy_admin_addr.clone(),
@@ -1014,6 +1202,104 @@ impl ProcessSupervisor {
         })
     }
 
+    /// Resolves the highest installed compatible PHP version (7.4-8.4) for built-in DB web UIs.
+    fn resolve_compatible_php_version(&self) -> Result<String, SupervisorError> {
+        let installed = discover_installed_php_fpm_versions(&self.config.runtimes_dir);
+        let catalog_versions = match (RuntimeCatalog::embedded(), current_target()) {
+            (Ok(catalog), Ok(target)) => catalog.available_php_versions(target),
+            _ => Vec::new(),
+        };
+
+        match select_compatible_php_version(&installed, &catalog_versions) {
+            PhpSelection::Installed(version) => Ok(version),
+            PhpSelection::NeedsDownload(recommended) => Err(SupervisorError::MissingRuntime {
+                runtime: format!(
+                    "compatible PHP 7.4-8.4 (recommended PHP {recommended})"
+                ),
+                expected_dir: self.config.runtimes_dir.join(RuntimeKind::Php.as_str()),
+            }),
+            PhpSelection::Unavailable => Err(SupervisorError::MissingRuntime {
+                runtime: "compatible PHP 7.4-8.4".to_string(),
+                expected_dir: self.config.runtimes_dir.join(RuntimeKind::Php.as_str()),
+            }),
+        }
+    }
+
+    /// Resolves the installed `(version, install_dir, optional_adminer_script)` for `tool`.
+    fn resolve_db_web_ui_runtime(
+        &self,
+        tool: DbWebUiTool,
+    ) -> Result<(String, PathBuf, Option<String>), SupervisorError> {
+        let kind = tool.runtime_kind();
+        let tool_root = self.config.runtimes_dir.join(kind.as_str());
+
+        match tool {
+            DbWebUiTool::PhpMyAdmin => {
+                if let Some((version, install_dir)) =
+                    find_installed_tool_dir(&self.config.runtimes_dir, kind, "index.php")
+                {
+                    return Ok((version, install_dir, None));
+                }
+            }
+            DbWebUiTool::Adminer => {
+                if let Some((version, install_dir, script_name)) =
+                    find_installed_adminer(&self.config.runtimes_dir)
+                {
+                    return Ok((version, install_dir, Some(script_name)));
+                }
+            }
+        }
+
+        Err(SupervisorError::MissingRuntime {
+            runtime: tool.display_name().to_string(),
+            expected_dir: tool_root,
+        })
+    }
+
+    /// Resolves an optional [`DbWebUiTarget`] for `project_id` and validates tool compatibility.
+    fn resolve_db_web_ui_target(
+        &self,
+        tool: DbWebUiTool,
+        project_id: i64,
+    ) -> Result<Option<DbWebUiTarget>, SupervisorError> {
+        let project = self.load_project(project_id)?;
+        let Some(engine) = project.parsed_db_engine() else {
+            return Ok(None);
+        };
+
+        if !tool.supports_engine(engine) {
+            return Err(SupervisorError::UnsupportedDbWebUiEngine {
+                tool: tool.display_name().to_string(),
+                engine: engine.display_name().to_string(),
+            });
+        }
+
+        let Some(version) = project
+            .db_version
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_string)
+        else {
+            return Ok(None);
+        };
+
+        let port = match self.db_port(engine, &version) {
+            Some(running_port) => running_port,
+            None => {
+                let registry = ProjectRegistry::open(&self.config.db_path)?;
+                registry.get_or_allocate_db_port(engine.as_str(), &version)?
+            }
+        };
+
+        Ok(Some(DbWebUiTarget {
+            engine,
+            version,
+            port,
+            db_name: project.effective_db_name(),
+        }))
+    }
+
     /// Builds a [`ProjectRuntimeState`] snapshot for `project`.
     fn project_state(&self, project: &Project, state: ProjectRunState) -> ProjectRuntimeState {
         let url = project_url(
@@ -1072,6 +1358,106 @@ fn find_installed_runtime(
 
         if binary.is_file() {
             return Some((install_dir, binary));
+        }
+    }
+
+    None
+}
+
+/// Searches `runtimes_dir` for the newest installed version of `runtime` containing `rel_file`,
+/// returning `(version, install_dir)`.
+fn find_installed_tool_dir(
+    runtimes_dir: &Path,
+    runtime: RuntimeKind,
+    rel_file: &str,
+) -> Option<(String, PathBuf)> {
+    if let Ok(catalog) = RuntimeCatalog::embedded() {
+        for version in catalog.available_versions(runtime, "any") {
+            let install_dir = runtime_install_dir(runtimes_dir, runtime.as_str(), &version);
+
+            if install_dir.join(rel_file).is_file() {
+                return Some((version, install_dir));
+            }
+        }
+    }
+
+    let runtime_dir = runtimes_dir.join(runtime.as_str());
+    let entries = fs::read_dir(&runtime_dir).ok()?;
+    let mut dirs: Vec<(String, PathBuf)> = entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let path = entry.path();
+            if !path.is_dir() {
+                return None;
+            }
+            let version = entry.file_name().to_string_lossy().into_owned();
+            if version.starts_with('.') {
+                return None;
+            }
+            Some((version, path))
+        })
+        .collect();
+
+    dirs.sort_by(|left, right| right.0.cmp(&left.0));
+
+    for (version, install_dir) in dirs {
+        if install_dir.join(rel_file).is_file() {
+            return Some((version, install_dir));
+        }
+    }
+
+    None
+}
+
+/// Searches `runtimes_dir/adminer/` for the newest installed Adminer version and its PHP script file.
+fn find_installed_adminer(runtimes_dir: &Path) -> Option<(String, PathBuf, String)> {
+    if let Ok(catalog) = RuntimeCatalog::embedded() {
+        for version in catalog.available_adminer_versions() {
+            let install_dir =
+                runtime_install_dir(runtimes_dir, RuntimeKind::Adminer.as_str(), &version);
+            let default_name = format!("adminer-{version}.php");
+            let script_name = catalog
+                .adminer_script_filename(&version)
+                .unwrap_or(&default_name);
+
+            if install_dir.join(script_name).is_file() {
+                return Some((version, install_dir, script_name.to_string()));
+            }
+        }
+    }
+
+    let adminer_root = runtimes_dir.join(RuntimeKind::Adminer.as_str());
+    let entries = fs::read_dir(&adminer_root).ok()?;
+    let mut dirs: Vec<(String, PathBuf)> = entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let path = entry.path();
+            if !path.is_dir() {
+                return None;
+            }
+            let version = entry.file_name().to_string_lossy().into_owned();
+            if version.starts_with('.') {
+                return None;
+            }
+            Some((version, path))
+        })
+        .collect();
+
+    dirs.sort_by(|left, right| right.0.cmp(&left.0));
+
+    for (version, install_dir) in dirs {
+        let Ok(files) = fs::read_dir(&install_dir) else {
+            continue;
+        };
+
+        for file in files.filter_map(Result::ok) {
+            let file_name = file.file_name().to_string_lossy().into_owned();
+            if file_name.starts_with("adminer")
+                && file_name.ends_with(".php")
+                && file.path().is_file()
+            {
+                return Some((version, install_dir, file_name));
+            }
         }
     }
 

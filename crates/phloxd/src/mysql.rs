@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use phlox_core::{
     db_data_dir, db_pid_path, db_socket_path, normalize_db_name, runtime_install_dir, DbEngine,
-    Project,
+    Project, RunningDbInstance,
 };
 
 use crate::config::DaemonConfig;
@@ -72,6 +72,21 @@ impl MysqlSupervisor {
         self.instances
             .get(&(engine, version.to_string()))
             .map(|instance| instance.socket_path.as_path())
+    }
+
+    /// Returns snapshots of all currently running MySQL and MariaDB instances.
+    pub fn running_instances(&self) -> Vec<RunningDbInstance> {
+        self.instances
+            .iter()
+            .map(|((engine, version), instance)| RunningDbInstance {
+                engine: *engine,
+                version: version.clone(),
+                host: "127.0.0.1".to_string(),
+                port: instance.port,
+                socket: Some(instance.socket_path.clone()),
+                username: "root".to_string(),
+            })
+            .collect()
     }
 
     /// Ensures the shared MySQL/MariaDB server for `project` is initialized and running on `port`,

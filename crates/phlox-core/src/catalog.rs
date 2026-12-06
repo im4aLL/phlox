@@ -26,6 +26,12 @@ pub enum RuntimeKind {
     /// PostgreSQL Server (`postgres` + `psql` + `initdb`).
     #[serde(alias = "postgresql")]
     Postgres,
+    /// phpMyAdmin web UI for MySQL and MariaDB.
+    #[serde(rename = "phpmyadmin")]
+    PhpMyAdmin,
+    /// Adminer standalone web UI for MySQL, MariaDB, PostgreSQL, and SQLite.
+    #[serde(rename = "adminer")]
+    Adminer,
 }
 
 impl RuntimeKind {
@@ -38,6 +44,8 @@ impl RuntimeKind {
             Self::Mysql => "mysql",
             Self::Mariadb => "mariadb",
             Self::Postgres => "postgres",
+            Self::PhpMyAdmin => "phpmyadmin",
+            Self::Adminer => "adminer",
         }
     }
 
@@ -50,7 +58,14 @@ impl RuntimeKind {
             Self::Mysql => "MySQL",
             Self::Mariadb => "MariaDB",
             Self::Postgres => "PostgreSQL",
+            Self::PhpMyAdmin => "phpMyAdmin",
+            Self::Adminer => "Adminer",
         }
+    }
+
+    /// Returns `true` if this runtime is a PHP web application rather than an OS executable binary.
+    pub fn is_web_tool(self) -> bool {
+        matches!(self, Self::PhpMyAdmin | Self::Adminer)
     }
 }
 
@@ -137,6 +152,12 @@ pub struct CatalogRuntimes {
     /// PostgreSQL Server feed metadata and version matrix.
     #[serde(default)]
     pub postgresql: StandardRuntimeCatalog,
+    /// phpMyAdmin web UI feed metadata and versions.
+    #[serde(default)]
+    pub phpmyadmin: PlatformIndependentCatalog,
+    /// Adminer web UI feed metadata and versions.
+    #[serde(default)]
+    pub adminer: PlatformIndependentCatalog,
 }
 
 /// PHP runtime feed definition in `feeds/catalog.json`.
@@ -190,6 +211,58 @@ impl Default for StandardRuntimeCatalog {
 pub struct StandardVersionTargets {
     /// Target artifacts keyed by platform target identifier.
     pub targets: BTreeMap<String, CatalogArtifact>,
+}
+
+/// Platform-independent runtime feed definition (used by phpMyAdmin and Adminer).
+#[derive(Debug, Clone, Deserialize)]
+pub struct PlatformIndependentCatalog {
+    /// Default archive or standalone artifact format for this runtime.
+    #[serde(default = "default_tar_gz")]
+    pub archive_format: ArchiveFormat,
+    /// Number of leading path components to strip during extraction.
+    #[serde(default)]
+    pub strip_components: usize,
+    /// Available versions keyed by version string.
+    #[serde(default)]
+    pub versions: BTreeMap<String, PlatformIndependentVersion>,
+}
+
+impl Default for PlatformIndependentCatalog {
+    fn default() -> Self {
+        Self {
+            archive_format: default_tar_gz(),
+            strip_components: 0,
+            versions: BTreeMap::new(),
+        }
+    }
+}
+
+/// Single version entry inside a [`PlatformIndependentCatalog`].
+#[derive(Debug, Clone, Deserialize)]
+pub struct PlatformIndependentVersion {
+    /// Direct download URL for the archive or standalone PHP file.
+    pub url: String,
+    /// Optional pinned lowercase hex SHA-256 checksum.
+    #[serde(default)]
+    pub sha256: Option<String>,
+    /// Optional upstream URL serving a SHA-256 checksum sidecar file.
+    #[serde(default)]
+    pub sha256_url: Option<String>,
+    /// Optional archive format override for this version.
+    #[serde(default)]
+    pub archive_format: Option<ArchiveFormat>,
+    /// Optional `strip_components` override for this version.
+    #[serde(default)]
+    pub strip_components: Option<usize>,
+    /// Optional standalone filename saved inside the installation directory (e.g. `"adminer-6.3.2.php"`).
+    #[serde(default)]
+    pub filename: Option<String>,
+    /// Optional web entrypoint filename inside the installation directory (e.g. `"index.php"`).
+    #[serde(default)]
+    pub entrypoint: Option<String>,
+    /// Optional upstream PHP version constraint string (e.g. `">=7.2,<8.4"`).
+    #[serde(default)]
+    pub php_constraint: Option<String>,
 }
 
 /// Single downloadable archive or binary entry inside `feeds/catalog.json`.
@@ -340,6 +413,20 @@ impl RuntimeCatalog {
                 .filter(|(_version, entry)| entry.targets.contains_key(target))
                 .map(|(version, _entry)| version.clone())
                 .collect(),
+            RuntimeKind::PhpMyAdmin => self
+                .runtimes
+                .phpmyadmin
+                .versions
+                .keys()
+                .cloned()
+                .collect(),
+            RuntimeKind::Adminer => self
+                .runtimes
+                .adminer
+                .versions
+                .keys()
+                .cloned()
+                .collect(),
         };
 
         sort_versions_descending(&mut versions);
@@ -397,6 +484,25 @@ impl RuntimeCatalog {
     /// Returns PostgreSQL versions available for `target`, sorted from newest to oldest.
     pub fn available_postgres_versions(&self, target: &str) -> Vec<String> {
         self.available_versions(RuntimeKind::Postgres, target)
+    }
+
+    /// Returns platform-independent phpMyAdmin versions available in the catalog, newest first.
+    pub fn available_phpmyadmin_versions(&self) -> Vec<String> {
+        self.available_versions(RuntimeKind::PhpMyAdmin, "any")
+    }
+
+    /// Returns platform-independent Adminer versions available in the catalog, newest first.
+    pub fn available_adminer_versions(&self) -> Vec<String> {
+        self.available_versions(RuntimeKind::Adminer, "any")
+    }
+
+    /// Returns the catalog filename for Adminer `version` (e.g. `"adminer-6.3.2.php"`), if defined.
+    pub fn adminer_script_filename(&self, version: &str) -> Option<&str> {
+        self.runtimes
+            .adminer
+            .versions
+            .get(version)
+            .and_then(|entry| entry.filename.as_deref())
     }
 
     /// Resolves the ordered [`RuntimeDownloadPlan`] for `(runtime, version, target)`.
@@ -530,6 +636,36 @@ impl RuntimeCatalog {
                     self.runtimes.postgresql.strip_components,
                 )]
             }
+            RuntimeKind::PhpMyAdmin => {
+                let entry = resolve_platform_independent_version(
+                    &self.runtimes.phpmyadmin,
+                    runtime,
+                    version,
+                    target,
+                )?;
+
+                vec![build_platform_independent_artifact(
+                    "phpmyadmin",
+                    entry,
+                    self.runtimes.phpmyadmin.archive_format,
+                    self.runtimes.phpmyadmin.strip_components,
+                )]
+            }
+            RuntimeKind::Adminer => {
+                let entry = resolve_platform_independent_version(
+                    &self.runtimes.adminer,
+                    runtime,
+                    version,
+                    target,
+                )?;
+
+                vec![build_platform_independent_artifact(
+                    "adminer",
+                    entry,
+                    self.runtimes.adminer.archive_format,
+                    self.runtimes.adminer.strip_components,
+                )]
+            }
         };
 
         Ok(RuntimeDownloadPlan {
@@ -596,6 +732,51 @@ fn resolve_standard_artifact<'a>(
             target: target.to_string(),
         }
     })
+}
+
+/// Looks up a version entry in a [`PlatformIndependentCatalog`].
+fn resolve_platform_independent_version<'a>(
+    catalog: &'a PlatformIndependentCatalog,
+    runtime: RuntimeKind,
+    version: &str,
+    target: &str,
+) -> Result<&'a PlatformIndependentVersion, CatalogError> {
+    catalog.versions.get(version).ok_or_else(|| {
+        CatalogError::UnavailableRuntime {
+            runtime,
+            version: version.to_string(),
+            target: target.to_string(),
+        }
+    })
+}
+
+/// Converts a [`PlatformIndependentVersion`] into a resolved [`DownloadArtifact`].
+fn build_platform_independent_artifact(
+    label: &str,
+    entry: &PlatformIndependentVersion,
+    default_format: ArchiveFormat,
+    default_strip_components: usize,
+) -> DownloadArtifact {
+    let format = entry.archive_format.unwrap_or(default_format);
+    let mut expected_binaries = Vec::new();
+
+    if format == ArchiveFormat::RawFile {
+        if let Some(filename) = &entry.filename {
+            expected_binaries.push(filename.clone());
+        }
+    } else if let Some(entrypoint) = &entry.entrypoint {
+        expected_binaries.push(entrypoint.clone());
+    }
+
+    DownloadArtifact {
+        label: label.to_string(),
+        url: entry.url.clone(),
+        sha256: entry.sha256.clone(),
+        sha256_url: entry.sha256_url.clone(),
+        archive_format: format,
+        strip_components: entry.strip_components.unwrap_or(default_strip_components),
+        expected_binaries,
+    }
 }
 
 /// Converts a raw [`CatalogArtifact`] into a resolved [`DownloadArtifact`].
@@ -806,5 +987,37 @@ mod tests {
         assert!(catalog
             .resolve_download_plan(RuntimeKind::Postgres, "9.6.0", "macos-aarch64")
             .is_err());
+    }
+
+    #[test]
+    fn resolves_phpmyadmin_and_adminer_download_plans() {
+        let catalog = RuntimeCatalog::embedded().expect("parse embedded catalog");
+
+        assert_eq!(catalog.available_phpmyadmin_versions(), vec!["5.2.3"]);
+        assert_eq!(catalog.available_adminer_versions(), vec!["6.3.2"]);
+        assert_eq!(
+            catalog.adminer_script_filename("6.3.2"),
+            Some("adminer-6.3.2.php")
+        );
+
+        let pma_plan = catalog
+            .resolve_download_plan(RuntimeKind::PhpMyAdmin, "5.2.3", "macos-aarch64")
+            .expect("resolve phpmyadmin plan");
+        assert_eq!(pma_plan.artifacts.len(), 1);
+        assert_eq!(pma_plan.artifacts[0].label, "phpmyadmin");
+        assert_eq!(pma_plan.artifacts[0].archive_format, ArchiveFormat::TarGz);
+        assert_eq!(pma_plan.artifacts[0].strip_components, 1);
+        assert!(pma_plan.artifacts[0].sha256.is_some());
+        assert!(pma_plan.artifacts[0].sha256_url.is_some());
+        assert_eq!(pma_plan.expected_binaries(), vec!["index.php"]);
+
+        let adminer_plan = catalog
+            .resolve_download_plan(RuntimeKind::Adminer, "6.3.2", "linux-x86_64")
+            .expect("resolve adminer plan");
+        assert_eq!(adminer_plan.artifacts.len(), 1);
+        assert_eq!(adminer_plan.artifacts[0].label, "adminer");
+        assert_eq!(adminer_plan.artifacts[0].archive_format, ArchiveFormat::RawFile);
+        assert!(adminer_plan.artifacts[0].sha256.is_some());
+        assert_eq!(adminer_plan.expected_binaries(), vec!["adminer-6.3.2.php"]);
     }
 }

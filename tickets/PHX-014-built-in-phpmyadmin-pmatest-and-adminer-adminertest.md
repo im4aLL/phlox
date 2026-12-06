@@ -1,6 +1,6 @@
 # PHX-014 - Built-in phpMyAdmin (`pma.test`) & Adminer (`adminer.test`)
 
-- **Status:** `Todo`
+- **Status:** `Done`
 - **Milestone:** Milestone 3 - Managed Databases & Web UIs
 
 ## Summary

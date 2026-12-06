@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use phlox_core::{
     normalize_db_name, postgres_data_dir, postgres_socket_dir, postgres_socket_file,
-    runtime_install_dir, Project, RuntimeKind,
+    runtime_install_dir, DbEngine, Project, RunningDbInstance, RuntimeKind,
 };
 
 use crate::config::DaemonConfig;
@@ -78,6 +78,21 @@ impl PostgresSupervisor {
         self.instances
             .get(version)
             .map(|instance| instance.socket_dir.as_path())
+    }
+
+    /// Returns snapshots of all currently running PostgreSQL instances.
+    pub fn running_instances(&self) -> Vec<RunningDbInstance> {
+        self.instances
+            .iter()
+            .map(|(version, instance)| RunningDbInstance {
+                engine: DbEngine::Postgresql,
+                version: version.clone(),
+                host: "127.0.0.1".to_string(),
+                port: instance.port,
+                socket: Some(instance.socket_dir.clone()),
+                username: PG_SUPERUSER.to_string(),
+            })
+            .collect()
     }
 
     /// Ensures the shared `postgres` server for `version` is initialized and running on `port`,

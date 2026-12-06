@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use crate::db_webui::DbWebUiTool;
 use crate::error::IpcError;
 use crate::ports::PortConflict;
 
@@ -54,6 +55,15 @@ pub enum IpcRequest {
     DropProjectDatabase {
         /// SQLite primary key of the project whose managed database should be dropped.
         project_id: i64,
+    },
+    /// Starts or refreshes a built-in database web UI (`pma.test` or `adminer.test`), regenerates
+    /// its configuration with currently running DB instances, and returns the URL to open.
+    StartDbWebUi {
+        /// Built-in web UI tool to launch (`php_my_admin` or `adminer`).
+        tool: DbWebUiTool,
+        /// Optional project ID whose database should be pre-selected in the returned URL.
+        #[serde(default)]
+        project_id: Option<i64>,
     },
 }
 
@@ -110,6 +120,21 @@ pub struct DropDatabaseStatus {
     pub message: String,
 }
 
+/// Result returned by `phloxd` after handling [`IpcRequest::StartDbWebUi`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DbWebUiStatus {
+    /// Built-in database web UI tool that was started (`php_my_admin` or `adminer`).
+    pub tool: DbWebUiTool,
+    /// Reserved local domain serving the tool (`pma.test` or `adminer.test`).
+    pub domain: String,
+    /// Compatible PHP version running the tool's `php-fpm` pool.
+    pub php_version: String,
+    /// Installed tool version string (e.g. `"5.2.3"` or `"6.3.2"`).
+    pub tool_version: String,
+    /// Exact URL to open in the user's browser (including any pre-selected server/db query params).
+    pub url: String,
+}
+
 /// Runtime status snapshot for the embedded `*.test` UDP DNS responder inside `phloxd`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct DnsResponderStatus {
@@ -162,6 +187,8 @@ pub enum IpcResponse {
     PhpReloaded(PhpReloadStatus),
     /// Response to [`IpcRequest::DropProjectDatabase`].
     DatabaseDropped(DropDatabaseStatus),
+    /// Response to [`IpcRequest::StartDbWebUi`].
+    DbWebUiStarted(DbWebUiStatus),
     /// Acknowledgement for [`IpcRequest::Shutdown`].
     ShuttingDown,
     /// Error response for malformed or failed requests.
@@ -408,6 +435,29 @@ impl IpcClient {
             }),
         }
     }
+
+    /// Sends [`IpcRequest::StartDbWebUi`] to mount `pma.test` or `adminer.test` and return its URL.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IpcError`] if communication fails or `phloxd` reports a startup failure.
+    pub fn start_db_web_ui(
+        &self,
+        tool: DbWebUiTool,
+        project_id: Option<i64>,
+    ) -> Result<DbWebUiStatus, IpcError> {
+        match self.send_with_timeout(
+            &IpcRequest::StartDbWebUi { tool, project_id },
+            LIFECYCLE_IPC_TIMEOUT,
+        )? {
+            IpcResponse::DbWebUiStarted(status) => Ok(status),
+            IpcResponse::Error { message } => Err(IpcError::Remote(message)),
+            other => Err(IpcError::UnexpectedResponse {
+                expected: "db_web_ui_started",
+                actual: format!("{other:?}"),
+            }),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -428,6 +478,14 @@ mod tests {
                 php_version: "8.4.23".to_string(),
             },
             IpcRequest::DropProjectDatabase { project_id: 7 },
+            IpcRequest::StartDbWebUi {
+                tool: DbWebUiTool::PhpMyAdmin,
+                project_id: Some(7),
+            },
+            IpcRequest::StartDbWebUi {
+                tool: DbWebUiTool::Adminer,
+                project_id: None,
+            },
         ];
 
         for request in requests {
@@ -480,6 +538,13 @@ mod tests {
                 db_name: Some("my_app".to_string()),
                 dropped: true,
                 message: "Dropped MySQL database `my_app`.".to_string(),
+            }),
+            IpcResponse::DbWebUiStarted(DbWebUiStatus {
+                tool: DbWebUiTool::PhpMyAdmin,
+                domain: "pma.test".to_string(),
+                php_version: "8.4.23".to_string(),
+                tool_version: "5.2.3".to_string(),
+                url: "http://pma.test/?server=1&db=my_app".to_string(),
             }),
             IpcResponse::ShuttingDown,
             IpcResponse::Error {

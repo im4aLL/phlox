@@ -377,6 +377,14 @@ impl DaemonServer {
                     },
                 }
             }),
+            IpcRequest::StartDbWebUi { tool, project_id } => self.with_supervisor(|supervisor| {
+                match supervisor.start_db_web_ui(tool, project_id) {
+                    Ok(status) => IpcResponse::DbWebUiStarted(status),
+                    Err(err) => IpcResponse::Error {
+                        message: err.to_string(),
+                    },
+                }
+            }),
             IpcRequest::Shutdown => {
                 self.shutdown_services();
                 shutdown_flag.store(true, Ordering::SeqCst);

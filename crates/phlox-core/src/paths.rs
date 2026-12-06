@@ -39,6 +39,9 @@ pub const DATA_DIR_NAME: &str = "data";
 /// Subdirectory under `~/.phlox` for Caddy's persistent data and local PKI (`~/.phlox/caddy`).
 pub const CADDY_DIR_NAME: &str = "caddy";
 
+/// Subdirectory under `~/.phlox` for temporary runtime data (`~/.phlox/tmp`).
+pub const TMP_DIR_NAME: &str = "tmp";
+
 /// Relative path under Caddy's data directory to Caddy's local root CA certificate.
 pub const CADDY_LOCAL_CA_REL_PATH: &str = "pki/authorities/local/root.crt";
 
@@ -96,6 +99,26 @@ pub fn logs_dir_from_phlox_dir(phlox_dir: &Path) -> PathBuf {
 /// Returns Caddy's persistent data directory (`<phlox_dir>/caddy`).
 pub fn caddy_data_dir_from_phlox_dir(phlox_dir: &Path) -> PathBuf {
     phlox_dir.join(CADDY_DIR_NAME)
+}
+
+/// Returns the Phlox temporary working directory (`<phlox_dir>/tmp`).
+pub fn tmp_dir_from_phlox_dir(phlox_dir: &Path) -> PathBuf {
+    phlox_dir.join(TMP_DIR_NAME)
+}
+
+/// Returns phpMyAdmin's writable temporary cache directory (`<phlox_dir>/tmp/phpmyadmin`).
+pub fn phpmyadmin_temp_dir(phlox_dir: &Path) -> PathBuf {
+    tmp_dir_from_phlox_dir(phlox_dir).join("phpmyadmin")
+}
+
+/// Returns the generated phpMyAdmin configuration file path (`<install_dir>/config.inc.php`).
+pub fn phpmyadmin_config_path(install_dir: &Path) -> PathBuf {
+    install_dir.join("config.inc.php")
+}
+
+/// Returns the generated Adminer wrapper entrypoint path (`<install_dir>/index.php`).
+pub fn adminer_entrypoint_path(install_dir: &Path) -> PathBuf {
+    install_dir.join("index.php")
 }
 
 /// Returns the isolated database data root directory (`<phlox_dir>/data`).
@@ -559,6 +582,18 @@ mod tests {
         assert_eq!(
             postgres_socket_file(&run_dir, "18.7.0", 54321),
             PathBuf::from("/tmp/phlox-state/run/postgres-18.7.0/.s.PGSQL.54321")
+        );
+        assert_eq!(
+            phpmyadmin_temp_dir(phlox_dir),
+            PathBuf::from("/tmp/phlox-state/tmp/phpmyadmin")
+        );
+        assert_eq!(
+            phpmyadmin_config_path(Path::new("/tmp/phlox-state/runtimes/phpmyadmin/5.2.3")),
+            PathBuf::from("/tmp/phlox-state/runtimes/phpmyadmin/5.2.3/config.inc.php")
+        );
+        assert_eq!(
+            adminer_entrypoint_path(Path::new("/tmp/phlox-state/runtimes/adminer/6.3.2")),
+            PathBuf::from("/tmp/phlox-state/runtimes/adminer/6.3.2/index.php")
         );
 
         let explicit = Some(PathBuf::from("/tmp/explicit-phlox"));
