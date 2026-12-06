@@ -7,7 +7,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use phlox_core::{DaemonStatus, IpcClient, IpcError, ProjectRuntimeState};
+use phlox_core::{DaemonStatus, IpcClient, IpcError, PhpReloadStatus, ProjectRuntimeState};
 use thiserror::Error;
 
 /// Optional environment variable to override the `phloxd` binary path.
@@ -165,6 +165,15 @@ impl SidecarDaemon {
     /// Returns [`IpcError`] if the daemon cannot be reached or restarting the project fails.
     pub fn restart_project(&self, project_id: i64) -> Result<ProjectRuntimeState, IpcError> {
         self.client.restart_project(project_id)
+    }
+
+    /// Requests `phloxd` to reload the running `php-fpm` master for `php_version`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IpcError`] if the daemon cannot be reached or reloading fails.
+    pub fn reload_php(&self, php_version: impl Into<String>) -> Result<PhpReloadStatus, IpcError> {
+        self.client.reload_php(php_version)
     }
 
     /// Returns the Unix domain socket path used by this sidecar.

@@ -16,22 +16,23 @@ pub use catalog::{
     RuntimeDownloadPlan, RuntimeKind,
 };
 pub use config::{
-    build_caddy_bootstrap_config, build_caddy_config, project_url, render_httpd_conf,
-    render_php_fpm_conf, ApacheHttpdConfig, ApacheVhostConfig, CaddyConfig, CaddyRouteConfig,
-    PhpFpmConfig, DEFAULT_APACHE_PORT, DEFAULT_CADDY_ADMIN_ADDR, DEFAULT_HTTPS_PORT,
-    DEFAULT_HTTP_PORT,
+    build_caddy_bootstrap_config, build_caddy_config, ensure_php_ini, ensure_php_ini_at,
+    project_url, render_default_php_ini, render_httpd_conf, render_php_fpm_conf, ApacheHttpdConfig,
+    ApacheVhostConfig, CaddyConfig, CaddyRouteConfig, PhpFpmConfig, DEFAULT_APACHE_PORT,
+    DEFAULT_CADDY_ADMIN_ADDR, DEFAULT_HTTPS_PORT, DEFAULT_HTTP_PORT,
 };
 pub use error::{CoreError, IpcError};
 pub use ipc::{
-    DaemonStatus, IpcClient, IpcRequest, IpcResponse, ProjectRunState, ProjectRuntimeState,
-    DEFAULT_IPC_TIMEOUT, LIFECYCLE_IPC_TIMEOUT,
+    DaemonStatus, IpcClient, IpcRequest, IpcResponse, PhpReloadStatus, ProjectRunState,
+    ProjectRuntimeState, DEFAULT_IPC_TIMEOUT, LIFECYCLE_IPC_TIMEOUT,
 };
 pub use paths::{
     config_dir_from_phlox_dir, default_db_path, default_phlox_dir, default_runtimes_dir,
     default_socket_path, ensure_parent_dir, httpd_pid_path, logs_dir_from_phlox_dir,
-    php_fpm_pid_path, php_fpm_socket_path, resolve_db_path, resolve_phlox_dir,
-    resolve_runtimes_dir, resolve_socket_path, run_dir_from_phlox_dir, runtime_install_dir,
-    PHLOX_DATA_DIR_ENV, PHLOX_DB_ENV, PHLOX_RUNTIMES_ENV, PHLOX_SOCKET_ENV,
+    php_fpm_pid_path, php_fpm_socket_path, php_ini_path, php_ini_path_from_phlox_dir,
+    resolve_db_path, resolve_phlox_dir, resolve_runtimes_dir, resolve_socket_path,
+    run_dir_from_phlox_dir, runtime_install_dir, PHLOX_DATA_DIR_ENV, PHLOX_DB_ENV,
+    PHLOX_RUNTIMES_ENV, PHLOX_SOCKET_ENV, PHP_INI_FILE_NAME,
 };
 pub use project::{
     default_domain_for_slug, default_project_name, detect_public_subfolder,

@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 use phlox_core::{DaemonStatus, IpcClient};
 
+use crate::php_ini::PhpIniController;
 use crate::project_actions::ProjectLifecycleController;
 use crate::projects_panel::ProjectsPanel;
 use crate::runtime_downloads::RuntimeDownloadController;
@@ -38,6 +39,7 @@ pub struct PhloxApp {
     projects: ProjectsPanel,
     runtime_downloads: RuntimeDownloadController,
     lifecycle: ProjectLifecycleController,
+    php_ini: PhpIniController,
     last_poll: Instant,
 }
 
@@ -59,6 +61,7 @@ impl PhloxApp {
             projects: ProjectsPanel::open_default(),
             runtime_downloads: RuntimeDownloadController::open_default(),
             lifecycle,
+            php_ini: PhpIniController::open_default(),
             last_poll: Instant::now(),
         }
     }
@@ -70,6 +73,7 @@ impl PhloxApp {
             projects: ProjectsPanel::open_default(),
             runtime_downloads: RuntimeDownloadController::open_default(),
             lifecycle: ProjectLifecycleController::new(),
+            php_ini: PhpIniController::open_default(),
             last_poll: Instant::now(),
         }
     }
@@ -184,8 +188,9 @@ impl eframe::App for PhloxApp {
 
         let has_active_downloads = self.runtime_downloads.poll();
         let has_pending_actions = self.lifecycle.poll();
+        let has_pending_reloads = self.php_ini.poll();
 
-        if has_active_downloads || has_pending_actions {
+        if has_active_downloads || has_pending_actions || has_pending_reloads {
             ctx.request_repaint_after(DOWNLOAD_REPAINT_INTERVAL);
         } else {
             ctx.request_repaint_after(STATUS_POLL_INTERVAL);
@@ -228,6 +233,7 @@ impl eframe::App for PhloxApp {
                 ui,
                 &mut self.runtime_downloads,
                 &mut self.lifecycle,
+                &mut self.php_ini,
                 ipc_client.as_ref(),
             );
         });

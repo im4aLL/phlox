@@ -8,6 +8,7 @@ use phlox_core::{
     RegistryError, RuntimeKind, UpdateProject,
 };
 
+use crate::php_ini::PhpIniController;
 use crate::project_actions::{ProjectActionKind, ProjectLifecycleController};
 use crate::runtime_downloads::RuntimeDownloadController;
 
@@ -174,6 +175,7 @@ impl ProjectsPanel {
         ui: &mut egui::Ui,
         downloads: &mut RuntimeDownloadController,
         lifecycle: &mut ProjectLifecycleController,
+        php_ini: &mut PhpIniController,
         ipc_client: Option<&IpcClient>,
     ) {
         ui.horizontal(|ui| {
@@ -216,12 +218,20 @@ impl ProjectsPanel {
             ui.add_space(6.0);
         }
 
+        if let Some(err) = php_ini.last_error() {
+            ui.colored_label(egui::Color32::from_rgb(218, 54, 51), err);
+            ui.add_space(6.0);
+        } else if let Some(notice) = php_ini.last_notice() {
+            ui.colored_label(egui::Color32::from_rgb(46, 160, 67), notice);
+            ui.add_space(6.0);
+        }
+
         if let Some(message) = &self.banner_message {
             ui.colored_label(egui::Color32::from_rgb(46, 160, 67), message);
             ui.add_space(6.0);
         }
 
-        self.render_project_list(ui, downloads, lifecycle, ipc_client);
+        self.render_project_list(ctx, ui, downloads, lifecycle, php_ini, ipc_client);
         self.render_form_modal(ctx, downloads);
         self.render_remove_confirmation(ctx, lifecycle, ipc_client);
     }
@@ -229,9 +239,11 @@ impl ProjectsPanel {
     /// Renders either the empty state or the scrollable list of registered project cards.
     fn render_project_list(
         &mut self,
+        ctx: &egui::Context,
         ui: &mut egui::Ui,
         downloads: &mut RuntimeDownloadController,
         lifecycle: &mut ProjectLifecycleController,
+        php_ini: &mut PhpIniController,
         ipc_client: Option<&IpcClient>,
     ) {
         if self.projects.is_empty() {
@@ -252,6 +264,9 @@ impl ProjectsPanel {
         let mut remove_target: Option<Project> = None;
         let mut install_php_version: Option<String> = None;
         let mut lifecycle_request: Option<(i64, String, ProjectActionKind)> = None;
+        let mut copy_ini_version: Option<String> = None;
+        let mut reveal_ini_version: Option<String> = None;
+        let mut reload_php_version: Option<String> = None;
 
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -379,6 +394,41 @@ impl ProjectsPanel {
                         } else {
                             ui.small(doc_root_label);
                         }
+
+                        if let Some(ini_path) = php_ini.ini_path(&project.php_version) {
+                            ui.add_space(2.0);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.small("php.ini:");
+                                ui.label(
+                                    egui::RichText::new(ini_path.display().to_string())
+                                        .monospace()
+                                        .small(),
+                                );
+
+                                if ui.small_button("Copy Path").clicked() {
+                                    copy_ini_version = Some(project.php_version.clone());
+                                }
+
+                                if ui.small_button("Reveal").clicked() {
+                                    reveal_ini_version = Some(project.php_version.clone());
+                                }
+
+                                let is_reloading = php_ini.is_reloading(&project.php_version);
+                                let reload_label = if is_reloading {
+                                    "Reloading..."
+                                } else {
+                                    "Reload PHP"
+                                };
+                                let can_reload = ipc_client.is_some() && !is_reloading;
+
+                                if ui
+                                    .add_enabled(can_reload, egui::Button::new(reload_label).small())
+                                    .clicked()
+                                {
+                                    reload_php_version = Some(project.php_version.clone());
+                                }
+                            });
+                        }
                     });
 
                     ui.add_space(6.0);
@@ -389,6 +439,21 @@ impl ProjectsPanel {
             (ipc_client, lifecycle_request)
         {
             lifecycle.dispatch(client.clone(), project_id, project_name, action);
+            self.banner_message = None;
+        }
+
+        if let Some(version) = copy_ini_version {
+            php_ini.copy_path(ctx, &version);
+            self.banner_message = None;
+        }
+
+        if let Some(version) = reveal_ini_version {
+            php_ini.reveal_file(&version);
+            self.banner_message = None;
+        }
+
+        if let (Some(client), Some(version)) = (ipc_client, reload_php_version) {
+            php_ini.dispatch_reload(client.clone(), version);
             self.banner_message = None;
         }
 

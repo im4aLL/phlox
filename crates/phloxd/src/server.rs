@@ -285,6 +285,14 @@ impl DaemonServer {
                     projects: supervisor.list_project_states(),
                 }
             }),
+            IpcRequest::ReloadPhp { php_version } => self.with_supervisor(|supervisor| {
+                match supervisor.reload_php(&php_version) {
+                    Ok(status) => IpcResponse::PhpReloaded(status),
+                    Err(err) => IpcResponse::Error {
+                        message: err.to_string(),
+                    },
+                }
+            }),
             IpcRequest::Shutdown => {
                 self.shutdown_supervisor();
                 shutdown_flag.store(true, Ordering::SeqCst);

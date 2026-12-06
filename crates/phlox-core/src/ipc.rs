@@ -42,6 +42,11 @@ pub enum IpcRequest {
     },
     /// Lists the live runtime state of all currently running projects.
     ListProjectStates,
+    /// Reloads the running `php-fpm` master for `php_version` so `php.ini` edits take effect.
+    ReloadPhp {
+        /// PHP version string (e.g. `"8.4.23"`) whose shared `php-fpm` pool should reload.
+        php_version: String,
+    },
 }
 
 /// Live execution state of a registered Phlox project.
@@ -67,6 +72,17 @@ pub struct ProjectRuntimeState {
     pub domain: String,
     /// Effective URL where the project can be visited when running.
     pub url: String,
+}
+
+/// Result returned by `phloxd` after handling [`IpcRequest::ReloadPhp`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PhpReloadStatus {
+    /// PHP version targeted by the reload request.
+    pub php_version: String,
+    /// `true` if a running `php-fpm` master was reloaded; `false` if none was active.
+    pub reloaded: bool,
+    /// Human-readable summary suitable for UI feedback.
+    pub message: String,
 }
 
 /// Runtime status snapshot returned by `phloxd`.
@@ -100,6 +116,8 @@ pub enum IpcResponse {
         /// Currently active (running) project runtime snapshots.
         projects: Vec<ProjectRuntimeState>,
     },
+    /// Response to [`IpcRequest::ReloadPhp`].
+    PhpReloaded(PhpReloadStatus),
     /// Acknowledgement for [`IpcRequest::Shutdown`].
     ShuttingDown,
     /// Error response for malformed or failed requests.
@@ -306,6 +324,27 @@ impl IpcClient {
             }),
         }
     }
+
+    /// Sends [`IpcRequest::ReloadPhp`] to reload the running `php-fpm` master for `php_version`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IpcError`] if communication fails or `phloxd` reports a reload failure.
+    pub fn reload_php(&self, php_version: impl Into<String>) -> Result<PhpReloadStatus, IpcError> {
+        let php_version = php_version.into();
+
+        match self.send_with_timeout(
+            &IpcRequest::ReloadPhp { php_version },
+            LIFECYCLE_IPC_TIMEOUT,
+        )? {
+            IpcResponse::PhpReloaded(status) => Ok(status),
+            IpcResponse::Error { message } => Err(IpcError::Remote(message)),
+            other => Err(IpcError::UnexpectedResponse {
+                expected: "php_reloaded",
+                actual: format!("{other:?}"),
+            }),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -322,6 +361,9 @@ mod tests {
             IpcRequest::StopProject { project_id: 7 },
             IpcRequest::RestartProject { project_id: 7 },
             IpcRequest::ListProjectStates,
+            IpcRequest::ReloadPhp {
+                php_version: "8.4.23".to_string(),
+            },
         ];
 
         for request in requests {
@@ -356,6 +398,11 @@ mod tests {
             IpcResponse::ProjectStates {
                 projects: vec![project_state],
             },
+            IpcResponse::PhpReloaded(PhpReloadStatus {
+                php_version: "8.4.23".to_string(),
+                reloaded: true,
+                message: "Reloaded PHP 8.4.23 (php-fpm).".to_string(),
+            }),
             IpcResponse::ShuttingDown,
             IpcResponse::Error {
                 message: "invalid request".to_string(),

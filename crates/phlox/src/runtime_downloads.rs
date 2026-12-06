@@ -7,7 +7,8 @@ use std::thread;
 
 use eframe::egui;
 use phlox_core::{
-    current_target, ChecksumPolicy, DownloadPhase, DownloadProgress, RuntimeKind, RuntimeManager,
+    current_target, ensure_php_ini, resolve_phlox_dir, ChecksumPolicy, DownloadPhase,
+    DownloadProgress, RuntimeKind, RuntimeManager,
 };
 
 /// State of a single runtime download job tracked by [`RuntimeDownloadController`].
@@ -187,18 +188,27 @@ impl RuntimeDownloadController {
                 let _ = tx.send(progress);
             });
 
-            if let Err(err) = result {
-                let _ = tx.send(DownloadProgress {
-                    runtime,
-                    version,
-                    artifact_label: runtime.as_str().to_string(),
-                    artifact_index: 1,
-                    artifact_count: 1,
-                    phase: DownloadPhase::Failed,
-                    bytes_downloaded: 0,
-                    total_bytes: None,
-                    message: Some(err.to_string()),
-                });
+            match result {
+                Ok(_) => {
+                    if runtime == RuntimeKind::Php {
+                        if let Ok(phlox_dir) = resolve_phlox_dir(None) {
+                            let _ = ensure_php_ini(&phlox_dir, &version);
+                        }
+                    }
+                }
+                Err(err) => {
+                    let _ = tx.send(DownloadProgress {
+                        runtime,
+                        version,
+                        artifact_label: runtime.as_str().to_string(),
+                        artifact_index: 1,
+                        artifact_count: 1,
+                        phase: DownloadPhase::Failed,
+                        bytes_downloaded: 0,
+                        total_bytes: None,
+                        message: Some(err.to_string()),
+                    });
+                }
             }
         });
 

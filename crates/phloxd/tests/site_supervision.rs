@@ -11,8 +11,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use phlox_core::{
-    httpd_pid_path, php_fpm_pid_path, php_fpm_socket_path, IpcClient, NewProject, ProjectRegistry,
-    ProjectRunState,
+    httpd_pid_path, php_fpm_pid_path, php_fpm_socket_path, php_ini_path_from_phlox_dir, IpcClient,
+    NewProject, ProjectRegistry, ProjectRunState,
 };
 use phloxd::{
     DaemonConfig, DaemonConfigOverrides, ProcessSupervisor, SupervisorError, PHLOX_APACHE_PORT_ENV,
@@ -213,7 +213,8 @@ fn wait_for_daemon_ready(child: &mut Child, client: &IpcClient) {
     panic!("timed out waiting for phloxd to become ready");
 }
 
-/// Mock `php-fpm` executable that parses `-y <conf>`, writes PID, and binds its Unix socket.
+/// Mock `php-fpm` executable that parses `-y <conf>` and `-c <php.ini>`, writes PID + active
+/// `php.ini` state, binds its Unix socket, and reloads `php.ini` on `SIGUSR2`.
 const MOCK_PHP_FPM_SCRIPT: &str = r#"#!/usr/bin/env node
 const fs = require('fs');
 const net = require('net');
@@ -224,6 +225,12 @@ if (confIdx === -1 || !args[confIdx + 1]) {
   process.exit(2);
 }
 
+const iniIdx = args.indexOf('-c');
+if (iniIdx === -1 || !args[iniIdx + 1] || !fs.existsSync(args[iniIdx + 1])) {
+  process.exit(4);
+}
+
+const iniPath = args[iniIdx + 1];
 const conf = fs.readFileSync(args[confIdx + 1], 'utf8');
 const listenMatch = conf.match(/^listen\s*=\s*(.+)$/m);
 const pidMatch = conf.match(/^pid\s*=\s*(.+)$/m);
@@ -234,15 +241,40 @@ if (!listenMatch) {
 
 const sockPath = listenMatch[1].trim();
 const pidPath = pidMatch ? pidMatch[1].trim() : null;
+const statePath = pidPath ? `${pidPath}.ini-state.json` : null;
+let reloadCount = 0;
+
+function syncIniState() {
+  if (!statePath) {
+    return;
+  }
+
+  const iniBody = fs.readFileSync(iniPath, 'utf8');
+  const memMatch = iniBody.match(/^\s*memory_limit\s*=\s*(.+)$/m);
+  const payload = {
+    pid: process.pid,
+    ini_path: iniPath,
+    reload_count: reloadCount,
+    memory_limit: memMatch ? memMatch[1].trim() : null,
+  };
+  fs.writeFileSync(statePath, JSON.stringify(payload));
+}
 
 if (pidPath) {
   fs.writeFileSync(pidPath, String(process.pid));
 }
 
+syncIniState();
+
 try { fs.unlinkSync(sockPath); } catch (_) {}
 
 const server = net.createServer((socket) => socket.end());
 server.listen(sockPath);
+
+process.on('SIGUSR2', () => {
+  reloadCount += 1;
+  syncIniState();
+});
 
 function shutdown() {
   server.close(() => process.exit(0));
@@ -514,4 +546,71 @@ fn supervisor_rolls_back_cleanly_when_runtime_binary_is_missing() {
     assert_eq!(supervisor.active_project_count(), 0);
     assert!(supervisor.httpd_pid().is_none());
     assert!(supervisor.caddy_pid().is_none());
+}
+
+#[test]
+fn daemon_ipc_reload_php_reloads_running_master_and_handles_inactive_versions() {
+    let harness = TestHarness::new("reload-php");
+    harness.install_mock_runtimes(&["8.4.23", "8.3.32"]);
+
+    let project_id = harness.add_project("blog", Some("public"), "8.4.23");
+    let run_dir = harness.data_dir.join("run");
+    let ini_84 = php_ini_path_from_phlox_dir(&harness.data_dir, "8.4.23");
+    let ini_83 = php_ini_path_from_phlox_dir(&harness.data_dir, "8.3.32");
+
+    let mut child = harness.spawn_phloxd();
+    let client = IpcClient::new(harness.socket_path.clone());
+    wait_for_daemon_ready(&mut child, &client);
+
+    // 1. Reloading a non-running PHP version succeeds gracefully with reloaded = false
+    //    and provisions its default php.ini.
+    let idle_reload = client
+        .reload_php("8.3.32")
+        .expect("reload inactive PHP version");
+    assert_eq!(idle_reload.php_version, "8.3.32");
+    assert!(!idle_reload.reloaded);
+    assert!(ini_83.is_file(), "default php.ini should be provisioned");
+
+    // 2. Starting a project provisions php.ini and passes `-c <php.ini>` to php-fpm.
+    client.start_project(project_id).expect("start project");
+    assert!(ini_84.is_file(), "php.ini for 8.4.23 should be provisioned");
+
+    let pid_path = php_fpm_pid_path(&run_dir, "8.4.23");
+    let state_path = PathBuf::from(format!("{}.ini-state.json", pid_path.display()));
+    let initial_state: Value =
+        serde_json::from_str(&fs::read_to_string(&state_path).expect("read initial ini state"))
+            .expect("parse initial ini state");
+    let initial_pid = initial_state["pid"].as_u64().expect("initial pid") as u32;
+
+    assert_eq!(initial_state["ini_path"], ini_84.display().to_string());
+    assert_eq!(initial_state["memory_limit"], "256M");
+    assert_eq!(initial_state["reload_count"], 0);
+
+    // 3. Edit php.ini and send ReloadPhp over IPC -> SIGUSR2 reloads php-fpm in place.
+    let updated_ini = fs::read_to_string(&ini_84)
+        .expect("read php.ini")
+        .replace("memory_limit = 256M", "memory_limit = 512M");
+    fs::write(&ini_84, &updated_ini).expect("write updated php.ini");
+
+    let reloaded = client
+        .reload_php("8.4.23")
+        .expect("reload running PHP 8.4.23");
+    assert_eq!(reloaded.php_version, "8.4.23");
+    assert!(reloaded.reloaded);
+
+    let after_state: Value =
+        serde_json::from_str(&fs::read_to_string(&state_path).expect("read reloaded ini state"))
+            .expect("parse reloaded ini state");
+    assert_eq!(after_state["pid"].as_u64().expect("after pid") as u32, initial_pid);
+    assert_eq!(after_state["memory_limit"], "512M");
+    assert_eq!(after_state["reload_count"], 1);
+    assert!(is_pid_alive(initial_pid));
+
+    // 4. Empty PHP version is rejected cleanly.
+    assert!(client.reload_php("   ").is_err());
+
+    // 5. Clean shutdown.
+    client.shutdown().expect("shutdown phloxd");
+    let status = child.wait().expect("wait for phloxd exit");
+    assert!(status.success());
 }

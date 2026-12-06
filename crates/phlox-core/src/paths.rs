@@ -39,6 +39,9 @@ pub const DAEMON_SOCKET_FILE_NAME: &str = "phloxd.sock";
 /// Default filename for the Phlox SQLite registry database.
 pub const DB_FILE_NAME: &str = "phlox.db";
 
+/// Default filename for a shared per-version PHP configuration file.
+pub const PHP_INI_FILE_NAME: &str = "php.ini";
+
 /// Resolves the Phlox data directory (`<home>/.phlox`) from an explicit home directory path.
 pub fn phlox_dir_from_home(home: &Path) -> PathBuf {
     home.join(PHLOX_DIR_NAME)
@@ -94,6 +97,19 @@ pub fn php_fpm_pid_path(run_dir: &Path, php_version: &str) -> PathBuf {
 /// Returns the PID file path (`<run_dir>/httpd.pid`) for the managed Apache `httpd` process.
 pub fn httpd_pid_path(run_dir: &Path) -> PathBuf {
     run_dir.join("httpd.pid")
+}
+
+/// Returns the shared `php.ini` path (`<config_dir>/php/<php_version>/php.ini`) for a PHP version.
+pub fn php_ini_path(config_dir: &Path, php_version: &str) -> PathBuf {
+    config_dir
+        .join("php")
+        .join(php_version)
+        .join(PHP_INI_FILE_NAME)
+}
+
+/// Returns the shared `php.ini` path (`<phlox_dir>/config/php/<php_version>/php.ini`) for a PHP version.
+pub fn php_ini_path_from_phlox_dir(phlox_dir: &Path, php_version: &str) -> PathBuf {
+    php_ini_path(&config_dir_from_phlox_dir(phlox_dir), php_version)
 }
 
 /// Resolves the effective Phlox data directory with precedence:
@@ -445,6 +461,14 @@ mod tests {
         assert_eq!(
             httpd_pid_path(&run_dir),
             PathBuf::from("/tmp/phlox-state/run/httpd.pid")
+        );
+        assert_eq!(
+            php_ini_path(&config_dir_from_phlox_dir(phlox_dir), "8.4.23"),
+            PathBuf::from("/tmp/phlox-state/config/php/8.4.23/php.ini")
+        );
+        assert_eq!(
+            php_ini_path_from_phlox_dir(phlox_dir, "8.4.23"),
+            PathBuf::from("/tmp/phlox-state/config/php/8.4.23/php.ini")
         );
 
         let explicit = Some(PathBuf::from("/tmp/explicit-phlox"));

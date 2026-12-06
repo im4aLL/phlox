@@ -19,6 +19,16 @@ pub enum CoreError {
         #[source]
         source: std::io::Error,
     },
+
+    /// Writing a required configuration or state file failed.
+    #[error("failed to write file {path}: {source}")]
+    WriteFile {
+        /// File path that could not be written.
+        path: PathBuf,
+        /// Underlying I/O error.
+        #[source]
+        source: std::io::Error,
+    },
 }
 
 /// Errors returned by IPC client and protocol operations.

@@ -1,6 +1,6 @@
 # PHX-007 - Shared `php.ini` Access & PHP-FPM Reload
 
-- **Status:** `Todo`
+- **Status:** `Done`
 - **Milestone:** Milestone 1 - First End-to-End PHP Site
 
 ## Summary

@@ -1,6 +1,7 @@
 //! Library surface for `phlox` GUI components and sidecar management.
 
 pub mod app;
+pub mod php_ini;
 pub mod project_actions;
 pub mod projects_panel;
 pub mod runtime_downloads;

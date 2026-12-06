@@ -1,9 +1,14 @@
 //! Pure configuration generators for `php-fpm`, Apache `httpd`, and Caddy.
 
 use std::fmt::Write as _;
+use std::fs::OpenOptions;
+use std::io::{ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Map, Value};
+
+use crate::error::CoreError;
+use crate::paths::{ensure_parent_dir, php_ini_path_from_phlox_dir};
 
 /// Default HTTP port served by Caddy.
 pub const DEFAULT_HTTP_PORT: u16 = 80;
@@ -106,6 +111,85 @@ pub struct CaddyConfig {
     pub apache_upstream: String,
     /// Active project routes to expose through Caddy.
     pub routes: Vec<CaddyRouteConfig>,
+}
+
+/// Renders a sensible default shared `php.ini` file for local development with `php_version`.
+///
+/// The generated file is intended to be edited by the user and shared across all projects using
+/// `php_version` (both `php-fpm` and CLI shims).
+pub fn render_default_php_ini(php_version: &str) -> String {
+    let mut out = String::new();
+
+    let _ = writeln!(out, "; Phlox shared php.ini for PHP {php_version}");
+    let _ = writeln!(
+        out,
+        "; Edits apply to all projects using PHP {php_version}."
+    );
+    let _ = writeln!(
+        out,
+        "; Click \"Reload PHP\" in Phlox to apply changes to the running php-fpm pool."
+    );
+    let _ = writeln!(out);
+    let _ = writeln!(out, "[PHP]");
+    let _ = writeln!(out, "memory_limit = 256M");
+    let _ = writeln!(out, "upload_max_filesize = 64M");
+    let _ = writeln!(out, "post_max_size = 64M");
+    let _ = writeln!(out, "max_execution_time = 60");
+    let _ = writeln!(out, "max_input_time = 60");
+    let _ = writeln!(out, "max_input_vars = 3000");
+    let _ = writeln!(out, "display_errors = On");
+    let _ = writeln!(out, "display_startup_errors = On");
+    let _ = writeln!(out, "error_reporting = E_ALL");
+    let _ = writeln!(out, "log_errors = On");
+    let _ = writeln!(out, "date.timezone = UTC");
+
+    out
+}
+
+/// Ensures the shared `php.ini` for `php_version` exists under `phlox_dir`, creating a default
+/// file only when missing so existing user edits are never overwritten.
+///
+/// # Errors
+///
+/// Returns [`CoreError`] if creating parent directories or writing the default `php.ini` fails.
+pub fn ensure_php_ini(phlox_dir: &Path, php_version: &str) -> Result<PathBuf, CoreError> {
+    let path = php_ini_path_from_phlox_dir(phlox_dir, php_version);
+
+    ensure_php_ini_at(&path, php_version)
+}
+
+/// Ensures a `php.ini` file exists at `path`, writing [`render_default_php_ini`] atomically with
+/// `create_new(true)` only when the file does not already exist.
+///
+/// # Errors
+///
+/// Returns [`CoreError`] if creating parent directories or writing the default file fails.
+pub fn ensure_php_ini_at(path: &Path, php_version: &str) -> Result<PathBuf, CoreError> {
+    ensure_parent_dir(path)?;
+
+    match OpenOptions::new().write(true).create_new(true).open(path) {
+        Ok(mut file) => {
+            let defaults = render_default_php_ini(php_version);
+
+            file.write_all(defaults.as_bytes())
+                .map_err(|source| CoreError::WriteFile {
+                    path: path.to_path_buf(),
+                    source,
+                })?;
+
+            file.flush().map_err(|source| CoreError::WriteFile {
+                path: path.to_path_buf(),
+                source,
+            })?;
+
+            Ok(path.to_path_buf())
+        }
+        Err(err) if err.kind() == ErrorKind::AlreadyExists => Ok(path.to_path_buf()),
+        Err(source) => Err(CoreError::WriteFile {
+            path: path.to_path_buf(),
+            source,
+        }),
+    }
 }
 
 /// Renders a foreground `php-fpm` configuration file for one shared PHP version master.
@@ -513,5 +597,32 @@ mod tests {
             project_url("https", "blog.test", 8080, 8443),
             "https://blog.test:8443"
         );
+    }
+
+    #[test]
+    fn provisions_default_php_ini_without_clobbering_user_edits() {
+        let dir = std::env::temp_dir().join(format!("phlox-php-ini-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let created = ensure_php_ini(&dir, "8.4.23").expect("provision default php.ini");
+        assert_eq!(created, dir.join("config/php/8.4.23/php.ini"));
+
+        let initial = std::fs::read_to_string(&created).expect("read default php.ini");
+        assert!(initial.contains("PHP 8.4.23"));
+        assert!(initial.contains("memory_limit = 256M"));
+        assert!(initial.contains("date.timezone = UTC"));
+
+        // Simulate a user editing memory_limit in their editor.
+        let custom = "; custom user config\nmemory_limit = 512M\n";
+        std::fs::write(&created, custom).expect("write user edits");
+
+        // Re-running ensure_php_ini must preserve user edits verbatim.
+        let second = ensure_php_ini(&dir, "8.4.23").expect("ensure existing php.ini");
+        assert_eq!(second, created);
+
+        let after = std::fs::read_to_string(&second).expect("read preserved php.ini");
+        assert_eq!(after, custom);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

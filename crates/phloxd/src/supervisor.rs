@@ -10,11 +10,11 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use phlox_core::{
-    build_caddy_bootstrap_config, build_caddy_config, current_target, httpd_pid_path,
-    php_fpm_pid_path, php_fpm_socket_path, project_url, render_httpd_conf, render_php_fpm_conf,
-    runtime_install_dir, ApacheHttpdConfig, ApacheVhostConfig, CaddyConfig, CaddyRouteConfig,
-    PhpFpmConfig, Project, ProjectRegistry, ProjectRunState, ProjectRuntimeState, RegistryError,
-    RuntimeCatalog, RuntimeKind,
+    build_caddy_bootstrap_config, build_caddy_config, current_target, ensure_php_ini,
+    httpd_pid_path, php_fpm_pid_path, php_fpm_socket_path, project_url, render_httpd_conf,
+    render_php_fpm_conf, runtime_install_dir, ApacheHttpdConfig, ApacheVhostConfig, CaddyConfig,
+    CaddyRouteConfig, CoreError, PhpFpmConfig, PhpReloadStatus, Project, ProjectRegistry,
+    ProjectRunState, ProjectRuntimeState, RegistryError, RuntimeCatalog, RuntimeKind,
 };
 use thiserror::Error;
 
@@ -33,9 +33,16 @@ const READY_POLL_INTERVAL: Duration = Duration::from_millis(25);
 /// TCP connect timeout used during Apache `httpd` readiness probing.
 const TCP_PROBE_TIMEOUT: Duration = Duration::from_millis(100);
 
+/// Short delay after sending `SIGUSR2` to verify `php-fpm` remained alive after reload.
+const RELOAD_SETTLE_DELAY: Duration = Duration::from_millis(50);
+
 /// Errors returned by [`ProcessSupervisor`] lifecycle operations.
 #[derive(Debug, Error)]
 pub enum SupervisorError {
+    /// Core filesystem or path operation failed.
+    #[error(transparent)]
+    Core(#[from] CoreError),
+
     /// Reading the SQLite project registry failed.
     #[error(transparent)]
     Registry(#[from] RegistryError),
@@ -43,6 +50,20 @@ pub enum SupervisorError {
     /// Communicating with Caddy's local Admin API failed.
     #[error(transparent)]
     CaddyApi(#[from] CaddyApiError),
+
+    /// The requested PHP version string was empty or invalid.
+    #[error("invalid PHP version: `{0}`")]
+    InvalidPhpVersion(String),
+
+    /// Delivering a POSIX signal to a managed process failed.
+    #[error("failed to signal {service}: {source}")]
+    Signal {
+        /// Service label (e.g. `"php-fpm 8.4.23"`).
+        service: String,
+        /// Underlying OS error.
+        #[source]
+        source: std::io::Error,
+    },
 
     /// The requested project ID does not exist in SQLite.
     #[error("project with id {0} was not found")]
@@ -244,6 +265,72 @@ impl ProcessSupervisor {
         Ok(self.project_state(&project, ProjectRunState::Running))
     }
 
+    /// Reloads the running `php-fpm` master for `php_version` so edits to its shared `php.ini`
+    /// take effect immediately.
+    ///
+    /// Ensures the shared `php.ini` file exists on disk. If `php-fpm` for `php_version` is not
+    /// currently running, returns a non-error [`PhpReloadStatus`] with `reloaded: false`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SupervisorError`] if `php_version` is empty, provisioning `php.ini` fails,
+    /// delivering `SIGUSR2` fails, or a fallback restart fails.
+    pub fn reload_php(&mut self, php_version: &str) -> Result<PhpReloadStatus, SupervisorError> {
+        let version = php_version.trim();
+
+        if version.is_empty() {
+            return Err(SupervisorError::InvalidPhpVersion(php_version.to_string()));
+        }
+
+        ensure_php_ini(&self.config.phlox_dir, version)?;
+        self.reap_exited_children();
+
+        let service_label = format!("php-fpm {version}");
+        let is_running = self.php_fpm_masters.contains_key(version);
+
+        if !is_running {
+            return Ok(PhpReloadStatus {
+                php_version: version.to_string(),
+                reloaded: false,
+                message: format!(
+                    "PHP {version} is not currently running; php.ini changes will take effect on next start."
+                ),
+            });
+        }
+
+        if let Some(process) = self.php_fpm_masters.get_mut(version) {
+            process
+                .send_sigusr2()
+                .map_err(|source| SupervisorError::Signal {
+                    service: service_label,
+                    source,
+                })?;
+
+            thread::sleep(RELOAD_SETTLE_DELAY);
+
+            if process.is_alive() {
+                return Ok(PhpReloadStatus {
+                    php_version: version.to_string(),
+                    reloaded: true,
+                    message: format!("Reloaded PHP {version} (php-fpm)."),
+                });
+            }
+        }
+
+        // Fallback: if php-fpm exited on SIGUSR2, restart it cleanly so active sites recover.
+        if let Some(stale) = self.php_fpm_masters.remove(version) {
+            stale.stop(DEFAULT_STOP_GRACE_PERIOD);
+        }
+
+        self.ensure_php_fpm(version)?;
+
+        Ok(PhpReloadStatus {
+            php_version: version.to_string(),
+            reloaded: true,
+            message: format!("Restarted PHP {version} (php-fpm) to apply php.ini changes."),
+        })
+    }
+
     /// Cleanly terminates all supervised child processes and removes their sockets and PID files.
     pub fn shutdown_all(&mut self) {
         self.active_projects.clear();
@@ -301,6 +388,7 @@ impl ProcessSupervisor {
         }
 
         let binary = self.resolve_php_fpm_binary(php_version)?;
+        let ini_path = ensure_php_ini(&self.config.phlox_dir, php_version)?;
         let pid_path = php_fpm_pid_path(&run_dir, php_version);
         let log_path = self
             .config
@@ -328,6 +416,8 @@ impl ProcessSupervisor {
             .arg("-F")
             .arg("-y")
             .arg(&conf_path)
+            .arg("-c")
+            .arg(&ini_path)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::inherit())

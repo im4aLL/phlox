@@ -52,7 +52,16 @@ impl ManagedProcess {
 
     /// Sends `SIGTERM` to the child process without blocking.
     pub fn send_sigterm(&self) {
-        send_sigterm_to_pid(self.child.id());
+        let _ = send_signal_to_pid(self.child.id(), libc::SIGTERM);
+    }
+
+    /// Sends `SIGUSR2` to the child process to trigger a graceful reload (e.g. `php-fpm`).
+    ///
+    /// # Errors
+    ///
+    /// Returns an I/O error if the PID cannot be converted or `kill(2)` fails.
+    pub fn send_sigusr2(&self) -> Result<(), std::io::Error> {
+        send_signal_to_pid(self.child.id(), libc::SIGUSR2)
     }
 
     /// Gracefully stops the child process (`SIGTERM` -> wait -> `SIGKILL`) and removes cleanup paths.
@@ -115,14 +124,23 @@ pub fn remove_file_if_exists(path: &Path) {
     }
 }
 
-/// Sends Unix `SIGTERM` to `pid`.
+/// Sends a POSIX `signal` to `pid`.
 #[cfg(unix)]
-fn send_sigterm_to_pid(pid: u32) {
-    if let Ok(raw_pid) = libc::pid_t::try_from(pid) {
-        // SAFETY: `libc::kill` with a positive PID and `SIGTERM` is a standard POSIX syscall.
-        unsafe {
-            let _ = libc::kill(raw_pid, libc::SIGTERM);
-        }
+fn send_signal_to_pid(pid: u32, signal: libc::c_int) -> Result<(), std::io::Error> {
+    let raw_pid = libc::pid_t::try_from(pid).map_err(|_| {
+        std::io::Error::new(
+            ErrorKind::InvalidInput,
+            format!("process ID {pid} exceeds pid_t range"),
+        )
+    })?;
+
+    // SAFETY: `libc::kill` with a positive PID and valid POSIX signal number is safe.
+    let rc = unsafe { libc::kill(raw_pid, signal) };
+
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
     }
 }
 
