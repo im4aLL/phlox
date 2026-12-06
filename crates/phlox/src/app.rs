@@ -7,10 +7,14 @@ use eframe::egui;
 use phlox_core::DaemonStatus;
 
 use crate::projects_panel::ProjectsPanel;
+use crate::runtime_downloads::RuntimeDownloadController;
 use crate::sidecar::SidecarDaemon;
 
 /// Interval between automatic daemon status refreshes in the GUI.
 const STATUS_POLL_INTERVAL: Duration = Duration::from_secs(1);
+
+/// Fast repaint interval while one or more runtime downloads are actively progressing.
+const DOWNLOAD_REPAINT_INTERVAL: Duration = Duration::from_millis(50);
 
 /// Active daemon connection state displayed by [`PhloxApp`].
 enum DaemonState {
@@ -31,6 +35,7 @@ enum DaemonState {
 pub struct PhloxApp {
     state: DaemonState,
     projects: ProjectsPanel,
+    runtime_downloads: RuntimeDownloadController,
     last_poll: Instant,
 }
 
@@ -44,6 +49,7 @@ impl PhloxApp {
                 last_error: None,
             },
             projects: ProjectsPanel::open_default(),
+            runtime_downloads: RuntimeDownloadController::open_default(),
             last_poll: Instant::now(),
         }
     }
@@ -53,6 +59,7 @@ impl PhloxApp {
         Self {
             state: DaemonState::StartupFailed { socket_path, error },
             projects: ProjectsPanel::open_default(),
+            runtime_downloads: RuntimeDownloadController::open_default(),
             last_poll: Instant::now(),
         }
     }
@@ -148,7 +155,13 @@ impl eframe::App for PhloxApp {
             self.refresh_status();
         }
 
-        ctx.request_repaint_after(STATUS_POLL_INTERVAL);
+        let has_active_downloads = self.runtime_downloads.poll();
+
+        if has_active_downloads {
+            ctx.request_repaint_after(DOWNLOAD_REPAINT_INTERVAL);
+        } else {
+            ctx.request_repaint_after(STATUS_POLL_INTERVAL);
+        }
 
         self.render_top_bar(ctx);
 
@@ -179,7 +192,8 @@ impl eframe::App for PhloxApp {
                 } => {}
             }
 
-            self.projects.show(ctx, ui);
+            self.runtime_downloads.render_section(ui);
+            self.projects.show(ctx, ui, &mut self.runtime_downloads);
         });
     }
 

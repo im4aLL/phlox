@@ -12,11 +12,17 @@ pub const PHLOX_SOCKET_ENV: &str = "PHLOX_SOCKET_PATH";
 /// Environment variable that overrides the default SQLite project registry database path.
 pub const PHLOX_DB_ENV: &str = "PHLOX_DB_PATH";
 
+/// Environment variable that overrides the default extracted runtimes root directory.
+pub const PHLOX_RUNTIMES_ENV: &str = "PHLOX_RUNTIMES_DIR";
+
 /// Default Phlox application directory name under the user's home directory.
 pub const PHLOX_DIR_NAME: &str = ".phlox";
 
 /// Subdirectory under `~/.phlox` for runtime sockets and PID files.
 pub const RUN_DIR_NAME: &str = "run";
+
+/// Subdirectory under `~/.phlox` for extracted runtime binaries (`~/.phlox/runtimes`).
+pub const RUNTIMES_DIR_NAME: &str = "runtimes";
 
 /// Default filename for the `phloxd` Unix domain socket.
 pub const DAEMON_SOCKET_FILE_NAME: &str = "phloxd.sock";
@@ -39,6 +45,16 @@ pub fn socket_path_from_home(home: &Path) -> PathBuf {
 /// Resolves the default SQLite database path (`<home>/.phlox/phlox.db`) from a home path.
 pub fn db_path_from_home(home: &Path) -> PathBuf {
     phlox_dir_from_home(home).join(DB_FILE_NAME)
+}
+
+/// Resolves the default runtimes root directory (`<home>/.phlox/runtimes`) from a home path.
+pub fn runtimes_dir_from_home(home: &Path) -> PathBuf {
+    phlox_dir_from_home(home).join(RUNTIMES_DIR_NAME)
+}
+
+/// Returns the installation directory `<runtimes_root>/<runtime>/<version>` for a runtime version.
+pub fn runtime_install_dir(runtimes_root: &Path, runtime: &str, version: &str) -> PathBuf {
+    runtimes_root.join(runtime).join(version)
 }
 
 /// Returns the default Phlox data directory (`~/.phlox`) using the `HOME` environment variable.
@@ -72,6 +88,54 @@ pub fn default_db_path() -> Result<PathBuf, CoreError> {
     let home = read_home_dir()?;
 
     Ok(db_path_from_home(&home))
+}
+
+/// Returns the default extracted runtimes root directory (`~/.phlox/runtimes`).
+///
+/// # Errors
+///
+/// Returns [`CoreError::MissingHomeDir`] if `HOME` is unset or empty.
+pub fn default_runtimes_dir() -> Result<PathBuf, CoreError> {
+    let home = read_home_dir()?;
+
+    Ok(runtimes_dir_from_home(&home))
+}
+
+/// Resolves the effective runtimes root directory with precedence:
+/// 1. Explicit path (`explicit`), if provided.
+/// 2. `PHLOX_RUNTIMES_DIR` environment variable, if set and non-empty.
+/// 3. Default path (`~/.phlox/runtimes`).
+///
+/// # Errors
+///
+/// Returns [`CoreError::MissingHomeDir`] if neither an explicit path nor `PHLOX_RUNTIMES_DIR`
+/// is provided and `HOME` is unset.
+pub fn resolve_runtimes_dir(explicit: Option<PathBuf>) -> Result<PathBuf, CoreError> {
+    let env_override = std::env::var_os(PHLOX_RUNTIMES_ENV);
+
+    resolve_runtimes_dir_with_env(explicit, env_override)
+}
+
+/// Pure helper that resolves the runtimes directory using explicit input and an injected env value.
+///
+/// # Errors
+///
+/// Returns [`CoreError::MissingHomeDir`] if falling back to the default path and `HOME` is unset.
+pub fn resolve_runtimes_dir_with_env(
+    explicit: Option<PathBuf>,
+    env_override: Option<OsString>,
+) -> Result<PathBuf, CoreError> {
+    if let Some(path) = explicit {
+        return Ok(path);
+    }
+
+    if let Some(raw_env) = env_override {
+        if !raw_env.is_empty() {
+            return Ok(PathBuf::from(raw_env));
+        }
+    }
+
+    default_runtimes_dir()
 }
 
 /// Resolves the effective SQLite database path with precedence:
@@ -198,6 +262,32 @@ mod tests {
             db_path_from_home(home),
             PathBuf::from("/tmp/phlox-test-home/.phlox/phlox.db")
         );
+        assert_eq!(
+            runtimes_dir_from_home(home),
+            PathBuf::from("/tmp/phlox-test-home/.phlox/runtimes")
+        );
+        assert_eq!(
+            runtime_install_dir(Path::new("/tmp/phlox-test-home/.phlox/runtimes"), "php", "8.4.23"),
+            PathBuf::from("/tmp/phlox-test-home/.phlox/runtimes/php/8.4.23")
+        );
+    }
+
+    #[test]
+    fn resolves_runtimes_dir_precedence() {
+        let explicit = Some(PathBuf::from("/tmp/explicit-runtimes"));
+        let env_val = Some(OsString::from("/tmp/env-runtimes"));
+
+        assert_eq!(
+            resolve_runtimes_dir_with_env(explicit, env_val.clone()).expect("explicit wins"),
+            PathBuf::from("/tmp/explicit-runtimes")
+        );
+        assert_eq!(
+            resolve_runtimes_dir_with_env(None, env_val).expect("env wins"),
+            PathBuf::from("/tmp/env-runtimes")
+        );
+        assert!(resolve_runtimes_dir_with_env(None, Some(OsString::new()))
+            .expect("empty env falls back")
+            .ends_with(".phlox/runtimes"));
     }
 
     #[test]

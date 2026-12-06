@@ -2,4 +2,5 @@
 
 pub mod app;
 pub mod projects_panel;
+pub mod runtime_downloads;
 pub mod sidecar;

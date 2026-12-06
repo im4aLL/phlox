@@ -1,6 +1,6 @@
 # PHX-005 - On-Demand Runtime Downloader & Checksum Verification
 
-- **Status:** `Todo`
+- **Status:** `Done`
 - **Milestone:** Milestone 1 - First End-to-End PHP Site
 
 ## Summary

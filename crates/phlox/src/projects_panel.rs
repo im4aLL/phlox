@@ -5,8 +5,10 @@ use std::path::{Path, PathBuf};
 use eframe::egui;
 use phlox_core::{
     default_project_name, detect_public_subfolder, NewProject, Project, ProjectRegistry,
-    RegistryError, UpdateProject,
+    RegistryError, RuntimeKind, UpdateProject,
 };
+
+use crate::runtime_downloads::RuntimeDownloadController;
 
 /// Whether the project editor modal is creating a new project or editing an existing one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -165,7 +167,12 @@ impl ProjectsPanel {
     }
 
     /// Renders the project list, Add/Edit dialog, and Remove confirmation dialog.
-    pub fn show(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+    pub fn show(
+        &mut self,
+        ctx: &egui::Context,
+        ui: &mut egui::Ui,
+        downloads: &mut RuntimeDownloadController,
+    ) {
         ui.horizontal(|ui| {
             ui.heading("Projects");
 
@@ -203,13 +210,17 @@ impl ProjectsPanel {
             ui.add_space(6.0);
         }
 
-        self.render_project_list(ui);
-        self.render_form_modal(ctx);
+        self.render_project_list(ui, downloads);
+        self.render_form_modal(ctx, downloads);
         self.render_remove_confirmation(ctx);
     }
 
     /// Renders either the empty state or the scrollable list of registered project cards.
-    fn render_project_list(&mut self, ui: &mut egui::Ui) {
+    fn render_project_list(
+        &mut self,
+        ui: &mut egui::Ui,
+        downloads: &mut RuntimeDownloadController,
+    ) {
         if self.projects.is_empty() {
             egui::Frame::group(ui.style()).show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -226,6 +237,7 @@ impl ProjectsPanel {
 
         let mut edit_target: Option<Project> = None;
         let mut remove_target: Option<Project> = None;
+        let mut install_php_version: Option<String> = None;
 
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -238,6 +250,26 @@ impl ProjectsPanel {
                             ui.strong(&project.name);
                             ui.label(format!("({})", project.domain));
                             ui.label(format!("PHP {}", project.php_version));
+
+                            if downloads.is_installed(RuntimeKind::Php, &project.php_version) {
+                                ui.colored_label(
+                                    egui::Color32::from_rgb(46, 160, 67),
+                                    "Installed",
+                                );
+                            } else if downloads
+                                .is_downloading(RuntimeKind::Php, &project.php_version)
+                            {
+                                let phase_text = downloads
+                                    .progress(RuntimeKind::Php, &project.php_version)
+                                    .map(|p| p.phase.label())
+                                    .unwrap_or("Downloading");
+                                ui.colored_label(
+                                    egui::Color32::from_rgb(56, 139, 253),
+                                    phase_text,
+                                );
+                            } else if ui.small_button("Install PHP").clicked() {
+                                install_php_version = Some(project.php_version.clone());
+                            }
 
                             if !project.root_exists() {
                                 ui.colored_label(
@@ -275,6 +307,10 @@ impl ProjectsPanel {
                 }
             });
 
+        if let Some(version) = install_php_version {
+            downloads.start_install(RuntimeKind::Php, version);
+        }
+
         if let Some(project) = edit_target {
             self.form = Some(ProjectFormState::from_project(&project));
             self.banner_message = None;
@@ -287,7 +323,11 @@ impl ProjectsPanel {
     }
 
     /// Renders the Add / Edit Project modal window when a form is active.
-    fn render_form_modal(&mut self, ctx: &egui::Context) {
+    fn render_form_modal(
+        &mut self,
+        ctx: &egui::Context,
+        downloads: &mut RuntimeDownloadController,
+    ) {
         let Some(mode) = self.form.as_ref().map(|form| form.mode) else {
             return;
         };
@@ -359,15 +399,30 @@ impl ProjectsPanel {
                         ui.end_row();
 
                         ui.label("PHP Version:");
+                        let selected_label = if downloads
+                            .is_installed(RuntimeKind::Php, &form.php_version)
+                        {
+                            format!("{} (installed)", form.php_version)
+                        } else {
+                            format!("{} (will download)", form.php_version)
+                        };
+
                         egui::ComboBox::from_id_salt("project_php_version_combo")
-                            .selected_text(&form.php_version)
-                            .width(160.0)
+                            .selected_text(selected_label)
+                            .width(210.0)
                             .show_ui(ui, |ui| {
                                 for version in &php_versions {
+                                    let option_label =
+                                        if downloads.is_installed(RuntimeKind::Php, version) {
+                                            format!("{version} (installed)")
+                                        } else {
+                                            format!("{version} (will download)")
+                                        };
+
                                     ui.selectable_value(
                                         &mut form.php_version,
                                         version.clone(),
-                                        version,
+                                        option_label,
                                     );
                                 }
                             });
@@ -400,7 +455,7 @@ impl ProjectsPanel {
             });
 
         if should_submit {
-            self.submit_active_form();
+            self.submit_active_form(downloads);
         } else if should_cancel || !is_open {
             self.form = None;
         }
@@ -445,8 +500,9 @@ impl ProjectsPanel {
         }
     }
 
-    /// Persists the currently active add/edit form into SQLite and reloads the project list.
-    fn submit_active_form(&mut self) {
+    /// Persists the currently active add/edit form into SQLite and ensures the selected PHP version
+    /// is queued for download if it is not yet installed locally.
+    fn submit_active_form(&mut self, downloads: &mut RuntimeDownloadController) {
         let Some(form) = self.form.clone() else {
             return;
         };
@@ -483,6 +539,7 @@ impl ProjectsPanel {
                     FormMode::Edit { .. } => "Updated",
                 };
 
+                downloads.ensure_installed(RuntimeKind::Php, &saved.php_version);
                 self.form = None;
                 self.banner_message = Some(format!("{verb} project \"{}\".", saved.name));
                 self.reload();
@@ -579,13 +636,14 @@ mod tests {
 
         let registry = ProjectRegistry::open_in_memory().expect("open in-memory registry");
         let mut panel = ProjectsPanel::from_registry(registry);
+        let mut downloads = RuntimeDownloadController::with_error("test offline".to_string());
         let php_ver = panel.available_php_versions[0].clone();
 
         // Add via form.
         let mut add_form = ProjectFormState::new_add(php_ver.clone());
         add_form.apply_selected_folder(&project_dir);
         panel.form = Some(add_form);
-        panel.submit_active_form();
+        panel.submit_active_form(&mut downloads);
 
         assert!(panel.form.is_none());
         assert_eq!(panel.projects.len(), 1);
@@ -595,7 +653,7 @@ mod tests {
         let mut edit_form = ProjectFormState::from_project(&panel.projects[0]);
         edit_form.name = "My Shop".to_string();
         panel.form = Some(edit_form);
-        panel.submit_active_form();
+        panel.submit_active_form(&mut downloads);
 
         assert_eq!(panel.projects[0].name, "My Shop");
 

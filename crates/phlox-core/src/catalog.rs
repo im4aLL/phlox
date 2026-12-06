@@ -1,12 +1,71 @@
 //! Runtime feed catalog parsing and target-platform version lookup.
 
 use std::collections::BTreeMap;
+use std::fmt;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 /// Embedded copy of `feeds/catalog.json` compiled into `phlox-core`.
 const EMBEDDED_CATALOG_JSON: &str = include_str!("../../../feeds/catalog.json");
+
+/// Supported Phlox runtime types managed by the on-demand downloader.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RuntimeKind {
+    /// PHP runtime (`static-php-cli` bulk CLI + PHP-FPM binaries).
+    Php,
+    /// Caddy reverse proxy binary.
+    Caddy,
+    /// Relocatable Apache `httpd` binary and modules.
+    Httpd,
+}
+
+impl RuntimeKind {
+    /// Returns the canonical lowercase directory and catalog key for this runtime.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Php => "php",
+            Self::Caddy => "caddy",
+            Self::Httpd => "httpd",
+        }
+    }
+
+    /// Returns a human-readable display name for UI labels.
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Php => "PHP",
+            Self::Caddy => "Caddy",
+            Self::Httpd => "Apache httpd",
+        }
+    }
+}
+
+impl fmt::Display for RuntimeKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Supported archive and standalone artifact formats referenced in `feeds/catalog.json`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ArchiveFormat {
+    /// Gzip-compressed POSIX tar archive (`.tar.gz`).
+    #[serde(rename = "tar.gz")]
+    TarGz,
+    /// XZ-compressed POSIX tar archive (`.tar.xz`).
+    #[serde(rename = "tar.xz")]
+    TarXz,
+    /// ZIP archive (`.zip`).
+    #[serde(rename = "zip")]
+    Zip,
+    /// Standalone PHP archive file (`.phar`).
+    #[serde(rename = "phar")]
+    Phar,
+    /// Standalone raw file (e.g. single PHP script).
+    #[serde(rename = "php")]
+    RawFile,
+}
 
 /// Errors returned while loading or querying the runtime catalog.
 #[derive(Debug, Error)]
@@ -23,6 +82,17 @@ pub enum CatalogError {
     /// Deserializing the JSON runtime catalog failed.
     #[error("failed to parse runtime catalog JSON: {0}")]
     Parse(#[from] serde_json::Error),
+
+    /// The requested runtime version is unavailable for the given platform target.
+    #[error("runtime {runtime} version {version} is not available for target {target}")]
+    UnavailableRuntime {
+        /// Runtime identifier.
+        runtime: RuntimeKind,
+        /// Requested version string.
+        version: String,
+        /// Target platform identifier.
+        target: String,
+    },
 }
 
 /// Parsed Phlox runtime catalog from `feeds/catalog.json`.
@@ -41,11 +111,21 @@ pub struct RuntimeCatalog {
 pub struct CatalogRuntimes {
     /// PHP CLI and PHP-FPM feed metadata and version matrix.
     pub php: PhpCatalog,
+    /// Caddy reverse proxy feed metadata and version matrix.
+    pub caddy: StandardRuntimeCatalog,
+    /// Relocatable Apache `httpd` feed metadata and version matrix.
+    pub httpd: StandardRuntimeCatalog,
 }
 
 /// PHP runtime feed definition in `feeds/catalog.json`.
 #[derive(Debug, Clone, Deserialize)]
 pub struct PhpCatalog {
+    /// Default archive format for PHP tarballs.
+    #[serde(default = "default_tar_gz")]
+    pub archive_format: ArchiveFormat,
+    /// Number of leading path components to strip during extraction.
+    #[serde(default)]
+    pub strip_components: usize,
     /// Available PHP versions keyed by version string (e.g. `"8.4.23"`).
     pub versions: BTreeMap<String, PhpVersionTargets>,
 }
@@ -54,9 +134,103 @@ pub struct PhpCatalog {
 #[derive(Debug, Clone, Deserialize)]
 pub struct PhpVersionTargets {
     /// Available `php` CLI builds keyed by target identifier.
-    pub cli: BTreeMap<String, serde_json::Value>,
+    pub cli: BTreeMap<String, CatalogArtifact>,
     /// Available `php-fpm` builds keyed by target identifier.
-    pub fpm: BTreeMap<String, serde_json::Value>,
+    pub fpm: BTreeMap<String, CatalogArtifact>,
+}
+
+/// Standard target-matrix runtime feed definition (used by Caddy and Apache `httpd`).
+#[derive(Debug, Clone, Deserialize)]
+pub struct StandardRuntimeCatalog {
+    /// Default archive format for this runtime's tarballs.
+    #[serde(default = "default_tar_gz")]
+    pub archive_format: ArchiveFormat,
+    /// Number of leading path components to strip during extraction.
+    #[serde(default)]
+    pub strip_components: usize,
+    /// Available versions keyed by version string.
+    pub versions: BTreeMap<String, StandardVersionTargets>,
+}
+
+/// Target map for a single version of a standard runtime (Caddy, Apache `httpd`).
+#[derive(Debug, Clone, Deserialize)]
+pub struct StandardVersionTargets {
+    /// Target artifacts keyed by platform target identifier.
+    pub targets: BTreeMap<String, CatalogArtifact>,
+}
+
+/// Single downloadable archive or binary entry inside `feeds/catalog.json`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct CatalogArtifact {
+    /// Direct download URL for the artifact.
+    pub url: String,
+    /// Optional pinned lowercase hex SHA-256 checksum.
+    #[serde(default)]
+    pub sha256: Option<String>,
+    /// Optional upstream URL serving a SHA-256 checksum sidecar file.
+    #[serde(default)]
+    pub sha256_url: Option<String>,
+    /// Optional archive format override for this specific target.
+    #[serde(default)]
+    pub archive_format: Option<ArchiveFormat>,
+    /// Optional `strip_components` override for this specific target.
+    #[serde(default)]
+    pub strip_components: Option<usize>,
+    /// Optional relative path to the primary binary inside the extracted directory.
+    #[serde(default)]
+    pub binary: Option<String>,
+    /// Optional map of named binaries inside the extracted directory.
+    #[serde(default)]
+    pub binaries: Option<BTreeMap<String, String>>,
+}
+
+/// Concrete download artifact resolved from [`RuntimeCatalog`] for a single download step.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DownloadArtifact {
+    /// Human-readable label for progress reporting (e.g. `"php-cli"`, `"php-fpm"`, `"caddy"`).
+    pub label: String,
+    /// HTTP(S) URL to download.
+    pub url: String,
+    /// Optional pinned SHA-256 hex digest from the catalog.
+    pub sha256: Option<String>,
+    /// Optional upstream SHA-256 sidecar URL to fetch and parse if `sha256` is absent.
+    pub sha256_url: Option<String>,
+    /// Archive format to use when extracting this artifact.
+    pub archive_format: ArchiveFormat,
+    /// Number of leading path components to strip during extraction.
+    pub strip_components: usize,
+    /// Relative paths of binaries expected to exist after extraction.
+    pub expected_binaries: Vec<String>,
+}
+
+/// Resolved installation plan for a runtime version on a specific platform target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuntimeDownloadPlan {
+    /// Runtime being installed.
+    pub runtime: RuntimeKind,
+    /// Version string being installed.
+    pub version: String,
+    /// Target platform identifier (e.g. `"macos-aarch64"`).
+    pub target: String,
+    /// Ordered list of artifacts to download, verify, and extract into the same install root.
+    pub artifacts: Vec<DownloadArtifact>,
+}
+
+impl RuntimeDownloadPlan {
+    /// Returns all unique expected relative binary paths across all artifacts in this plan.
+    pub fn expected_binaries(&self) -> Vec<String> {
+        let mut binaries = Vec::new();
+
+        for artifact in &self.artifacts {
+            for binary in &artifact.expected_binaries {
+                if !binaries.contains(binary) {
+                    binaries.push(binary.clone());
+                }
+            }
+        }
+
+        binaries
+    }
 }
 
 impl RuntimeCatalog {
@@ -80,27 +254,60 @@ impl RuntimeCatalog {
         Ok(catalog)
     }
 
+    /// Returns available versions for `runtime` on `target`, sorted from newest to oldest.
+    pub fn available_versions(&self, runtime: RuntimeKind, target: &str) -> Vec<String> {
+        let mut versions: Vec<String> = match runtime {
+            RuntimeKind::Php => self
+                .runtimes
+                .php
+                .versions
+                .iter()
+                .filter(|(_version, entry)| {
+                    entry.cli.contains_key(target) && entry.fpm.contains_key(target)
+                })
+                .map(|(version, _entry)| version.clone())
+                .collect(),
+            RuntimeKind::Caddy => self
+                .runtimes
+                .caddy
+                .versions
+                .iter()
+                .filter(|(_version, entry)| entry.targets.contains_key(target))
+                .map(|(version, _entry)| version.clone())
+                .collect(),
+            RuntimeKind::Httpd => self
+                .runtimes
+                .httpd
+                .versions
+                .iter()
+                .filter(|(_version, entry)| entry.targets.contains_key(target))
+                .map(|(version, _entry)| version.clone())
+                .collect(),
+        };
+
+        sort_versions_descending(&mut versions);
+
+        versions
+    }
+
+    /// Returns available versions for `runtime` on the current host OS and architecture.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CatalogError::UnsupportedPlatform`] if the current OS/arch is unsupported.
+    pub fn available_versions_for_current_target(
+        &self,
+        runtime: RuntimeKind,
+    ) -> Result<Vec<String>, CatalogError> {
+        let target = current_target()?;
+
+        Ok(self.available_versions(runtime, target))
+    }
+
     /// Returns PHP versions available for `target` (having both `cli` and `fpm` builds),
     /// sorted from newest to oldest.
     pub fn available_php_versions(&self, target: &str) -> Vec<String> {
-        let mut versions: Vec<String> = self
-            .runtimes
-            .php
-            .versions
-            .iter()
-            .filter(|(_version, entry)| {
-                entry.cli.contains_key(target) && entry.fpm.contains_key(target)
-            })
-            .map(|(version, _entry)| version.clone())
-            .collect();
-
-        versions.sort_by(|left, right| {
-            parse_version_key(right)
-                .cmp(&parse_version_key(left))
-                .then_with(|| right.cmp(left))
-        });
-
-        versions
+        self.available_versions(RuntimeKind::Php, target)
     }
 
     /// Returns PHP versions available for the current host OS and CPU architecture,
@@ -110,15 +317,109 @@ impl RuntimeCatalog {
     ///
     /// Returns [`CatalogError::UnsupportedPlatform`] if the current OS/arch is unsupported.
     pub fn available_php_versions_for_current_target(&self) -> Result<Vec<String>, CatalogError> {
-        let target = current_target()?;
-
-        Ok(self.available_php_versions(target))
+        self.available_versions_for_current_target(RuntimeKind::Php)
     }
 
     /// Returns `true` if `version` has both `cli` and `fpm` builds available for `target`.
     pub fn is_php_version_available(&self, version: &str, target: &str) -> bool {
         self.runtimes.php.versions.get(version).is_some_and(|entry| {
             entry.cli.contains_key(target) && entry.fpm.contains_key(target)
+        })
+    }
+
+    /// Resolves the ordered [`RuntimeDownloadPlan`] for `(runtime, version, target)`.
+    ///
+    /// For [`RuntimeKind::Php`], the plan includes both `cli` and `fpm` artifacts.
+    /// For [`RuntimeKind::Caddy`] and [`RuntimeKind::Httpd`], the plan contains the single
+    /// platform archive artifact.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CatalogError::UnavailableRuntime`] if the version or target is absent.
+    pub fn resolve_download_plan(
+        &self,
+        runtime: RuntimeKind,
+        version: &str,
+        target: &str,
+    ) -> Result<RuntimeDownloadPlan, CatalogError> {
+        let artifacts = match runtime {
+            RuntimeKind::Php => {
+                let entry = self.runtimes.php.versions.get(version).ok_or_else(|| {
+                    CatalogError::UnavailableRuntime {
+                        runtime,
+                        version: version.to_string(),
+                        target: target.to_string(),
+                    }
+                })?;
+
+                let cli = entry.cli.get(target).ok_or_else(|| {
+                    CatalogError::UnavailableRuntime {
+                        runtime,
+                        version: version.to_string(),
+                        target: target.to_string(),
+                    }
+                })?;
+
+                let fpm = entry.fpm.get(target).ok_or_else(|| {
+                    CatalogError::UnavailableRuntime {
+                        runtime,
+                        version: version.to_string(),
+                        target: target.to_string(),
+                    }
+                })?;
+
+                vec![
+                    build_download_artifact(
+                        "php-cli",
+                        cli,
+                        self.runtimes.php.archive_format,
+                        self.runtimes.php.strip_components,
+                    ),
+                    build_download_artifact(
+                        "php-fpm",
+                        fpm,
+                        self.runtimes.php.archive_format,
+                        self.runtimes.php.strip_components,
+                    ),
+                ]
+            }
+            RuntimeKind::Caddy => {
+                let artifact = resolve_standard_artifact(
+                    &self.runtimes.caddy,
+                    runtime,
+                    version,
+                    target,
+                )?;
+
+                vec![build_download_artifact(
+                    "caddy",
+                    artifact,
+                    self.runtimes.caddy.archive_format,
+                    self.runtimes.caddy.strip_components,
+                )]
+            }
+            RuntimeKind::Httpd => {
+                let artifact = resolve_standard_artifact(
+                    &self.runtimes.httpd,
+                    runtime,
+                    version,
+                    target,
+                )?;
+
+                vec![build_download_artifact(
+                    "httpd",
+                    artifact,
+                    self.runtimes.httpd.archive_format,
+                    self.runtimes.httpd.strip_components,
+                )]
+            }
+        };
+
+        Ok(RuntimeDownloadPlan {
+            runtime,
+            version: version.to_string(),
+            target: target.to_string(),
+            artifacts,
         })
     }
 }
@@ -151,6 +452,76 @@ pub fn target_from_os_arch(os: &str, arch: &str) -> Result<&'static str, Catalog
     }
 }
 
+/// Default serde helper returning [`ArchiveFormat::TarGz`].
+fn default_tar_gz() -> ArchiveFormat {
+    ArchiveFormat::TarGz
+}
+
+/// Looks up a target artifact in a [`StandardRuntimeCatalog`].
+fn resolve_standard_artifact<'a>(
+    catalog: &'a StandardRuntimeCatalog,
+    runtime: RuntimeKind,
+    version: &str,
+    target: &str,
+) -> Result<&'a CatalogArtifact, CatalogError> {
+    let entry = catalog.versions.get(version).ok_or_else(|| {
+        CatalogError::UnavailableRuntime {
+            runtime,
+            version: version.to_string(),
+            target: target.to_string(),
+        }
+    })?;
+
+    entry.targets.get(target).ok_or_else(|| {
+        CatalogError::UnavailableRuntime {
+            runtime,
+            version: version.to_string(),
+            target: target.to_string(),
+        }
+    })
+}
+
+/// Converts a raw [`CatalogArtifact`] into a resolved [`DownloadArtifact`].
+fn build_download_artifact(
+    label: &str,
+    artifact: &CatalogArtifact,
+    default_format: ArchiveFormat,
+    default_strip_components: usize,
+) -> DownloadArtifact {
+    let mut expected_binaries = Vec::new();
+
+    if let Some(binary) = &artifact.binary {
+        expected_binaries.push(binary.clone());
+    }
+
+    if let Some(binaries) = &artifact.binaries {
+        for path in binaries.values() {
+            if !expected_binaries.contains(path) {
+                expected_binaries.push(path.clone());
+            }
+        }
+    }
+
+    DownloadArtifact {
+        label: label.to_string(),
+        url: artifact.url.clone(),
+        sha256: artifact.sha256.clone(),
+        sha256_url: artifact.sha256_url.clone(),
+        archive_format: artifact.archive_format.unwrap_or(default_format),
+        strip_components: artifact.strip_components.unwrap_or(default_strip_components),
+        expected_binaries,
+    }
+}
+
+/// Sorts dotted version strings in descending semantic-like numeric order.
+fn sort_versions_descending(versions: &mut [String]) {
+    versions.sort_by(|left, right| {
+        parse_version_key(right)
+            .cmp(&parse_version_key(left))
+            .then_with(|| right.cmp(left))
+    });
+}
+
 /// Parses a dotted numeric version string into a comparable vector of numeric segments.
 fn parse_version_key(version: &str) -> Vec<u32> {
     version
@@ -178,6 +549,40 @@ mod tests {
             assert!(catalog.is_php_version_available("8.4.23", target));
             assert!(!catalog.is_php_version_available("5.6.0", target));
         }
+    }
+
+    #[test]
+    fn resolves_php_caddy_and_httpd_download_plans() {
+        let catalog = RuntimeCatalog::embedded().expect("parse embedded catalog");
+
+        let php_plan = catalog
+            .resolve_download_plan(RuntimeKind::Php, "8.4.23", "macos-aarch64")
+            .expect("resolve php plan");
+        assert_eq!(php_plan.artifacts.len(), 2);
+        assert_eq!(php_plan.artifacts[0].label, "php-cli");
+        assert_eq!(php_plan.artifacts[1].label, "php-fpm");
+        assert!(php_plan.artifacts[0].sha256.is_some());
+        assert!(php_plan.artifacts[1].sha256.is_some());
+        assert_eq!(php_plan.expected_binaries(), vec!["php", "php-fpm"]);
+
+        let caddy_plan = catalog
+            .resolve_download_plan(RuntimeKind::Caddy, "2.11.9", "macos-aarch64")
+            .expect("resolve caddy plan");
+        assert_eq!(caddy_plan.artifacts.len(), 1);
+        assert_eq!(caddy_plan.artifacts[0].label, "caddy");
+        assert_eq!(caddy_plan.expected_binaries(), vec!["caddy"]);
+
+        let httpd_plan = catalog
+            .resolve_download_plan(RuntimeKind::Httpd, "2.4.43", "macos-aarch64")
+            .expect("resolve httpd plan");
+        assert_eq!(httpd_plan.artifacts.len(), 1);
+        assert_eq!(httpd_plan.artifacts[0].label, "httpd");
+        assert_eq!(httpd_plan.expected_binaries(), vec!["bin/httpd"]);
+
+        // LocalWP httpd is not published for linux-aarch64.
+        assert!(catalog
+            .resolve_download_plan(RuntimeKind::Httpd, "2.4.43", "linux-aarch64")
+            .is_err());
     }
 
     #[test]

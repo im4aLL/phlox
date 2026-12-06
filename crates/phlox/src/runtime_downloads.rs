@@ -1,0 +1,475 @@
+//! Background runtime download orchestration and live `egui` progress rendering.
+
+use std::collections::BTreeMap;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::Arc;
+use std::thread;
+
+use eframe::egui;
+use phlox_core::{
+    current_target, ChecksumPolicy, DownloadPhase, DownloadProgress, RuntimeKind, RuntimeManager,
+};
+
+/// State of a single runtime download job tracked by [`RuntimeDownloadController`].
+struct DownloadJob {
+    latest: DownloadProgress,
+    rx: Option<Receiver<DownloadProgress>>,
+}
+
+/// Manages asynchronous runtime installations and renders live download/extraction progress in `egui`.
+pub struct RuntimeDownloadController {
+    manager: Option<Arc<RuntimeManager>>,
+    target: Option<String>,
+    init_error: Option<String>,
+    jobs: BTreeMap<(RuntimeKind, String), DownloadJob>,
+}
+
+impl RuntimeDownloadController {
+    /// Initializes [`RuntimeDownloadController`] with the default `~/.phlox/runtimes` root.
+    ///
+    /// Uses [`ChecksumPolicy::VerifyIfPresent`] so all pinned catalog hashes and upstream
+    /// checksum sidecars are strictly verified while allowing unpinned catalog entries during v1.
+    pub fn open_default() -> Self {
+        let target = match current_target() {
+            Ok(target) => target.to_string(),
+            Err(err) => return Self::with_error(err.to_string()),
+        };
+
+        match RuntimeManager::open_default() {
+            Ok(manager) => Self::from_manager(
+                manager.with_checksum_policy(ChecksumPolicy::VerifyIfPresent),
+                target,
+            ),
+            Err(err) => Self::with_error(err.to_string()),
+        }
+    }
+
+    /// Initializes [`RuntimeDownloadController`] with an injected [`RuntimeManager`] and target.
+    pub fn from_manager(manager: RuntimeManager, target: String) -> Self {
+        Self {
+            manager: Some(Arc::new(manager)),
+            target: Some(target),
+            init_error: None,
+            jobs: BTreeMap::new(),
+        }
+    }
+
+    /// Initializes [`RuntimeDownloadController`] in an error state when runtime setup failed.
+    pub fn with_error(error: String) -> Self {
+        Self {
+            manager: None,
+            target: None,
+            init_error: Some(error),
+            jobs: BTreeMap::new(),
+        }
+    }
+
+    /// Drains pending progress events from all active background downloads.
+    ///
+    /// Returns `true` if at least one download is still running so the UI can repaint smoothly.
+    pub fn poll(&mut self) -> bool {
+        let mut any_active = false;
+
+        for job in self.jobs.values_mut() {
+            let Some(rx) = &job.rx else {
+                continue;
+            };
+
+            let mut disconnected = false;
+
+            loop {
+                match rx.try_recv() {
+                    Ok(progress) => {
+                        let is_terminal = matches!(
+                            progress.phase,
+                            DownloadPhase::Ready | DownloadPhase::Failed
+                        );
+                        job.latest = progress;
+
+                        if is_terminal {
+                            disconnected = true;
+                            break;
+                        }
+                    }
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => {
+                        disconnected = true;
+                        break;
+                    }
+                }
+            }
+
+            if disconnected {
+                job.rx = None;
+            } else {
+                any_active = true;
+            }
+        }
+
+        any_active
+    }
+
+    /// Returns `true` if `(runtime, version)` is already installed on disk for the current target.
+    pub fn is_installed(&self, runtime: RuntimeKind, version: &str) -> bool {
+        let (Some(manager), Some(target)) = (&self.manager, &self.target) else {
+            return false;
+        };
+
+        manager.is_installed(runtime, version, target)
+    }
+
+    /// Returns `true` if `(runtime, version)` currently has an active background download job.
+    pub fn is_downloading(&self, runtime: RuntimeKind, version: &str) -> bool {
+        self.jobs
+            .get(&(runtime, version.to_string()))
+            .is_some_and(|job| job.rx.is_some())
+    }
+
+    /// Returns the latest [`DownloadProgress`] for `(runtime, version)`, if tracked.
+    pub fn progress(&self, runtime: RuntimeKind, version: &str) -> Option<&DownloadProgress> {
+        self.jobs
+            .get(&(runtime, version.to_string()))
+            .map(|job| &job.latest)
+    }
+
+    /// Returns the newest catalog version available for `runtime` on the current host target.
+    pub fn latest_available_version(&self, runtime: RuntimeKind) -> Option<String> {
+        let (Some(manager), Some(target)) = (&self.manager, &self.target) else {
+            return None;
+        };
+
+        manager
+            .catalog()
+            .available_versions(runtime, target)
+            .into_iter()
+            .next()
+    }
+
+    /// Starts downloading `(runtime, version)` if it is not already installed or downloading.
+    pub fn ensure_installed(&mut self, runtime: RuntimeKind, version: &str) {
+        if self.is_installed(runtime, version) || self.is_downloading(runtime, version) {
+            return;
+        }
+
+        self.start_install(runtime, version.to_string());
+    }
+
+    /// Spawns a background thread to download, verify, and extract `(runtime, version)`.
+    pub fn start_install(&mut self, runtime: RuntimeKind, version: String) {
+        let (Some(manager), Some(target)) = (&self.manager, &self.target) else {
+            return;
+        };
+
+        let key = (runtime, version.clone());
+
+        if self.jobs.get(&key).is_some_and(|job| job.rx.is_some()) {
+            return;
+        }
+
+        let initial = DownloadProgress {
+            runtime,
+            version: version.clone(),
+            artifact_label: runtime.as_str().to_string(),
+            artifact_index: 1,
+            artifact_count: 1,
+            phase: DownloadPhase::Downloading,
+            bytes_downloaded: 0,
+            total_bytes: None,
+            message: Some("Starting download...".to_string()),
+        };
+
+        let (tx, rx) = mpsc::channel();
+        let manager = Arc::clone(manager);
+        let target = target.clone();
+
+        thread::spawn(move || {
+            let result = manager.install(runtime, &version, &target, |progress| {
+                let _ = tx.send(progress);
+            });
+
+            if let Err(err) = result {
+                let _ = tx.send(DownloadProgress {
+                    runtime,
+                    version,
+                    artifact_label: runtime.as_str().to_string(),
+                    artifact_index: 1,
+                    artifact_count: 1,
+                    phase: DownloadPhase::Failed,
+                    bytes_downloaded: 0,
+                    total_bytes: None,
+                    message: Some(err.to_string()),
+                });
+            }
+        });
+
+        self.jobs.insert(
+            key,
+            DownloadJob {
+                latest: initial,
+                rx: Some(rx),
+            },
+        );
+    }
+
+    /// Renders core runtime status (Caddy, Apache `httpd`) and any active/recent download progress bars.
+    pub fn render_section(&mut self, ui: &mut egui::Ui) {
+        if let Some(err) = &self.init_error {
+            ui.colored_label(
+                egui::Color32::from_rgb(218, 54, 51),
+                format!("Runtime manager unavailable: {err}"),
+            );
+            ui.add_space(6.0);
+            return;
+        }
+
+        self.render_core_runtimes_bar(ui);
+        self.render_active_jobs(ui);
+    }
+
+    /// Renders compact install status and one-click install buttons for Caddy and Apache `httpd`.
+    fn render_core_runtimes_bar(&mut self, ui: &mut egui::Ui) {
+        let mut install_request: Option<(RuntimeKind, String)> = None;
+
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.strong("Core Runtimes:");
+
+                for kind in [RuntimeKind::Caddy, RuntimeKind::Httpd] {
+                    ui.separator();
+
+                    let Some(version) = self.latest_available_version(kind) else {
+                        ui.small(format!("{}: unavailable on this target", kind.display_name()));
+                        continue;
+                    };
+
+                    ui.label(format!("{} {}", kind.display_name(), version));
+
+                    if self.is_installed(kind, &version) {
+                        ui.colored_label(egui::Color32::from_rgb(46, 160, 67), "Installed");
+                    } else if let Some(progress) = self.progress(kind, &version) {
+                        if self.is_downloading(kind, &version) {
+                            ui.colored_label(
+                                egui::Color32::from_rgb(56, 139, 253),
+                                progress.phase.label(),
+                            );
+                        } else if ui.small_button("Retry").clicked() {
+                            install_request = Some((kind, version));
+                        }
+                    } else if ui.small_button("Install").clicked() {
+                        install_request = Some((kind, version));
+                    }
+                }
+            });
+        });
+
+        ui.add_space(6.0);
+
+        if let Some((kind, version)) = install_request {
+            self.start_install(kind, version);
+        }
+    }
+
+    /// Renders progress cards for every active, completed, or failed runtime installation job.
+    fn render_active_jobs(&mut self, ui: &mut egui::Ui) {
+        if self.jobs.is_empty() {
+            return;
+        }
+
+        let mut dismiss_keys: Vec<(RuntimeKind, String)> = Vec::new();
+        let mut retry_keys: Vec<(RuntimeKind, String)> = Vec::new();
+
+        for (key, job) in &self.jobs {
+            let progress = &job.latest;
+
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+
+                ui.horizontal(|ui| {
+                    ui.strong(format!(
+                        "{} {}",
+                        progress.runtime.display_name(),
+                        progress.version
+                    ));
+
+                    if progress.artifact_count > 1 {
+                        ui.small(format!(
+                            "({} {}/{})",
+                            progress.artifact_label,
+                            progress.artifact_index,
+                            progress.artifact_count
+                        ));
+                    }
+
+                    let phase_color = match progress.phase {
+                        DownloadPhase::Ready => egui::Color32::from_rgb(46, 160, 67),
+                        DownloadPhase::Failed => egui::Color32::from_rgb(218, 54, 51),
+                        _ => egui::Color32::from_rgb(56, 139, 253),
+                    };
+
+                    ui.colored_label(phase_color, progress.phase.label());
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if matches!(progress.phase, DownloadPhase::Ready | DownloadPhase::Failed)
+                            && ui.small_button("Dismiss").clicked()
+                        {
+                            dismiss_keys.push(key.clone());
+                        }
+
+                        if progress.phase == DownloadPhase::Failed
+                            && ui.small_button("Retry").clicked()
+                        {
+                            retry_keys.push(key.clone());
+                        }
+                    });
+                });
+
+                match progress.phase {
+                    DownloadPhase::Downloading => {
+                        let (fraction, text) = match progress.total_bytes {
+                            Some(total) if total > 0 => {
+                                let ratio = (progress.bytes_downloaded as f32 / total as f32)
+                                    .clamp(0.0, 1.0);
+                                (
+                                    ratio,
+                                    format!(
+                                        "{} / {} ({:.0}%)",
+                                        format_bytes(progress.bytes_downloaded),
+                                        format_bytes(total),
+                                        ratio * 100.0
+                                    ),
+                                )
+                            }
+                            _ => (
+                                0.0,
+                                format!("{} downloaded", format_bytes(progress.bytes_downloaded)),
+                            ),
+                        };
+
+                        ui.add(
+                            egui::ProgressBar::new(fraction)
+                                .text(text)
+                                .animate(progress.total_bytes.is_none()),
+                        );
+                    }
+                    DownloadPhase::Verifying | DownloadPhase::Extracting => {
+                        ui.add(
+                            egui::ProgressBar::new(1.0)
+                                .text(progress.phase.label())
+                                .animate(true),
+                        );
+                    }
+                    DownloadPhase::Ready => {
+                        if let Some(msg) = &progress.message {
+                            ui.small(msg);
+                        }
+                    }
+                    DownloadPhase::Failed => {
+                        if let Some(msg) = &progress.message {
+                            ui.colored_label(egui::Color32::from_rgb(218, 54, 51), msg);
+                        }
+                    }
+                }
+            });
+
+            ui.add_space(4.0);
+        }
+
+        for key in dismiss_keys {
+            self.jobs.remove(&key);
+        }
+
+        for (kind, version) in retry_keys {
+            self.start_install(kind, version);
+        }
+    }
+}
+
+/// Formats a byte count into a compact human-readable string (`B`, `KB`, `MB`, `GB`).
+pub fn format_bytes(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = KB * 1024.0;
+    const GB: f64 = MB * 1024.0;
+
+    let value = bytes as f64;
+
+    if value >= GB {
+        return format!("{:.2} GB", value / GB);
+    }
+
+    if value >= MB {
+        return format!("{:.1} MB", value / MB);
+    }
+
+    if value >= KB {
+        return format!("{:.1} KB", value / KB);
+    }
+
+    format!("{bytes} B")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{Duration, Instant};
+
+    use phlox_core::RuntimeCatalog;
+
+    use super::*;
+
+    static CTRL_TEST_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+    /// Creates a unique temp runtimes root for download controller unit tests.
+    fn temp_runtimes_root(label: &str) -> PathBuf {
+        let id = CTRL_TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "phlox-gui-dl-test-{}-{}-{label}",
+            std::process::id(),
+            id
+        ));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    #[test]
+    fn formats_byte_sizes_human_readably() {
+        assert_eq!(format_bytes(512), "512 B");
+        assert_eq!(format_bytes(2048), "2.0 KB");
+        assert_eq!(format_bytes(5 * 1024 * 1024), "5.0 MB");
+        assert_eq!(format_bytes(2 * 1024 * 1024 * 1024), "2.00 GB");
+    }
+
+    #[test]
+    fn background_install_reports_ready_for_preinstalled_and_failed_for_unknown() {
+        let root = temp_runtimes_root("controller");
+        let caddy_dir = root.join("caddy/2.11.9");
+        fs::create_dir_all(&caddy_dir).expect("create fake caddy dir");
+        fs::write(caddy_dir.join("caddy"), b"fake-caddy").expect("write fake caddy");
+
+        let catalog = RuntimeCatalog::embedded().expect("embedded catalog");
+        let manager = RuntimeManager::new(root.clone(), catalog);
+        let mut controller =
+            RuntimeDownloadController::from_manager(manager, "macos-aarch64".to_string());
+
+        assert!(controller.is_installed(RuntimeKind::Caddy, "2.11.9"));
+        assert!(!controller.is_installed(RuntimeKind::Php, "8.4.23"));
+
+        // Trigger install for an unavailable version to verify Failed channel handling.
+        controller.start_install(RuntimeKind::Php, "0.0.0".to_string());
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while controller.poll() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+
+        let progress = controller
+            .progress(RuntimeKind::Php, "0.0.0")
+            .expect("progress tracked");
+        assert_eq!(progress.phase, DownloadPhase::Failed);
+        assert!(!controller.is_downloading(RuntimeKind::Php, "0.0.0"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+}
