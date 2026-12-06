@@ -1,0 +1,369 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Phlox - Native local PHP for macOS and Linux</title>
+  <meta name="description" content="Phlox runs any PHP version from 5.x to 8.x locally on macOS and Linux using native OS processes, without Docker or containers.">
+  <link rel="icon" type="image/png" href="./assets/phlox.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Mono:wght@400;500&family=Host+Grotesk:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body id="top">
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="#top" aria-label="Phlox home">
+        <img class="brand-mark" src="./assets/phlox.png" width="28" height="28" alt="">
+        <span class="brand-name">Phlox</span>
+      </a>
+      <nav class="site-nav" aria-label="Primary">
+        <a class="nav-link" href="#comparison">Compare</a>
+        <a class="nav-link" href="#architecture">Architecture</a>
+        <a class="nav-link" href="#screens">Screens</a>
+        <a class="nav-link" href="#packages">Packages</a>
+        <a class="btn btn--nav" href="https://github.com/im4aLL/phlox" target="_blank" rel="noopener">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero" aria-labelledby="hero-heading">
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <h1 id="hero-heading">Native PHP without the containers.</h1>
+          <p class="lead">Run any PHP version from 5.x to 8.x locally on macOS and Linux.</p>
+          <div class="hero-actions">
+            <a class="btn btn--primary" href="https://github.com/im4aLL/phlox/releases" target="_blank" rel="noopener">Download Phlox</a>
+            <a class="btn" href="#architecture">Inspect architecture</a>
+          </div>
+          <p class="hero-meta">macOS .dmg, Linux .AppImage, .deb and .rpm. Windows build is planned and will be released soon.</p>
+        </div>
+
+        <figure class="screen-frame hero-screen" data-kind="product">
+          <img
+            src="./screenshots/projects.png"
+            width="2464"
+            height="1664"
+            alt="Phlox desktop app showing the Projects screen with php-phlox on PHP 8.5.8, MySQL 8.4.13.1, wildcard .test DNS, and trusted local HTTPS"
+            fetchpriority="high"
+          >
+        </figure>
+      </div>
+    </section>
+
+    <section class="section section--diff" id="comparison" aria-labelledby="diff-heading">
+      <div class="container">
+        <div class="section-head section-head--split">
+          <h2 id="diff-heading">Native processes replace container stacks.</h2>
+          <p class="lead">Keep legacy and current client sites isolated on one machine without virtual disks.</p>
+        </div>
+
+        <div class="diff-panel">
+          <div class="diff-header">
+            <span class="diff-col-label">Layer</span>
+            <span class="diff-col-label">Container workflow</span>
+            <span class="diff-col-label diff-col-label--phlox">Phlox native stack</span>
+          </div>
+
+          <div class="diff-row">
+            <div class="diff-name">Runtime isolation</div>
+            <div class="diff-cell diff-cell--before">
+              <span>Per-project Dockerfiles, image rebuilds, and virtualized file sync.</span>
+            </div>
+            <div class="diff-cell diff-cell--after">
+              <span>Native PHP-FPM, Apache, and Caddy processes supervised by phloxd.</span>
+            </div>
+          </div>
+
+          <div class="diff-row">
+            <div class="diff-name">Local HTTPS</div>
+            <div class="diff-cell diff-cell--before">
+              <span>Manual hosts edits, port conflicts, and untrusted local certificates.</span>
+            </div>
+            <div class="diff-cell diff-cell--after">
+              <span>Built-in wildcard *.test DNS and trusted local CA certificates.</span>
+            </div>
+          </div>
+
+          <div class="diff-row">
+            <div class="diff-name">Terminal shims</div>
+            <div class="diff-cell diff-cell--before">
+              <span>Wrapping php and composer inside container exec commands.</span>
+            </div>
+            <div class="diff-cell diff-cell--after">
+              <span>Project-aware phlox-shim binaries resolve each project runtime.</span>
+            </div>
+          </div>
+
+          <div class="diff-row">
+            <div class="diff-name">Databases</div>
+            <div class="diff-cell diff-cell--before">
+              <span>Shared container volumes and manual port mapping per client.</span>
+            </div>
+            <div class="diff-cell diff-cell--after">
+              <span>Isolated SQLite, MySQL, MariaDB, or PostgreSQL with web UI.</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section--map" id="architecture" aria-labelledby="arch-heading">
+      <div class="container">
+        <div class="section-head">
+          <h2 id="arch-heading">One daemon supervises every project.</h2>
+          <p class="lead">Select any layer in the native request path to inspect its role and local endpoints.</p>
+        </div>
+
+        <div class="arch-shell">
+          <div class="arch-map" role="region" aria-label="Phlox native architecture diagram">
+            <div class="arch-tier">
+              <button class="arch-node" type="button" data-node="dns" aria-pressed="false">
+                <span class="arch-node-title">Wildcard DNS</span>
+                <span class="measured">127.0.0.1:53535</span>
+              </button>
+              <div class="arch-connector" aria-hidden="true"></div>
+              <button class="arch-node" type="button" data-node="proxy" aria-pressed="false">
+                <span class="arch-node-title">Caddy &amp; Apache</span>
+                <span class="measured">80 / 443 / 2019</span>
+              </button>
+            </div>
+
+            <div class="arch-spine" aria-hidden="true"></div>
+
+            <div class="arch-tier arch-tier--center">
+              <button class="arch-node arch-node--lead is-active" type="button" data-node="daemon" aria-pressed="true">
+                <span class="arch-node-title">phloxd Supervisor</span>
+                <span class="measured">Local IPC + crash recovery</span>
+              </button>
+            </div>
+
+            <div class="arch-spine" aria-hidden="true"></div>
+
+            <div class="arch-tier arch-tier--three">
+              <button class="arch-node" type="button" data-node="php" aria-pressed="false">
+                <span class="arch-node-title">PHP-FPM</span>
+                <span class="measured">PHP 5.x - 8.x</span>
+              </button>
+              <button class="arch-node" type="button" data-node="db" aria-pressed="false">
+                <span class="arch-node-title">Databases</span>
+                <span class="measured">SQLite / SQL</span>
+              </button>
+              <button class="arch-node arch-node--human" type="button" data-node="shim" aria-pressed="false">
+                <span class="arch-node-title">CLI Shims</span>
+                <span class="measured">~/.phlox/bin</span>
+              </button>
+            </div>
+          </div>
+
+          <aside class="arch-inspector" aria-live="polite">
+            <h3 id="inspector-title">phloxd Supervisor</h3>
+            <p id="inspector-summary">Background daemon supervising isolated PHP-FPM, Apache httpd, and Caddy processes with automatic crash recovery.</p>
+            <dl class="spec-dl" id="inspector-specs">
+              <div class="spec-item">
+                <dt>Process</dt>
+                <dd class="measured">phloxd (native OS)</dd>
+              </div>
+              <div class="spec-item">
+                <dt>Control</dt>
+                <dd class="measured">Local IPC socket</dd>
+              </div>
+              <div class="spec-item">
+                <dt>Manages</dt>
+                <dd class="measured">PHP-FPM, Caddy, Apache</dd>
+              </div>
+              <div class="spec-item">
+                <dt>Logs</dt>
+                <dd class="measured">~/.phlox/logs/services/</dd>
+              </div>
+            </dl>
+          </aside>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section--screens" id="screens" aria-labelledby="screens-heading">
+      <div class="container">
+        <div class="section-head">
+          <h2 id="screens-heading">Four views across every machine.</h2>
+          <p class="lead">Manage sites, switch PHP versions, read live logs, and diagnose local trust in one desktop app.</p>
+        </div>
+
+        <div class="tour-layout">
+          <div class="tour-rail" role="tablist" aria-label="Phlox desktop views" aria-orientation="vertical">
+            <button class="tour-tab" type="button" role="tab" id="tab-projects" aria-controls="panel-projects" aria-selected="true">
+              <span class="tour-tab-title">Projects</span>
+              <span class="tour-tab-note">Start sites, HTTPS trust, phpMyAdmin</span>
+            </button>
+            <button class="tour-tab" type="button" role="tab" id="tab-runtimes" aria-controls="panel-runtimes" aria-selected="false" tabindex="-1">
+              <span class="tour-tab-title">Runtimes</span>
+              <span class="tour-tab-note">PHP 5.x to 8.x, custom URLs, php.ini</span>
+            </button>
+            <button class="tour-tab" type="button" role="tab" id="tab-logs" aria-controls="panel-logs" aria-selected="false" tabindex="-1">
+              <span class="tour-tab-title">Logs</span>
+              <span class="tour-tab-note">PHP errors and live service output</span>
+            </button>
+            <button class="tour-tab" type="button" role="tab" id="tab-doctor" aria-controls="panel-doctor" aria-selected="false" tabindex="-1">
+              <span class="tour-tab-title">Doctor</span>
+              <span class="tour-tab-note">Ports, DNS, CA trust, and PATH shims</span>
+            </button>
+          </div>
+
+          <div class="tour-panels">
+            <div class="tour-panel" role="tabpanel" id="panel-projects" aria-labelledby="tab-projects">
+              <figure class="screen-frame" data-kind="product">
+                <img src="./screenshots/projects.png" width="2464" height="1664" alt="Phlox Projects screen listing php-phlox with Start, phpMyAdmin, and Adminer controls" loading="lazy">
+              </figure>
+              <div class="tour-caption">
+                <p>Start isolated sites, check DNS and CA trust, and open phpMyAdmin or Adminer.</p>
+                <span class="measured">https://php-phlox.test, PHP 8.5.8</span>
+              </div>
+            </div>
+
+            <div class="tour-panel" role="tabpanel" id="panel-runtimes" aria-labelledby="tab-runtimes">
+              <figure class="screen-frame" data-kind="product">
+                <img src="./screenshots/runtimes.png" width="2464" height="1664" alt="Phlox Runtimes screen showing installed PHP runtimes alongside available versions and custom PHP URL support" loading="lazy">
+              </figure>
+              <div class="tour-caption">
+                <p>Install PHP 5.x to 8.x, add custom PHP URLs, edit php.ini, and inspect disk usage.</p>
+                <span class="measured">7 installed, 1.15 GB, macos-aarch64</span>
+              </div>
+            </div>
+
+            <div class="tour-panel" role="tabpanel" id="panel-logs" aria-labelledby="tab-logs">
+              <figure class="screen-frame" data-kind="product">
+                <img src="./screenshots/logs.png" width="2464" height="1664" alt="Phlox Logs screen inspecting structured Caddy reverse proxy logs with auto-refresh and copy controls" loading="lazy">
+              </figure>
+              <div class="tour-caption">
+                <p>Stream per-project PHP error logs alongside phloxd, Caddy, Apache, and MySQL logs.</p>
+                <span class="measured">Auto-refresh, Copy, Reveal</span>
+              </div>
+            </div>
+
+            <div class="tour-panel" role="tabpanel" id="panel-doctor" aria-labelledby="tab-doctor">
+              <figure class="screen-frame" data-kind="product">
+                <img src="./screenshots/doctor.png" width="2464" height="1664" alt="Phlox Doctor screen reporting port availability, wildcard DNS, local CA trust, and PATH shim checks" loading="lazy">
+              </figure>
+              <div class="tour-caption">
+                <p>Check ports, wildcard DNS, OS and Firefox CA trust, PATH shims, and daemon health.</p>
+                <span class="measured">Ports 80, 443, 2019</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section--packages" id="packages" aria-labelledby="packages-heading">
+      <div class="container">
+        <div class="section-head">
+          <h2 id="packages-heading">Packages and supported stack.</h2>
+          <p class="lead">Prebuilt installers for macOS and Linux today, with a Windows build planned and releasing soon.</p>
+        </div>
+
+        <table class="spec-table">
+          <thead>
+            <tr>
+              <th scope="col">Component</th>
+              <th scope="col">Targets &amp; versions</th>
+              <th scope="col">Format</th>
+              <th scope="col">Details</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td data-label="Component" class="spec-table-name">macOS</td>
+              <td data-label="Targets & versions" class="measured">aarch64, x86_64</td>
+              <td data-label="Format" class="measured">.dmg</td>
+              <td data-label="Details">Desktop app, menu bar, tray, Keychain CA trust</td>
+            </tr>
+            <tr>
+              <td data-label="Component" class="spec-table-name">Linux</td>
+              <td data-label="Targets & versions" class="measured">x86_64, aarch64</td>
+              <td data-label="Format" class="measured">.AppImage, .deb, .rpm</td>
+              <td data-label="Details">Desktop app, system tray, local CA trust</td>
+            </tr>
+            <tr>
+              <td data-label="Component" class="spec-table-name">Windows</td>
+              <td data-label="Targets & versions" class="measured">Planned</td>
+              <td data-label="Format" class="measured">Releasing soon</td>
+              <td data-label="Details">Native desktop build and CLI shims on the roadmap</td>
+            </tr>
+            <tr>
+              <td data-label="Component" class="spec-table-name">PHP runtimes</td>
+              <td data-label="Targets & versions" class="measured">5.x - 8.x</td>
+              <td data-label="Format" class="measured">PHP-FPM + custom URL</td>
+              <td data-label="Details">Per-project version pinning and shared php.ini editor</td>
+            </tr>
+            <tr>
+              <td data-label="Component" class="spec-table-name">Databases</td>
+              <td data-label="Targets & versions" class="measured">SQLite, MySQL, MariaDB, PG</td>
+              <td data-label="Format" class="measured">Isolated data dirs</td>
+              <td data-label="Details">Connection details, phpMyAdmin and Adminer</td>
+            </tr>
+            <tr>
+              <td data-label="Component" class="spec-table-name">CLI shims</td>
+              <td data-label="Targets & versions" class="measured">php, composer</td>
+              <td data-label="Format" class="measured">~/.phlox/bin</td>
+              <td data-label="Details">Resolves the active project runtime in any shell</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="section section--close" id="download" aria-labelledby="download-heading">
+      <div class="container close-grid">
+        <div class="close-copy">
+          <h2 id="download-heading">Run every client site natively.</h2>
+          <p class="lead">Download v1.0.0 for macOS and Linux. Windows support is planned and releasing soon.</p>
+          <div class="hero-actions">
+            <a class="btn btn--primary" href="https://github.com/im4aLL/phlox/releases" target="_blank" rel="noopener">Download v1.0.0</a>
+            <a class="btn" href="https://github.com/im4aLL/phlox" target="_blank" rel="noopener">View on GitHub</a>
+          </div>
+          <div class="code-box">
+            <pre><code id="build-cmd">cd ~/sites/client-project
+php -v
+composer install</code></pre>
+            <button class="btn btn--copy" type="button" id="copy-cmd">Copy</button>
+          </div>
+        </div>
+
+        <figure class="screen-frame" data-kind="product">
+          <img
+            src="./screenshots/doctor.png"
+            width="2464"
+            height="1664"
+            alt="Phlox Doctor diagnostics confirming healthy ports, wildcard .test DNS, local CA trust, and CLI shims"
+            loading="lazy"
+          >
+        </figure>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-mast">
+      <div class="footer-brand">
+        <img class="footer-mark" src="./assets/phlox.png" width="36" height="36" alt="">
+        <span class="footer-wordmark">Phlox</span>
+      </div>
+      <div class="footer-bar">
+        <nav class="footer-links" aria-label="Footer">
+          <a href="https://github.com/im4aLL/phlox/releases" target="_blank" rel="noopener">Releases</a>
+          <a href="https://github.com/im4aLL/phlox" target="_blank" rel="noopener">GitHub</a>
+          <a href="https://github.com/im4aLL/phlox/blob/main/docs/packaging-and-release.md" target="_blank" rel="noopener">Packaging Guide</a>
+          <a href="https://github.com/im4aLL/phlox/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a>
+        </nav>
+        <p class="footer-meta">Native local PHP environment for macOS and Linux. Windows build coming soon.</p>
+      </div>
+    </div>
+  </footer>
+
+  <script src="./app.js" defer></script>
+</body>
+</html>
