@@ -1,0 +1,142 @@
+//! Child process supervision primitives (graceful `SIGTERM`, `SIGKILL` fallback, cleanup).
+
+use std::fs;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::process::{Child, ExitStatus};
+use std::thread;
+use std::time::{Duration, Instant};
+
+/// Poll interval used while waiting for a child process to terminate.
+const STOP_POLL_INTERVAL: Duration = Duration::from_millis(20);
+
+/// Default grace period after `SIGTERM` before escalating to `SIGKILL`.
+pub const DEFAULT_STOP_GRACE_PERIOD: Duration = Duration::from_secs(2);
+
+/// Owns a supervised native child process and any socket/PID files to clean up on stop.
+pub struct ManagedProcess {
+    label: String,
+    child: Child,
+    cleanup_paths: Vec<PathBuf>,
+}
+
+impl ManagedProcess {
+    /// Wraps a freshly spawned `child` process with its display `label` and `cleanup_paths`.
+    pub fn new(label: impl Into<String>, child: Child, cleanup_paths: Vec<PathBuf>) -> Self {
+        Self {
+            label: label.into(),
+            child,
+            cleanup_paths,
+        }
+    }
+
+    /// Returns the OS process ID of the supervised child.
+    pub fn id(&self) -> u32 {
+        self.child.id()
+    }
+
+    /// Returns the descriptive label of this process (e.g. `"php-fpm 8.4.23"`).
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+
+    /// Returns `true` if the child process is still running (has not exited yet).
+    pub fn is_alive(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+
+    /// Checks whether the child has already exited without blocking.
+    pub fn try_wait(&mut self) -> Result<Option<ExitStatus>, std::io::Error> {
+        self.child.try_wait()
+    }
+
+    /// Sends `SIGTERM` to the child process without blocking.
+    pub fn send_sigterm(&self) {
+        send_sigterm_to_pid(self.child.id());
+    }
+
+    /// Gracefully stops the child process (`SIGTERM` -> wait -> `SIGKILL`) and removes cleanup paths.
+    pub fn stop(mut self, grace_period: Duration) {
+        if self.is_alive() {
+            self.send_sigterm();
+
+            if !wait_for_exit(&mut self.child, grace_period) {
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+            }
+        }
+
+        cleanup_files(&self.cleanup_paths);
+    }
+
+    /// Waits for exit until `deadline`, escalating to `SIGKILL` if still running, then cleans up files.
+    pub fn finish_stop_by(mut self, deadline: Instant) {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+
+        if self.is_alive() && !wait_for_exit(&mut self.child, remaining) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+
+        cleanup_files(&self.cleanup_paths);
+    }
+}
+
+/// Sends `SIGTERM` to all `processes` in parallel, waits within a shared `grace_period`, and cleans up.
+pub fn stop_all_processes(processes: Vec<ManagedProcess>, grace_period: Duration) {
+    if processes.is_empty() {
+        return;
+    }
+
+    for process in &processes {
+        process.send_sigterm();
+    }
+
+    let deadline = Instant::now() + grace_period;
+
+    for process in processes {
+        process.finish_stop_by(deadline);
+    }
+}
+
+/// Removes a list of socket or PID files, ignoring files that no longer exist.
+pub fn cleanup_files(paths: &[PathBuf]) {
+    for path in paths {
+        remove_file_if_exists(path);
+    }
+}
+
+/// Removes a single file if it exists, ignoring `NotFound`.
+pub fn remove_file_if_exists(path: &Path) {
+    if let Err(err) = fs::remove_file(path) {
+        if err.kind() != ErrorKind::NotFound {
+            eprintln!("phloxd: failed to remove {}: {err}", path.display());
+        }
+    }
+}
+
+/// Sends Unix `SIGTERM` to `pid`.
+#[cfg(unix)]
+fn send_sigterm_to_pid(pid: u32) {
+    if let Ok(raw_pid) = libc::pid_t::try_from(pid) {
+        // SAFETY: `libc::kill` with a positive PID and `SIGTERM` is a standard POSIX syscall.
+        unsafe {
+            let _ = libc::kill(raw_pid, libc::SIGTERM);
+        }
+    }
+}
+
+/// Polls `child.try_wait()` until the child exits or `timeout` elapses.
+fn wait_for_exit(child: &mut Child, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+
+    while Instant::now() < deadline {
+        match child.try_wait() {
+            Ok(Some(_)) => return true,
+            Ok(None) => thread::sleep(STOP_POLL_INTERVAL),
+            Err(_) => return true,
+        }
+    }
+
+    matches!(child.try_wait(), Ok(Some(_)))
+}

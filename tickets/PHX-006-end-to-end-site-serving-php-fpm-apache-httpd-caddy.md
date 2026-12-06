@@ -1,6 +1,6 @@
 # PHX-006 - End-to-End Site Serving (`php-fpm` + Apache `httpd` + Caddy)
 
-- **Status:** `Todo`
+- **Status:** `Done`
 - **Milestone:** Milestone 1 - First End-to-End PHP Site
 
 ## Summary

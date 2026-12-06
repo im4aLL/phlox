@@ -4,10 +4,11 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui;
 use phlox_core::{
-    default_project_name, detect_public_subfolder, NewProject, Project, ProjectRegistry,
+    default_project_name, detect_public_subfolder, IpcClient, NewProject, Project, ProjectRegistry,
     RegistryError, RuntimeKind, UpdateProject,
 };
 
+use crate::project_actions::{ProjectActionKind, ProjectLifecycleController};
 use crate::runtime_downloads::RuntimeDownloadController;
 
 /// Whether the project editor modal is creating a new project or editing an existing one.
@@ -172,6 +173,8 @@ impl ProjectsPanel {
         ctx: &egui::Context,
         ui: &mut egui::Ui,
         downloads: &mut RuntimeDownloadController,
+        lifecycle: &mut ProjectLifecycleController,
+        ipc_client: Option<&IpcClient>,
     ) {
         ui.horizontal(|ui| {
             ui.heading("Projects");
@@ -205,14 +208,22 @@ impl ProjectsPanel {
             ui.add_space(6.0);
         }
 
+        if let Some(err) = lifecycle.last_error() {
+            ui.colored_label(egui::Color32::from_rgb(218, 54, 51), err);
+            ui.add_space(6.0);
+        } else if let Some(notice) = lifecycle.last_notice() {
+            ui.colored_label(egui::Color32::from_rgb(46, 160, 67), notice);
+            ui.add_space(6.0);
+        }
+
         if let Some(message) = &self.banner_message {
             ui.colored_label(egui::Color32::from_rgb(46, 160, 67), message);
             ui.add_space(6.0);
         }
 
-        self.render_project_list(ui, downloads);
+        self.render_project_list(ui, downloads, lifecycle, ipc_client);
         self.render_form_modal(ctx, downloads);
-        self.render_remove_confirmation(ctx);
+        self.render_remove_confirmation(ctx, lifecycle, ipc_client);
     }
 
     /// Renders either the empty state or the scrollable list of registered project cards.
@@ -220,6 +231,8 @@ impl ProjectsPanel {
         &mut self,
         ui: &mut egui::Ui,
         downloads: &mut RuntimeDownloadController,
+        lifecycle: &mut ProjectLifecycleController,
+        ipc_client: Option<&IpcClient>,
     ) {
         if self.projects.is_empty() {
             egui::Frame::group(ui.style()).show(ui, |ui| {
@@ -238,15 +251,36 @@ impl ProjectsPanel {
         let mut edit_target: Option<Project> = None;
         let mut remove_target: Option<Project> = None;
         let mut install_php_version: Option<String> = None;
+        let mut lifecycle_request: Option<(i64, String, ProjectActionKind)> = None;
 
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 for project in &self.projects {
+                    let is_running = lifecycle.is_running(project.id);
+                    let pending_action = lifecycle.pending_action(project.id);
+
                     egui::Frame::group(ui.style()).show(ui, |ui| {
                         ui.set_width(ui.available_width());
 
                         ui.horizontal(|ui| {
+                            if let Some(action) = pending_action {
+                                ui.colored_label(
+                                    egui::Color32::from_rgb(56, 139, 253),
+                                    action.in_progress_label(),
+                                );
+                            } else if is_running {
+                                ui.colored_label(
+                                    egui::Color32::from_rgb(46, 160, 67),
+                                    "Running",
+                                );
+                            } else {
+                                ui.colored_label(
+                                    egui::Color32::from_rgb(139, 148, 158),
+                                    "Stopped",
+                                );
+                            }
+
                             ui.strong(&project.name);
                             ui.label(format!("({})", project.domain));
                             ui.label(format!("PHP {}", project.php_version));
@@ -288,6 +322,46 @@ impl ProjectsPanel {
                                     if ui.button("Edit").clicked() {
                                         edit_target = Some(project.clone());
                                     }
+
+                                    let can_control =
+                                        ipc_client.is_some() && pending_action.is_none();
+
+                                    if is_running {
+                                        if ui
+                                            .add_enabled(can_control, egui::Button::new("Restart"))
+                                            .clicked()
+                                        {
+                                            lifecycle_request = Some((
+                                                project.id,
+                                                project.name.clone(),
+                                                ProjectActionKind::Restart,
+                                            ));
+                                        }
+
+                                        if ui
+                                            .add_enabled(can_control, egui::Button::new("Stop"))
+                                            .clicked()
+                                        {
+                                            lifecycle_request = Some((
+                                                project.id,
+                                                project.name.clone(),
+                                                ProjectActionKind::Stop,
+                                            ));
+                                        }
+                                    } else {
+                                        let can_start = can_control && project.root_exists();
+
+                                        if ui
+                                            .add_enabled(can_start, egui::Button::new("Start"))
+                                            .clicked()
+                                        {
+                                            lifecycle_request = Some((
+                                                project.id,
+                                                project.name.clone(),
+                                                ProjectActionKind::Start,
+                                            ));
+                                        }
+                                    }
                                 },
                             );
                         });
@@ -300,12 +374,23 @@ impl ProjectsPanel {
                             None => "Document Root: (project root)".to_string(),
                         };
 
-                        ui.small(doc_root_label);
+                        if let Some(runtime_state) = lifecycle.runtime_state(project.id) {
+                            ui.small(format!("{doc_root_label} | URL: {}", runtime_state.url));
+                        } else {
+                            ui.small(doc_root_label);
+                        }
                     });
 
                     ui.add_space(6.0);
                 }
             });
+
+        if let (Some(client), Some((project_id, project_name, action))) =
+            (ipc_client, lifecycle_request)
+        {
+            lifecycle.dispatch(client.clone(), project_id, project_name, action);
+            self.banner_message = None;
+        }
 
         if let Some(version) = install_php_version {
             downloads.start_install(RuntimeKind::Php, version);
@@ -462,7 +547,12 @@ impl ProjectsPanel {
     }
 
     /// Renders the removal confirmation dialog reassuring the user that disk files remain intact.
-    fn render_remove_confirmation(&mut self, ctx: &egui::Context) {
+    fn render_remove_confirmation(
+        &mut self,
+        ctx: &egui::Context,
+        lifecycle: &mut ProjectLifecycleController,
+        ipc_client: Option<&IpcClient>,
+    ) {
         let Some(project) = self.pending_remove.clone() else {
             return;
         };
@@ -494,6 +584,12 @@ impl ProjectsPanel {
             });
 
         if confirm_remove {
+            if lifecycle.is_running(project.id) {
+                if let Some(client) = ipc_client {
+                    let _ = client.stop_project(project.id);
+                }
+            }
+
             self.confirm_remove(project);
         } else if cancel_remove || !is_open {
             self.pending_remove = None;

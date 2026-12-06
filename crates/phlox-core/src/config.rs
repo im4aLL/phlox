@@ -1,0 +1,517 @@
+//! Pure configuration generators for `php-fpm`, Apache `httpd`, and Caddy.
+
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+
+use serde_json::{json, Map, Value};
+
+/// Default HTTP port served by Caddy.
+pub const DEFAULT_HTTP_PORT: u16 = 80;
+
+/// Default HTTPS port served by Caddy.
+pub const DEFAULT_HTTPS_PORT: u16 = 443;
+
+/// Default Caddy local Admin API listen address.
+pub const DEFAULT_CADDY_ADMIN_ADDR: &str = "127.0.0.1:2019";
+
+/// Default internal loopback port bound by the managed Apache `httpd` backend.
+pub const DEFAULT_APACHE_PORT: u16 = 18080;
+
+/// Ordered list of Apache shared modules to load when present in `<ServerRoot>/modules`.
+const APACHE_MODULES: &[(&str, &str)] = &[
+    ("mpm_event_module", "modules/mod_mpm_event.so"),
+    ("unixd_module", "modules/mod_unixd.so"),
+    ("authz_core_module", "modules/mod_authz_core.so"),
+    ("authz_host_module", "modules/mod_authz_host.so"),
+    ("access_compat_module", "modules/mod_access_compat.so"),
+    ("dir_module", "modules/mod_dir.so"),
+    ("mime_module", "modules/mod_mime.so"),
+    ("env_module", "modules/mod_env.so"),
+    ("setenvif_module", "modules/mod_setenvif.so"),
+    ("headers_module", "modules/mod_headers.so"),
+    ("alias_module", "modules/mod_alias.so"),
+    ("log_config_module", "modules/mod_log_config.so"),
+    ("rewrite_module", "modules/mod_rewrite.so"),
+    ("proxy_module", "modules/mod_proxy.so"),
+    ("proxy_fcgi_module", "modules/mod_proxy_fcgi.so"),
+];
+
+/// Input parameters for rendering a `php-fpm` pool configuration file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PhpFpmConfig {
+    /// PHP version string (e.g. `"8.4.23"`), used in comments and pool naming.
+    pub php_version: String,
+    /// Unix domain socket path for FastCGI connections (e.g. `~/.phlox/run/php-fpm-8.4.23.sock`).
+    pub socket_path: PathBuf,
+    /// PID file path for this `php-fpm` master process.
+    pub pid_path: PathBuf,
+    /// Error log file path for this `php-fpm` master process.
+    pub error_log_path: PathBuf,
+}
+
+/// Per-project virtual host specification rendered into Apache `httpd.conf`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApacheVhostConfig {
+    /// Project slug used for naming per-project log files.
+    pub slug: String,
+    /// Domain matched by Apache `ServerName` (e.g. `"myapp.test"`).
+    pub domain: String,
+    /// Absolute filesystem path to the project's effective document root.
+    pub document_root: PathBuf,
+    /// Unix domain socket path of the shared `php-fpm` master for this project's PHP version.
+    pub php_fpm_socket: PathBuf,
+}
+
+/// Input parameters for rendering the managed Apache `httpd.conf`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApacheHttpdConfig {
+    /// Installation directory of the relocatable Apache `httpd` runtime (`ServerRoot`).
+    pub server_root: PathBuf,
+    /// Internal loopback TCP port on `127.0.0.1` that Apache listens on.
+    pub listen_port: u16,
+    /// PID file path (`~/.phlox/run/httpd.pid`).
+    pub pid_path: PathBuf,
+    /// Runtime directory for Apache internal state and mutexes (`~/.phlox/run`).
+    pub run_dir: PathBuf,
+    /// Directory for Apache error logs (`~/.phlox/logs`).
+    pub logs_dir: PathBuf,
+    /// Active project virtual hosts to serve.
+    pub vhosts: Vec<ApacheVhostConfig>,
+    /// Optional explicit list of `(module_name, relative_so_path)` entries to load.
+    ///
+    /// When `None`, modules are auto-detected from `<server_root>/modules` if that directory
+    /// exists, or defaulted to [`APACHE_MODULES`] otherwise.
+    pub modules: Option<Vec<(String, String)>>,
+}
+
+/// Per-project reverse proxy route rendered into Caddy's JSON configuration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaddyRouteConfig {
+    /// Hostname matched by Caddy (e.g. `"myapp.test"`).
+    pub domain: String,
+    /// Site protocol (`"http"` or `"https"`).
+    pub protocol: String,
+}
+
+/// Input parameters for building Caddy's full JSON configuration for `/load`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaddyConfig {
+    /// Listen address for Caddy's local Admin API (e.g. `"127.0.0.1:2019"`).
+    pub admin_addr: String,
+    /// HTTP port listened on by Caddy (default `80`).
+    pub http_port: u16,
+    /// HTTPS port listened on by Caddy (default `443`).
+    pub https_port: u16,
+    /// Upstream Apache `httpd` address (e.g. `"127.0.0.1:18080"`).
+    pub apache_upstream: String,
+    /// Active project routes to expose through Caddy.
+    pub routes: Vec<CaddyRouteConfig>,
+}
+
+/// Renders a foreground `php-fpm` configuration file for one shared PHP version master.
+///
+/// The generated configuration sets `daemonize = no` so `phloxd` supervises the master process
+/// directly, binds the Unix socket at `config.socket_path`, and uses `pm = ondemand` so idle
+/// worker processes consume minimal resources.
+pub fn render_php_fpm_conf(config: &PhpFpmConfig) -> String {
+    let mut out = String::new();
+
+    let _ = writeln!(out, "; Generated by Phlox for PHP {}", config.php_version);
+    let _ = writeln!(out, "[global]");
+    let _ = writeln!(out, "pid = {}", config.pid_path.display());
+    let _ = writeln!(out, "error_log = {}", config.error_log_path.display());
+    let _ = writeln!(out, "daemonize = no");
+    let _ = writeln!(out);
+    let _ = writeln!(out, "[www]");
+    let _ = writeln!(out, "listen = {}", config.socket_path.display());
+    let _ = writeln!(out, "listen.mode = 0660");
+    let _ = writeln!(out, "pm = ondemand");
+    let _ = writeln!(out, "pm.max_children = 10");
+    let _ = writeln!(out, "pm.process_idle_timeout = 10s");
+    let _ = writeln!(out, "clear_env = no");
+    let _ = writeln!(out, "catch_workers_output = yes");
+
+    out
+}
+
+/// Renders the managed Apache `httpd.conf` connecting active virtual hosts to `php-fpm`.
+///
+/// Each virtual host enables `AllowOverride All` for full `.htaccess` rewrite compatibility and
+/// forwards `*.php` requests via `mod_proxy_fcgi` to the project's shared `php-fpm` Unix socket.
+pub fn render_httpd_conf(config: &ApacheHttpdConfig) -> String {
+    let mut out = String::new();
+    let modules = resolve_apache_modules(config);
+    let error_log = config.logs_dir.join("httpd-error.log");
+
+    let _ = writeln!(out, "# Generated by Phlox - do not edit manually");
+    let _ = writeln!(out, "ServerRoot {}", quote_apache_path(&config.server_root));
+    let _ = writeln!(out, "DefaultRuntimeDir {}", quote_apache_path(&config.run_dir));
+    let _ = writeln!(out, "PidFile {}", quote_apache_path(&config.pid_path));
+    let _ = writeln!(out, "Listen 127.0.0.1:{}", config.listen_port);
+    let _ = writeln!(out, "ServerName localhost");
+    let _ = writeln!(out, "ErrorLog {}", quote_apache_path(&error_log));
+    let _ = writeln!(out, "LogLevel warn");
+    let _ = writeln!(out, "Mutex file:{}", quote_apache_path(&config.run_dir));
+    let _ = writeln!(out);
+
+    for (module_name, module_path) in &modules {
+        let _ = writeln!(out, "LoadModule {module_name} {module_path}");
+    }
+
+    let _ = writeln!(out);
+    let _ = writeln!(out, "<IfModule dir_module>");
+    let _ = writeln!(out, "    DirectoryIndex index.php index.html index.htm");
+    let _ = writeln!(out, "</IfModule>");
+    let _ = writeln!(out);
+    let _ = writeln!(out, "<IfModule mime_module>");
+    let _ = writeln!(out, "    AddType text/html .html .htm");
+    let _ = writeln!(out, "    AddType text/css .css");
+    let _ = writeln!(out, "    AddType application/javascript .js .mjs");
+    let _ = writeln!(out, "    AddType application/json .json");
+    let _ = writeln!(out, "    AddType image/svg+xml .svg");
+    let _ = writeln!(out, "    AddType image/png .png");
+    let _ = writeln!(out, "    AddType image/jpeg .jpg .jpeg");
+    let _ = writeln!(out, "    AddType image/webp .webp");
+    let _ = writeln!(out, "    AddType font/woff2 .woff2");
+    let _ = writeln!(out, "</IfModule>");
+    let _ = writeln!(out);
+    let _ = writeln!(out, "<Directory />");
+    let _ = writeln!(out, "    AllowOverride none");
+    let _ = writeln!(out, "    Require all denied");
+    let _ = writeln!(out, "</Directory>");
+
+    for vhost in &config.vhosts {
+        let vhost_error_log = config
+            .logs_dir
+            .join(format!("httpd-{}-error.log", vhost.slug));
+        let doc_root = quote_apache_path(&vhost.document_root);
+        let fcgi_handler = format!(
+            "\"proxy:unix:{}|fcgi://localhost/\"",
+            escape_apache_value(&vhost.php_fpm_socket.display().to_string())
+        );
+
+        let _ = writeln!(out);
+        let _ = writeln!(out, "<VirtualHost 127.0.0.1:{}>", config.listen_port);
+        let _ = writeln!(out, "    ServerName {}", vhost.domain);
+        let _ = writeln!(out, "    DocumentRoot {doc_root}");
+        let _ = writeln!(out, "    <Directory {doc_root}>");
+        let _ = writeln!(out, "        Options Indexes FollowSymLinks");
+        let _ = writeln!(out, "        AllowOverride All");
+        let _ = writeln!(out, "        Require all granted");
+        let _ = writeln!(out, "    </Directory>");
+        let _ = writeln!(out, "    <FilesMatch \\.php$>");
+        let _ = writeln!(out, "        SetHandler {fcgi_handler}");
+        let _ = writeln!(out, "    </FilesMatch>");
+        let _ = writeln!(out, "    ErrorLog {}", quote_apache_path(&vhost_error_log));
+        let _ = writeln!(out, "</VirtualHost>");
+    }
+
+    out
+}
+
+/// Builds the minimal bootstrap JSON passed to `caddy run --config` on startup.
+///
+/// Binds Caddy's Admin API to `admin_addr` with no active HTTP servers until routes are pushed
+/// via `/load`.
+pub fn build_caddy_bootstrap_config(admin_addr: &str) -> Value {
+    json!({
+        "admin": {
+            "listen": admin_addr
+        }
+    })
+}
+
+/// Builds the full Caddy JSON configuration for zero-downtime route updates via `/load`.
+///
+/// Active HTTP projects are served on `config.http_port` with automatic HTTPS disabled so
+/// non-privileged test ports work without certificate provisioning. Active HTTPS projects are
+/// served on `config.https_port` with Caddy's local internal TLS issuer.
+pub fn build_caddy_config(config: &CaddyConfig) -> Value {
+    let mut http_routes = Vec::new();
+    let mut https_routes = Vec::new();
+    let mut https_domains = Vec::new();
+
+    for route in &config.routes {
+        let proxy_route = build_caddy_proxy_route(&route.domain, &config.apache_upstream);
+
+        if route.protocol.eq_ignore_ascii_case("https") {
+            https_routes.push(proxy_route);
+            https_domains.push(route.domain.clone());
+        } else {
+            http_routes.push(proxy_route);
+        }
+    }
+
+    let mut servers = Map::new();
+
+    if !http_routes.is_empty() {
+        servers.insert(
+            "phlox_http".to_string(),
+            json!({
+                "listen": [format!(":{}", config.http_port)],
+                "automatic_https": {
+                    "disable": true
+                },
+                "routes": http_routes
+            }),
+        );
+    }
+
+    if !https_routes.is_empty() {
+        servers.insert(
+            "phlox_https".to_string(),
+            json!({
+                "listen": [format!(":{}", config.https_port)],
+                "routes": https_routes
+            }),
+        );
+    }
+
+    let mut apps = Map::new();
+
+    if !servers.is_empty() {
+        apps.insert("http".to_string(), json!({ "servers": servers }));
+    }
+
+    if !https_domains.is_empty() {
+        apps.insert(
+            "tls".to_string(),
+            json!({
+                "automation": {
+                    "policies": [
+                        {
+                            "subjects": https_domains,
+                            "issuers": [
+                                { "module": "internal" }
+                            ]
+                        }
+                    ]
+                }
+            }),
+        );
+    }
+
+    if apps.is_empty() {
+        return build_caddy_bootstrap_config(&config.admin_addr);
+    }
+
+    json!({
+        "admin": {
+            "listen": config.admin_addr
+        },
+        "apps": apps
+    })
+}
+
+/// Formats the user-facing URL for a running project, omitting standard default ports (`80`/`443`).
+pub fn project_url(protocol: &str, domain: &str, http_port: u16, https_port: u16) -> String {
+    if protocol.eq_ignore_ascii_case("https") {
+        if https_port == DEFAULT_HTTPS_PORT {
+            return format!("https://{domain}");
+        }
+
+        return format!("https://{domain}:{https_port}");
+    }
+
+    if http_port == DEFAULT_HTTP_PORT {
+        return format!("http://{domain}");
+    }
+
+    format!("http://{domain}:{http_port}")
+}
+
+/// Builds a single Caddy reverse-proxy route matching `domain` and forwarding to `apache_upstream`.
+fn build_caddy_proxy_route(domain: &str, apache_upstream: &str) -> Value {
+    json!({
+        "match": [
+            { "host": [domain] }
+        ],
+        "handle": [
+            {
+                "handler": "reverse_proxy",
+                "upstreams": [
+                    { "dial": apache_upstream }
+                ],
+                "headers": {
+                    "request": {
+                        "set": {
+                            "Host": [domain],
+                            "X-Forwarded-Proto": ["{http.request.scheme}"]
+                        }
+                    }
+                }
+            }
+        ],
+        "terminal": true
+    })
+}
+
+/// Resolves the ordered list of Apache `LoadModule` entries for `config`.
+fn resolve_apache_modules(config: &ApacheHttpdConfig) -> Vec<(String, String)> {
+    if let Some(explicit) = &config.modules {
+        return explicit.clone();
+    }
+
+    let modules_dir = config.server_root.join("modules");
+
+    if modules_dir.is_dir() {
+        return APACHE_MODULES
+            .iter()
+            .filter(|(_name, rel_path)| config.server_root.join(rel_path).is_file())
+            .map(|(name, rel_path)| ((*name).to_string(), (*rel_path).to_string()))
+            .collect();
+    }
+
+    APACHE_MODULES
+        .iter()
+        .map(|(name, rel_path)| ((*name).to_string(), (*rel_path).to_string()))
+        .collect()
+}
+
+/// Wraps a filesystem path in double quotes with Apache-safe escaping.
+fn quote_apache_path(path: &Path) -> String {
+    format!("\"{}\"", escape_apache_value(&path.display().to_string()))
+}
+
+/// Escapes backslashes and double quotes for Apache directive string values.
+fn escape_apache_value(raw: &str) -> String {
+    raw.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn renders_php_fpm_conf_in_foreground_with_unix_socket() {
+        let conf = render_php_fpm_conf(&PhpFpmConfig {
+            php_version: "8.4.23".to_string(),
+            socket_path: PathBuf::from("/tmp/phlox/run/php-fpm-8.4.23.sock"),
+            pid_path: PathBuf::from("/tmp/phlox/run/php-fpm-8.4.23.pid"),
+            error_log_path: PathBuf::from("/tmp/phlox/logs/php-fpm-8.4.23.log"),
+        });
+
+        assert!(conf.contains("daemonize = no"));
+        assert!(conf.contains("pid = /tmp/phlox/run/php-fpm-8.4.23.pid"));
+        assert!(conf.contains("error_log = /tmp/phlox/logs/php-fpm-8.4.23.log"));
+        assert!(conf.contains("listen = /tmp/phlox/run/php-fpm-8.4.23.sock"));
+        assert!(conf.contains("pm = ondemand"));
+    }
+
+    #[test]
+    fn renders_httpd_conf_with_allow_override_all_and_fcgi_sockets() {
+        let conf = render_httpd_conf(&ApacheHttpdConfig {
+            server_root: PathBuf::from("/opt/phlox/runtimes/httpd/2.4.43"),
+            listen_port: 18080,
+            pid_path: PathBuf::from("/tmp/phlox/run/httpd.pid"),
+            run_dir: PathBuf::from("/tmp/phlox/run"),
+            logs_dir: PathBuf::from("/tmp/phlox/logs"),
+            vhosts: vec![
+                ApacheVhostConfig {
+                    slug: "blog".to_string(),
+                    domain: "blog.test".to_string(),
+                    document_root: PathBuf::from("/Users/dev/sites/blog/public"),
+                    php_fpm_socket: PathBuf::from("/tmp/phlox/run/php-fpm-8.4.23.sock"),
+                },
+                ApacheVhostConfig {
+                    slug: "legacy".to_string(),
+                    domain: "legacy.test".to_string(),
+                    document_root: PathBuf::from("/Users/dev/sites/legacy"),
+                    php_fpm_socket: PathBuf::from("/tmp/phlox/run/php-fpm-8.2.32.sock"),
+                },
+            ],
+            modules: None,
+        });
+
+        assert!(conf.contains("Listen 127.0.0.1:18080"));
+        assert!(conf.contains("LoadModule proxy_fcgi_module modules/mod_proxy_fcgi.so"));
+        assert!(conf.contains("LoadModule rewrite_module modules/mod_rewrite.so"));
+        assert!(conf.contains("ServerName blog.test"));
+        assert!(conf.contains("DocumentRoot \"/Users/dev/sites/blog/public\""));
+        assert!(conf.contains("AllowOverride All"));
+        assert!(conf.contains(
+            "SetHandler \"proxy:unix:/tmp/phlox/run/php-fpm-8.4.23.sock|fcgi://localhost/\""
+        ));
+        assert!(conf.contains("ServerName legacy.test"));
+        assert!(conf.contains(
+            "SetHandler \"proxy:unix:/tmp/phlox/run/php-fpm-8.2.32.sock|fcgi://localhost/\""
+        ));
+    }
+
+    #[test]
+    fn builds_caddy_json_with_http_and_https_routes_and_admin_api() {
+        let config = build_caddy_config(&CaddyConfig {
+            admin_addr: "127.0.0.1:12019".to_string(),
+            http_port: 18000,
+            https_port: 18443,
+            apache_upstream: "127.0.0.1:18080".to_string(),
+            routes: vec![
+                CaddyRouteConfig {
+                    domain: "app.test".to_string(),
+                    protocol: "http".to_string(),
+                },
+                CaddyRouteConfig {
+                    domain: "secure.test".to_string(),
+                    protocol: "https".to_string(),
+                },
+            ],
+        });
+
+        assert_eq!(config["admin"]["listen"], "127.0.0.1:12019");
+        assert_eq!(
+            config["apps"]["http"]["servers"]["phlox_http"]["listen"],
+            json!([":18000"])
+        );
+        assert_eq!(
+            config["apps"]["http"]["servers"]["phlox_http"]["automatic_https"]["disable"],
+            json!(true)
+        );
+        assert_eq!(
+            config["apps"]["http"]["servers"]["phlox_http"]["routes"][0]["match"][0]["host"],
+            json!(["app.test"])
+        );
+        assert_eq!(
+            config["apps"]["http"]["servers"]["phlox_http"]["routes"][0]["handle"][0]["upstreams"]
+                [0]["dial"],
+            json!("127.0.0.1:18080")
+        );
+        assert_eq!(
+            config["apps"]["http"]["servers"]["phlox_https"]["listen"],
+            json!([":18443"])
+        );
+        assert_eq!(
+            config["apps"]["tls"]["automation"]["policies"][0]["subjects"],
+            json!(["secure.test"])
+        );
+    }
+
+    #[test]
+    fn builds_minimal_caddy_config_when_no_routes_active() {
+        let config = build_caddy_config(&CaddyConfig {
+            admin_addr: "127.0.0.1:2019".to_string(),
+            http_port: 80,
+            https_port: 443,
+            apache_upstream: "127.0.0.1:18080".to_string(),
+            routes: Vec::new(),
+        });
+
+        assert_eq!(config, build_caddy_bootstrap_config("127.0.0.1:2019"));
+    }
+
+    #[test]
+    fn formats_project_urls_with_and_without_default_ports() {
+        assert_eq!(project_url("http", "blog.test", 80, 443), "http://blog.test");
+        assert_eq!(
+            project_url("http", "blog.test", 8080, 8443),
+            "http://blog.test:8080"
+        );
+        assert_eq!(
+            project_url("https", "blog.test", 80, 443),
+            "https://blog.test"
+        );
+        assert_eq!(
+            project_url("https", "blog.test", 8080, 8443),
+            "https://blog.test:8443"
+        );
+    }
+}

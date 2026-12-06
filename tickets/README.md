@@ -6,9 +6,9 @@ Tracks all v1 work derived from [product.md](../product.md), sequenced in observ
 
 | Status | Count |
 | --- | --- |
-| Done | 5 |
+| Done | 6 |
 | In Progress | 0 |
-| Todo | 19 |
+| Todo | 18 |
 | Blocked | 0 |
 
 ## Milestone 0 - Product & Technical Foundation
@@ -25,7 +25,7 @@ Tracks all v1 work derived from [product.md](../product.md), sequenced in observ
 | --- | --- | --- |
 | [PHX-004](./PHX-004-sqlite-project-registry-and-basic-project-management-ui.md) | SQLite Project Registry & Basic Project Management UI | `Done` |
 | [PHX-005](./PHX-005-on-demand-runtime-downloader-and-checksum-verification.md) | On-Demand Runtime Downloader & Checksum Verification | `Done` |
-| [PHX-006](./PHX-006-end-to-end-site-serving-php-fpm-apache-httpd-caddy.md) | End-to-End Site Serving (`php-fpm` + Apache `httpd` + Caddy) | `Todo` |
+| [PHX-006](./PHX-006-end-to-end-site-serving-php-fpm-apache-httpd-caddy.md) | End-to-End Site Serving (`php-fpm` + Apache `httpd` + Caddy) | `Done` |
 | [PHX-007](./PHX-007-shared-phpini-access-and-php-fpm-reload.md) | Shared `php.ini` Access & PHP-FPM Reload | `Todo` |
 
 ## Milestone 2 - Domains, Wildcard DNS & HTTPS

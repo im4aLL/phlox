@@ -7,7 +7,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use phlox_core::{DaemonStatus, IpcClient, IpcError};
+use phlox_core::{DaemonStatus, IpcClient, IpcError, ProjectRuntimeState};
 use thiserror::Error;
 
 /// Optional environment variable to override the `phloxd` binary path.
@@ -124,6 +124,47 @@ impl SidecarDaemon {
     /// Returns [`IpcError`] if the daemon cannot be reached or returns an error.
     pub fn status(&self) -> Result<DaemonStatus, IpcError> {
         self.client.status()
+    }
+
+    /// Returns a cloned [`IpcClient`] targeting this sidecar for off-thread IPC requests.
+    pub fn ipc_client(&self) -> IpcClient {
+        self.client.clone()
+    }
+
+    /// Lists live runtime states for all currently running projects managed by `phloxd`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IpcError`] if the daemon cannot be reached or returns an error.
+    pub fn list_project_states(&self) -> Result<Vec<ProjectRuntimeState>, IpcError> {
+        self.client.list_project_states()
+    }
+
+    /// Requests `phloxd` to start serving `project_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IpcError`] if the daemon cannot be reached or starting the project fails.
+    pub fn start_project(&self, project_id: i64) -> Result<ProjectRuntimeState, IpcError> {
+        self.client.start_project(project_id)
+    }
+
+    /// Requests `phloxd` to stop serving `project_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IpcError`] if the daemon cannot be reached or stopping the project fails.
+    pub fn stop_project(&self, project_id: i64) -> Result<ProjectRuntimeState, IpcError> {
+        self.client.stop_project(project_id)
+    }
+
+    /// Requests `phloxd` to restart serving `project_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IpcError`] if the daemon cannot be reached or restarting the project fails.
+    pub fn restart_project(&self, project_id: i64) -> Result<ProjectRuntimeState, IpcError> {
+        self.client.restart_project(project_id)
     }
 
     /// Returns the Unix domain socket path used by this sidecar.

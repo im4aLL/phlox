@@ -4,8 +4,9 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use eframe::egui;
-use phlox_core::DaemonStatus;
+use phlox_core::{DaemonStatus, IpcClient};
 
+use crate::project_actions::ProjectLifecycleController;
 use crate::projects_panel::ProjectsPanel;
 use crate::runtime_downloads::RuntimeDownloadController;
 use crate::sidecar::SidecarDaemon;
@@ -36,12 +37,19 @@ pub struct PhloxApp {
     state: DaemonState,
     projects: ProjectsPanel,
     runtime_downloads: RuntimeDownloadController,
+    lifecycle: ProjectLifecycleController,
     last_poll: Instant,
 }
 
 impl PhloxApp {
     /// Creates a [`PhloxApp`] connected to a running [`SidecarDaemon`].
     pub fn connected(sidecar: SidecarDaemon, status: DaemonStatus) -> Self {
+        let mut lifecycle = ProjectLifecycleController::new();
+
+        if let Ok(states) = sidecar.list_project_states() {
+            lifecycle.apply_states(states);
+        }
+
         Self {
             state: DaemonState::Running {
                 sidecar,
@@ -50,6 +58,7 @@ impl PhloxApp {
             },
             projects: ProjectsPanel::open_default(),
             runtime_downloads: RuntimeDownloadController::open_default(),
+            lifecycle,
             last_poll: Instant::now(),
         }
     }
@@ -60,11 +69,24 @@ impl PhloxApp {
             state: DaemonState::StartupFailed { socket_path, error },
             projects: ProjectsPanel::open_default(),
             runtime_downloads: RuntimeDownloadController::open_default(),
+            lifecycle: ProjectLifecycleController::new(),
             last_poll: Instant::now(),
         }
     }
 
-    /// Queries the sidecar for fresh [`DaemonStatus`] and updates UI state.
+    /// Returns a cloned [`IpcClient`] when the sidecar daemon is currently connected.
+    fn ipc_client(&self) -> Option<IpcClient> {
+        match &self.state {
+            DaemonState::Running {
+                sidecar,
+                last_error: None,
+                ..
+            } => Some(sidecar.ipc_client()),
+            _ => None,
+        }
+    }
+
+    /// Queries the sidecar for fresh [`DaemonStatus`] and running project states.
     fn refresh_status(&mut self) {
         self.last_poll = Instant::now();
 
@@ -78,9 +100,14 @@ impl PhloxApp {
                 Ok(next_status) => {
                     *status = next_status;
                     *last_error = None;
+
+                    if let Ok(project_states) = sidecar.list_project_states() {
+                        self.lifecycle.apply_states(project_states);
+                    }
                 }
                 Err(err) => {
                     *last_error = Some(err.to_string());
+                    self.lifecycle.clear_running_states();
                 }
             }
         }
@@ -156,12 +183,15 @@ impl eframe::App for PhloxApp {
         }
 
         let has_active_downloads = self.runtime_downloads.poll();
+        let has_pending_actions = self.lifecycle.poll();
 
-        if has_active_downloads {
+        if has_active_downloads || has_pending_actions {
             ctx.request_repaint_after(DOWNLOAD_REPAINT_INTERVAL);
         } else {
             ctx.request_repaint_after(STATUS_POLL_INTERVAL);
         }
+
+        let ipc_client = self.ipc_client();
 
         self.render_top_bar(ctx);
 
@@ -193,7 +223,13 @@ impl eframe::App for PhloxApp {
             }
 
             self.runtime_downloads.render_section(ui);
-            self.projects.show(ctx, ui, &mut self.runtime_downloads);
+            self.projects.show(
+                ctx,
+                ui,
+                &mut self.runtime_downloads,
+                &mut self.lifecycle,
+                ipc_client.as_ref(),
+            );
         });
     }
 

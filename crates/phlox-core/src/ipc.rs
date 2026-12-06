@@ -12,6 +12,9 @@ use crate::error::IpcError;
 /// Default read and write timeout for synchronous IPC calls.
 pub const DEFAULT_IPC_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// Extended read and write timeout for project lifecycle commands (`start`, `stop`, `restart`).
+pub const LIFECYCLE_IPC_TIMEOUT: Duration = Duration::from_secs(15);
+
 /// Request messages sent from clients (`phlox`, tests, tools) to `phloxd`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "method", rename_all = "snake_case")]
@@ -22,6 +25,48 @@ pub enum IpcRequest {
     Status,
     /// Requests a graceful daemon shutdown and socket cleanup.
     Shutdown,
+    /// Starts serving the project identified by `project_id`.
+    StartProject {
+        /// SQLite primary key of the project to start.
+        project_id: i64,
+    },
+    /// Stops serving the project identified by `project_id`.
+    StopProject {
+        /// SQLite primary key of the project to stop.
+        project_id: i64,
+    },
+    /// Restarts the project identified by `project_id`.
+    RestartProject {
+        /// SQLite primary key of the project to restart.
+        project_id: i64,
+    },
+    /// Lists the live runtime state of all currently running projects.
+    ListProjectStates,
+}
+
+/// Live execution state of a registered Phlox project.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectRunState {
+    /// Project is not currently served by `phloxd`.
+    Stopped,
+    /// Project is actively served through Caddy, Apache `httpd`, and `php-fpm`.
+    Running,
+}
+
+/// Runtime status snapshot for a single Phlox project managed by `phloxd`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectRuntimeState {
+    /// SQLite primary key of the project.
+    pub project_id: i64,
+    /// Current runtime state (`running` or `stopped`).
+    pub state: ProjectRunState,
+    /// PHP version configured for this project.
+    pub php_version: String,
+    /// Local domain served for this project.
+    pub domain: String,
+    /// Effective URL where the project can be visited when running.
+    pub url: String,
 }
 
 /// Runtime status snapshot returned by `phloxd`.
@@ -48,6 +93,13 @@ pub enum IpcResponse {
     },
     /// Response to [`IpcRequest::Status`].
     Status(DaemonStatus),
+    /// Response to [`IpcRequest::StartProject`], [`IpcRequest::StopProject`], or [`IpcRequest::RestartProject`].
+    ProjectState(ProjectRuntimeState),
+    /// Response to [`IpcRequest::ListProjectStates`].
+    ProjectStates {
+        /// Currently active (running) project runtime snapshots.
+        projects: Vec<ProjectRuntimeState>,
+    },
     /// Acknowledgement for [`IpcRequest::Shutdown`].
     ShuttingDown,
     /// Error response for malformed or failed requests.
@@ -92,6 +144,19 @@ impl IpcClient {
     ///
     /// Returns [`IpcError`] if connecting, writing, reading, or JSON serialization fails.
     pub fn send(&self, request: &IpcRequest) -> Result<IpcResponse, IpcError> {
+        self.send_with_timeout(request, self.timeout)
+    }
+
+    /// Sends a single [`IpcRequest`] using an explicit read/write `timeout`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IpcError`] if connecting, writing, reading, or JSON serialization fails.
+    pub fn send_with_timeout(
+        &self,
+        request: &IpcRequest,
+        timeout: Duration,
+    ) -> Result<IpcResponse, IpcError> {
         let mut stream = UnixStream::connect(&self.socket_path).map_err(|source| {
             IpcError::Connect {
                 path: self.socket_path.clone(),
@@ -99,8 +164,8 @@ impl IpcClient {
             }
         })?;
 
-        stream.set_read_timeout(Some(self.timeout))?;
-        stream.set_write_timeout(Some(self.timeout))?;
+        stream.set_read_timeout(Some(timeout))?;
+        stream.set_write_timeout(Some(timeout))?;
 
         let mut payload = serde_json::to_string(request)?;
         payload.push('\n');
@@ -159,11 +224,84 @@ impl IpcClient {
     ///
     /// Returns [`IpcError`] if communication fails or the daemon returns an unexpected response.
     pub fn shutdown(&self) -> Result<(), IpcError> {
-        match self.send(&IpcRequest::Shutdown)? {
+        match self.send_with_timeout(&IpcRequest::Shutdown, LIFECYCLE_IPC_TIMEOUT)? {
             IpcResponse::ShuttingDown => Ok(()),
             IpcResponse::Error { message } => Err(IpcError::Remote(message)),
             other => Err(IpcError::UnexpectedResponse {
                 expected: "shutting_down",
+                actual: format!("{other:?}"),
+            }),
+        }
+    }
+
+    /// Sends [`IpcRequest::StartProject`] and returns the resulting [`ProjectRuntimeState`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IpcError`] if communication fails or `phloxd` reports a startup failure.
+    pub fn start_project(&self, project_id: i64) -> Result<ProjectRuntimeState, IpcError> {
+        match self.send_with_timeout(
+            &IpcRequest::StartProject { project_id },
+            LIFECYCLE_IPC_TIMEOUT,
+        )? {
+            IpcResponse::ProjectState(state) => Ok(state),
+            IpcResponse::Error { message } => Err(IpcError::Remote(message)),
+            other => Err(IpcError::UnexpectedResponse {
+                expected: "project_state",
+                actual: format!("{other:?}"),
+            }),
+        }
+    }
+
+    /// Sends [`IpcRequest::StopProject`] and returns the resulting [`ProjectRuntimeState`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IpcError`] if communication fails or `phloxd` reports a stop failure.
+    pub fn stop_project(&self, project_id: i64) -> Result<ProjectRuntimeState, IpcError> {
+        match self.send_with_timeout(
+            &IpcRequest::StopProject { project_id },
+            LIFECYCLE_IPC_TIMEOUT,
+        )? {
+            IpcResponse::ProjectState(state) => Ok(state),
+            IpcResponse::Error { message } => Err(IpcError::Remote(message)),
+            other => Err(IpcError::UnexpectedResponse {
+                expected: "project_state",
+                actual: format!("{other:?}"),
+            }),
+        }
+    }
+
+    /// Sends [`IpcRequest::RestartProject`] and returns the resulting [`ProjectRuntimeState`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IpcError`] if communication fails or `phloxd` reports a restart failure.
+    pub fn restart_project(&self, project_id: i64) -> Result<ProjectRuntimeState, IpcError> {
+        match self.send_with_timeout(
+            &IpcRequest::RestartProject { project_id },
+            LIFECYCLE_IPC_TIMEOUT,
+        )? {
+            IpcResponse::ProjectState(state) => Ok(state),
+            IpcResponse::Error { message } => Err(IpcError::Remote(message)),
+            other => Err(IpcError::UnexpectedResponse {
+                expected: "project_state",
+                actual: format!("{other:?}"),
+            }),
+        }
+    }
+
+    /// Sends [`IpcRequest::ListProjectStates`] and returns all currently running projects.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IpcError`] if communication fails or `phloxd` returns an unexpected response.
+    pub fn list_project_states(&self) -> Result<Vec<ProjectRuntimeState>, IpcError> {
+        match self.send(&IpcRequest::ListProjectStates)? {
+            IpcResponse::ProjectStates { projects } => Ok(projects),
+            IpcResponse::Error { message } => Err(IpcError::Remote(message)),
+            other => Err(IpcError::UnexpectedResponse {
+                expected: "project_states",
                 actual: format!("{other:?}"),
             }),
         }
@@ -176,7 +314,15 @@ mod tests {
 
     #[test]
     fn round_trips_ipc_requests() {
-        let requests = [IpcRequest::Ping, IpcRequest::Status, IpcRequest::Shutdown];
+        let requests = [
+            IpcRequest::Ping,
+            IpcRequest::Status,
+            IpcRequest::Shutdown,
+            IpcRequest::StartProject { project_id: 7 },
+            IpcRequest::StopProject { project_id: 7 },
+            IpcRequest::RestartProject { project_id: 7 },
+            IpcRequest::ListProjectStates,
+        ];
 
         for request in requests {
             let encoded = serde_json::to_string(&request).expect("serialize request");
@@ -195,10 +341,21 @@ mod tests {
             version: "0.1.0".to_string(),
             socket_path: "/tmp/phloxd.sock".to_string(),
         };
+        let project_state = ProjectRuntimeState {
+            project_id: 7,
+            state: ProjectRunState::Running,
+            php_version: "8.4.23".to_string(),
+            domain: "myapp.test".to_string(),
+            url: "http://myapp.test".to_string(),
+        };
 
         let responses = [
             IpcResponse::Pong { pid: 4242 },
             IpcResponse::Status(status),
+            IpcResponse::ProjectState(project_state.clone()),
+            IpcResponse::ProjectStates {
+                projects: vec![project_state],
+            },
             IpcResponse::ShuttingDown,
             IpcResponse::Error {
                 message: "invalid request".to_string(),

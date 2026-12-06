@@ -5,12 +5,11 @@ use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use phlox_core::paths::resolve_socket_path;
-use phloxd::DaemonServer;
+use phloxd::{parse_port, DaemonConfig, DaemonConfigOverrides, DaemonServer};
 
 /// Parsed CLI options for `phloxd`.
 struct CliArgs {
-    socket_path: Option<PathBuf>,
+    overrides: DaemonConfigOverrides,
     show_help: bool,
     show_version: bool,
 }
@@ -22,7 +21,7 @@ where
 {
     let mut iter = args.into_iter().skip(1);
     let mut parsed = CliArgs {
-        socket_path: None,
+        overrides: DaemonConfigOverrides::default(),
         show_help: false,
         show_version: false,
     };
@@ -30,10 +29,39 @@ where
     while let Some(arg) = iter.next() {
         match arg.as_str() {
             "--socket" | "-s" => {
-                let value = iter
-                    .next()
-                    .ok_or_else(|| format!("missing value for {arg}"))?;
-                parsed.socket_path = Some(PathBuf::from(value));
+                let value = next_value(&mut iter, &arg)?;
+                parsed.overrides.socket_path = Some(PathBuf::from(value));
+            }
+            "--data-dir" => {
+                let value = next_value(&mut iter, &arg)?;
+                parsed.overrides.phlox_dir = Some(PathBuf::from(value));
+            }
+            "--db" => {
+                let value = next_value(&mut iter, &arg)?;
+                parsed.overrides.db_path = Some(PathBuf::from(value));
+            }
+            "--runtimes-dir" => {
+                let value = next_value(&mut iter, &arg)?;
+                parsed.overrides.runtimes_dir = Some(PathBuf::from(value));
+            }
+            "--http-port" => {
+                let value = next_value(&mut iter, &arg)?;
+                let port = parse_port("--http-port", &value).map_err(|err| err.to_string())?;
+                parsed.overrides.http_port = Some(port);
+            }
+            "--https-port" => {
+                let value = next_value(&mut iter, &arg)?;
+                let port = parse_port("--https-port", &value).map_err(|err| err.to_string())?;
+                parsed.overrides.https_port = Some(port);
+            }
+            "--caddy-admin" => {
+                let value = next_value(&mut iter, &arg)?;
+                parsed.overrides.caddy_admin_addr = Some(value);
+            }
+            "--apache-port" => {
+                let value = next_value(&mut iter, &arg)?;
+                let port = parse_port("--apache-port", &value).map_err(|err| err.to_string())?;
+                parsed.overrides.apache_port = Some(port);
             }
             "--help" | "-h" => {
                 parsed.show_help = true;
@@ -50,10 +78,21 @@ where
     Ok(parsed)
 }
 
+/// Reads the required argument value following `flag`.
+fn next_value<I>(iter: &mut I, flag: &str) -> Result<String, String>
+where
+    I: Iterator<Item = String>,
+{
+    iter.next()
+        .ok_or_else(|| format!("missing value for {flag}"))
+}
+
 /// Prints brief CLI usage information for `phloxd`.
 fn print_usage() {
     println!("phloxd {}", env!("CARGO_PKG_VERSION"));
-    println!("Usage: phloxd [--socket <path>]");
+    println!(
+        "Usage: phloxd [--socket <path>] [--data-dir <path>] [--db <path>] [--runtimes-dir <path>] [--http-port <port>] [--https-port <port>] [--caddy-admin <addr>] [--apache-port <port>]"
+    );
 }
 
 /// Runs the `phloxd` daemon until interrupted or asked to shut down via IPC.
@@ -70,9 +109,8 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
 
-    let socket_path =
-        resolve_socket_path(args.socket_path).map_err(|err| err.to_string())?;
-    let server = DaemonServer::bind(socket_path).map_err(|err| err.to_string())?;
+    let config = DaemonConfig::resolve(args.overrides).map_err(|err| err.to_string())?;
+    let server = DaemonServer::bind_with_config(config).map_err(|err| err.to_string())?;
 
     let shutdown_flag = Arc::new(AtomicBool::new(false));
     let signal_flag = Arc::clone(&shutdown_flag);

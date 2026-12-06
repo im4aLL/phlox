@@ -5,14 +5,19 @@ use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use phlox_core::ipc::{DEFAULT_IPC_TIMEOUT, DaemonStatus, IpcClient, IpcRequest, IpcResponse};
+use phlox_core::ipc::{
+    DaemonStatus, IpcClient, IpcRequest, IpcResponse, DEFAULT_IPC_TIMEOUT, LIFECYCLE_IPC_TIMEOUT,
+};
 use phlox_core::paths::ensure_parent_dir;
 use phlox_core::CoreError;
 use thiserror::Error;
+
+use crate::config::{ConfigError, DaemonConfig, DaemonConfigOverrides};
+use crate::supervisor::ProcessSupervisor;
 
 /// Poll interval used by the non-blocking accept loop to check for shutdown signals.
 const ACCEPT_POLL_INTERVAL: Duration = Duration::from_millis(20);
@@ -26,6 +31,10 @@ pub enum DaemonError {
     /// Resolving or creating the socket directory failed.
     #[error(transparent)]
     Core(#[from] CoreError),
+
+    /// Resolving daemon runtime configuration failed.
+    #[error(transparent)]
+    Config(#[from] ConfigError),
 
     /// Another live `phloxd` process is already listening on the target socket.
     #[error("phloxd is already running on {path} (pid {pid})")]
@@ -91,17 +100,36 @@ pub struct DaemonServer {
     listener: UnixListener,
     socket_path: PathBuf,
     started_at: Instant,
+    supervisor: Mutex<ProcessSupervisor>,
     _socket_guard: SocketGuard,
 }
 
 impl DaemonServer {
-    /// Prepares the socket directory, cleans up any stale socket, and binds `socket_path`.
+    /// Prepares the socket directory, cleans up any stale socket, and binds `socket_path`
+    /// using environment/default configuration for all other daemon settings.
     ///
     /// # Errors
     ///
     /// Returns [`DaemonError::AlreadyRunning`] if a live daemon responds on `socket_path`,
-    /// or another [`DaemonError`] if directory creation, stale cleanup, or binding fails.
+    /// or another [`DaemonError`] if configuration, stale cleanup, or binding fails.
     pub fn bind(socket_path: PathBuf) -> Result<Self, DaemonError> {
+        let config = DaemonConfig::resolve(DaemonConfigOverrides {
+            socket_path: Some(socket_path),
+            ..DaemonConfigOverrides::default()
+        })?;
+
+        Self::bind_with_config(config)
+    }
+
+    /// Prepares the socket directory, cleans up any stale socket, and binds using `config`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DaemonError::AlreadyRunning`] if a live daemon responds on `config.socket_path`,
+    /// or another [`DaemonError`] if directory creation, stale cleanup, or binding fails.
+    pub fn bind_with_config(config: DaemonConfig) -> Result<Self, DaemonError> {
+        let socket_path = config.socket_path.clone();
+
         ensure_parent_dir(&socket_path)?;
         prepare_socket_path(&socket_path)?;
 
@@ -113,11 +141,13 @@ impl DaemonServer {
         listener.set_nonblocking(true)?;
 
         let socket_guard = SocketGuard::new(socket_path.clone());
+        let supervisor = Mutex::new(ProcessSupervisor::new(config));
 
         Ok(Self {
             listener,
             socket_path,
             started_at: Instant::now(),
+            supervisor,
             _socket_guard: socket_guard,
         })
     }
@@ -129,11 +159,17 @@ impl DaemonServer {
 
     /// Runs the accept loop until `shutdown_flag` becomes `true` or a shutdown request arrives.
     ///
+    /// Cleanly terminates all supervised child processes before returning.
+    ///
     /// # Errors
     ///
     /// Returns [`DaemonError::ListenerIo`] if `accept()` fails with a non-recoverable I/O error.
     pub fn run(&self, shutdown_flag: Arc<AtomicBool>) -> Result<(), DaemonError> {
-        while !shutdown_flag.load(Ordering::SeqCst) {
+        let result = loop {
+            if shutdown_flag.load(Ordering::SeqCst) {
+                break Ok(());
+            }
+
             match self.listener.accept() {
                 Ok((stream, _addr)) => {
                     self.handle_connection(stream, &shutdown_flag);
@@ -145,12 +181,21 @@ impl DaemonServer {
                     continue;
                 }
                 Err(err) => {
-                    return Err(DaemonError::ListenerIo(err));
+                    break Err(DaemonError::ListenerIo(err));
                 }
             }
-        }
+        };
 
-        Ok(())
+        self.shutdown_supervisor();
+
+        result
+    }
+
+    /// Stops all supervised child processes cleanly.
+    fn shutdown_supervisor(&self) {
+        if let Ok(mut supervisor) = self.supervisor.lock() {
+            supervisor.shutdown_all();
+        }
     }
 
     /// Reads one JSON request line from `stream`, dispatches it, and writes the JSON response.
@@ -161,7 +206,7 @@ impl DaemonServer {
         }
 
         let _ = stream.set_read_timeout(Some(DEFAULT_IPC_TIMEOUT));
-        let _ = stream.set_write_timeout(Some(DEFAULT_IPC_TIMEOUT));
+        let _ = stream.set_write_timeout(Some(LIFECYCLE_IPC_TIMEOUT));
 
         let mut writer = match stream.try_clone() {
             Ok(cloned) => cloned,
@@ -211,10 +256,53 @@ impl DaemonServer {
                 version: env!("CARGO_PKG_VERSION").to_string(),
                 socket_path: self.socket_path.display().to_string(),
             }),
+            IpcRequest::StartProject { project_id } => self.with_supervisor(|supervisor| {
+                match supervisor.start_project(project_id) {
+                    Ok(state) => IpcResponse::ProjectState(state),
+                    Err(err) => IpcResponse::Error {
+                        message: err.to_string(),
+                    },
+                }
+            }),
+            IpcRequest::StopProject { project_id } => self.with_supervisor(|supervisor| {
+                match supervisor.stop_project(project_id) {
+                    Ok(state) => IpcResponse::ProjectState(state),
+                    Err(err) => IpcResponse::Error {
+                        message: err.to_string(),
+                    },
+                }
+            }),
+            IpcRequest::RestartProject { project_id } => self.with_supervisor(|supervisor| {
+                match supervisor.restart_project(project_id) {
+                    Ok(state) => IpcResponse::ProjectState(state),
+                    Err(err) => IpcResponse::Error {
+                        message: err.to_string(),
+                    },
+                }
+            }),
+            IpcRequest::ListProjectStates => self.with_supervisor(|supervisor| {
+                IpcResponse::ProjectStates {
+                    projects: supervisor.list_project_states(),
+                }
+            }),
             IpcRequest::Shutdown => {
+                self.shutdown_supervisor();
                 shutdown_flag.store(true, Ordering::SeqCst);
                 IpcResponse::ShuttingDown
             }
+        }
+    }
+
+    /// Executes `operation` against the locked [`ProcessSupervisor`], returning an IPC error on poison.
+    fn with_supervisor<F>(&self, operation: F) -> IpcResponse
+    where
+        F: FnOnce(&mut ProcessSupervisor) -> IpcResponse,
+    {
+        match self.supervisor.lock() {
+            Ok(mut supervisor) => operation(&mut supervisor),
+            Err(_) => IpcResponse::Error {
+                message: "process supervisor lock poisoned".to_string(),
+            },
         }
     }
 }

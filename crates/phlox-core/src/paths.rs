@@ -6,6 +6,9 @@ use std::path::{Path, PathBuf};
 
 use crate::error::CoreError;
 
+/// Environment variable that overrides the default Phlox data directory (`~/.phlox`).
+pub const PHLOX_DATA_DIR_ENV: &str = "PHLOX_DATA_DIR";
+
 /// Environment variable that overrides the default `phloxd` Unix domain socket path.
 pub const PHLOX_SOCKET_ENV: &str = "PHLOX_SOCKET_PATH";
 
@@ -20,6 +23,12 @@ pub const PHLOX_DIR_NAME: &str = ".phlox";
 
 /// Subdirectory under `~/.phlox` for runtime sockets and PID files.
 pub const RUN_DIR_NAME: &str = "run";
+
+/// Subdirectory under `~/.phlox` for generated service configuration files.
+pub const CONFIG_DIR_NAME: &str = "config";
+
+/// Subdirectory under `~/.phlox` for service and project log files.
+pub const LOGS_DIR_NAME: &str = "logs";
 
 /// Subdirectory under `~/.phlox` for extracted runtime binaries (`~/.phlox/runtimes`).
 pub const RUNTIMES_DIR_NAME: &str = "runtimes";
@@ -55,6 +64,73 @@ pub fn runtimes_dir_from_home(home: &Path) -> PathBuf {
 /// Returns the installation directory `<runtimes_root>/<runtime>/<version>` for a runtime version.
 pub fn runtime_install_dir(runtimes_root: &Path, runtime: &str, version: &str) -> PathBuf {
     runtimes_root.join(runtime).join(version)
+}
+
+/// Returns the runtime state directory (`<phlox_dir>/run`) for sockets and PID files.
+pub fn run_dir_from_phlox_dir(phlox_dir: &Path) -> PathBuf {
+    phlox_dir.join(RUN_DIR_NAME)
+}
+
+/// Returns the generated configuration directory (`<phlox_dir>/config`).
+pub fn config_dir_from_phlox_dir(phlox_dir: &Path) -> PathBuf {
+    phlox_dir.join(CONFIG_DIR_NAME)
+}
+
+/// Returns the logs directory (`<phlox_dir>/logs`).
+pub fn logs_dir_from_phlox_dir(phlox_dir: &Path) -> PathBuf {
+    phlox_dir.join(LOGS_DIR_NAME)
+}
+
+/// Returns the Unix domain socket path (`<run_dir>/php-fpm-<php_version>.sock`) for a PHP version.
+pub fn php_fpm_socket_path(run_dir: &Path, php_version: &str) -> PathBuf {
+    run_dir.join(format!("php-fpm-{php_version}.sock"))
+}
+
+/// Returns the PID file path (`<run_dir>/php-fpm-<php_version>.pid`) for a PHP version.
+pub fn php_fpm_pid_path(run_dir: &Path, php_version: &str) -> PathBuf {
+    run_dir.join(format!("php-fpm-{php_version}.pid"))
+}
+
+/// Returns the PID file path (`<run_dir>/httpd.pid`) for the managed Apache `httpd` process.
+pub fn httpd_pid_path(run_dir: &Path) -> PathBuf {
+    run_dir.join("httpd.pid")
+}
+
+/// Resolves the effective Phlox data directory with precedence:
+/// 1. Explicit path (`explicit`), if provided.
+/// 2. `PHLOX_DATA_DIR` environment variable, if set and non-empty.
+/// 3. Default path (`~/.phlox`).
+///
+/// # Errors
+///
+/// Returns [`CoreError::MissingHomeDir`] if neither an explicit path nor `PHLOX_DATA_DIR`
+/// is provided and `HOME` is unset.
+pub fn resolve_phlox_dir(explicit: Option<PathBuf>) -> Result<PathBuf, CoreError> {
+    let env_override = std::env::var_os(PHLOX_DATA_DIR_ENV);
+
+    resolve_phlox_dir_with_env(explicit, env_override)
+}
+
+/// Pure helper that resolves the Phlox data directory using explicit input and an injected env value.
+///
+/// # Errors
+///
+/// Returns [`CoreError::MissingHomeDir`] if falling back to the default path and `HOME` is unset.
+pub fn resolve_phlox_dir_with_env(
+    explicit: Option<PathBuf>,
+    env_override: Option<OsString>,
+) -> Result<PathBuf, CoreError> {
+    if let Some(path) = explicit {
+        return Ok(path);
+    }
+
+    if let Some(raw_env) = env_override {
+        if !raw_env.is_empty() {
+            return Ok(PathBuf::from(raw_env));
+        }
+    }
+
+    default_phlox_dir()
 }
 
 /// Returns the default Phlox data directory (`~/.phlox`) using the `HOME` environment variable.
@@ -342,5 +418,47 @@ mod tests {
             .expect("resolve fallback path");
 
         assert!(resolved.ends_with(".phlox/run/phloxd.sock"));
+    }
+
+    #[test]
+    fn resolves_service_state_and_phlox_dir_paths() {
+        let phlox_dir = Path::new("/tmp/phlox-state");
+        let run_dir = run_dir_from_phlox_dir(phlox_dir);
+
+        assert_eq!(run_dir, PathBuf::from("/tmp/phlox-state/run"));
+        assert_eq!(
+            config_dir_from_phlox_dir(phlox_dir),
+            PathBuf::from("/tmp/phlox-state/config")
+        );
+        assert_eq!(
+            logs_dir_from_phlox_dir(phlox_dir),
+            PathBuf::from("/tmp/phlox-state/logs")
+        );
+        assert_eq!(
+            php_fpm_socket_path(&run_dir, "8.4.23"),
+            PathBuf::from("/tmp/phlox-state/run/php-fpm-8.4.23.sock")
+        );
+        assert_eq!(
+            php_fpm_pid_path(&run_dir, "8.4.23"),
+            PathBuf::from("/tmp/phlox-state/run/php-fpm-8.4.23.pid")
+        );
+        assert_eq!(
+            httpd_pid_path(&run_dir),
+            PathBuf::from("/tmp/phlox-state/run/httpd.pid")
+        );
+
+        let explicit = Some(PathBuf::from("/tmp/explicit-phlox"));
+        let env_val = Some(OsString::from("/tmp/env-phlox"));
+        assert_eq!(
+            resolve_phlox_dir_with_env(explicit, env_val.clone()).expect("explicit wins"),
+            PathBuf::from("/tmp/explicit-phlox")
+        );
+        assert_eq!(
+            resolve_phlox_dir_with_env(None, env_val).expect("env wins"),
+            PathBuf::from("/tmp/env-phlox")
+        );
+        assert!(resolve_phlox_dir_with_env(None, Some(OsString::new()))
+            .expect("empty env falls back")
+            .ends_with(".phlox"));
     }
 }
