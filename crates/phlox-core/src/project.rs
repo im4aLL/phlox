@@ -15,6 +15,15 @@ pub const DEFAULT_PROTOCOL: &str = "http";
 /// Default local TLD appended to project slugs for default domains.
 pub const DEFAULT_LOCAL_TLD: &str = "test";
 
+/// Reserved local domains owned by built-in Phlox tools (phpMyAdmin and Adminer).
+pub const RESERVED_DOMAINS: &[&str] = &["pma.test", "adminer.test"];
+
+/// Maximum allowed length of a fully-qualified domain name (RFC 1035).
+const MAX_DOMAIN_LEN: usize = 253;
+
+/// Maximum allowed length of a single DNS label (RFC 1035).
+const MAX_DOMAIN_LABEL_LEN: usize = 63;
+
 /// Fallback project name and slug when a directory name has no usable characters.
 const FALLBACK_PROJECT_NAME: &str = "project";
 
@@ -70,6 +79,8 @@ impl Project {
 pub struct NewProject {
     /// Optional project name; defaults to the folder name of `root_path` when `None` or blank.
     pub name: Option<String>,
+    /// Optional custom domain (e.g. `api.myapp.test`, `myapp.local`); defaults to `<slug>.test`.
+    pub domain: Option<String>,
     /// Directory path to the project root on disk.
     pub root_path: PathBuf,
     /// Optional relative document-root subfolder (e.g. `"public"`, `"web"`, or `None`).
@@ -83,6 +94,8 @@ pub struct NewProject {
 pub struct UpdateProject {
     /// Updated display name (must be non-empty after trimming).
     pub name: String,
+    /// Updated local domain (normalized to lowercase and validated for uniqueness/reserved names).
+    pub domain: String,
     /// Updated project root directory path on disk.
     pub root_path: PathBuf,
     /// Updated optional relative document-root subfolder.
@@ -140,6 +153,23 @@ pub enum RegistryError {
     /// Another registered project already uses the same canonical root path.
     #[error("a project is already registered at {0}")]
     DuplicateRootPath(PathBuf),
+
+    /// The supplied project domain failed hostname validation.
+    #[error("invalid domain `{domain}`: {reason}")]
+    InvalidDomain {
+        /// Raw domain provided by the caller.
+        domain: String,
+        /// Human-readable explanation of why the domain was rejected.
+        reason: String,
+    },
+
+    /// The supplied project domain is reserved by a built-in Phlox service.
+    #[error("domain `{0}` is reserved by Phlox (reserved domains: pma.test, adminer.test)")]
+    ReservedDomain(String),
+
+    /// Another registered project already uses the same normalized domain.
+    #[error("domain `{0}` is already used by another project")]
+    DuplicateDomain(String),
 
     /// No project exists with the specified ID.
     #[error("project with id {0} was not found")]
@@ -202,6 +232,152 @@ pub fn slugify(input: &str) -> String {
 /// Builds the default local `.test` domain for a project slug.
 pub fn default_domain_for_slug(slug: &str) -> String {
     format!("{slug}.{DEFAULT_LOCAL_TLD}")
+}
+
+/// Returns `true` if `domain` matches a built-in Phlox reserved domain (e.g. `pma.test`).
+pub fn is_reserved_domain(domain: &str) -> bool {
+    let normalized = domain.trim().to_ascii_lowercase();
+
+    RESERVED_DOMAINS.iter().any(|reserved| *reserved == normalized)
+}
+
+/// Returns `true` if `domain` uses the wildcard `.test` TLD handled by Phlox's embedded DNS.
+pub fn is_test_tld(domain: &str) -> bool {
+    let normalized = domain.trim().to_ascii_lowercase();
+
+    normalized.ends_with(".test") && normalized.len() > ".test".len()
+}
+
+/// Returns `true` if `domain` uses a non-`.test` TLD requiring `/etc/hosts` fallback management.
+pub fn requires_hosts_fallback(domain: &str) -> bool {
+    !is_test_tld(domain)
+}
+
+/// Validates and normalizes a custom project domain to lowercase ASCII.
+///
+/// Supports subdomains (e.g. `api.myapp.test`) and custom TLDs (e.g. `myapp.local`, `myapp.dev`).
+///
+/// # Errors
+///
+/// Returns [`RegistryError::InvalidDomain`] for malformed hostnames or
+/// [`RegistryError::ReservedDomain`] for built-in reserved domains (`pma.test`, `adminer.test`).
+pub fn normalize_domain(raw: &str) -> Result<String, RegistryError> {
+    let trimmed = raw.trim();
+
+    if trimmed.is_empty() {
+        return Err(RegistryError::InvalidDomain {
+            domain: raw.to_string(),
+            reason: "domain must not be empty".to_string(),
+        });
+    }
+
+    if trimmed.contains("://") {
+        return Err(RegistryError::InvalidDomain {
+            domain: raw.to_string(),
+            reason: "enter only the hostname without http:// or https://".to_string(),
+        });
+    }
+
+    if trimmed.contains('/') || trimmed.contains('\\') {
+        return Err(RegistryError::InvalidDomain {
+            domain: raw.to_string(),
+            reason: "domain must not contain path separators".to_string(),
+        });
+    }
+
+    if trimmed.contains(':') {
+        return Err(RegistryError::InvalidDomain {
+            domain: raw.to_string(),
+            reason: "domain must not include a port number".to_string(),
+        });
+    }
+
+    if trimmed.chars().any(char::is_whitespace) {
+        return Err(RegistryError::InvalidDomain {
+            domain: raw.to_string(),
+            reason: "domain must not contain whitespace".to_string(),
+        });
+    }
+
+    let normalized = trimmed.to_ascii_lowercase();
+
+    if normalized.len() > MAX_DOMAIN_LEN {
+        return Err(RegistryError::InvalidDomain {
+            domain: raw.to_string(),
+            reason: format!("domain must be at most {MAX_DOMAIN_LEN} characters"),
+        });
+    }
+
+    if normalized.starts_with('.') || normalized.ends_with('.') {
+        return Err(RegistryError::InvalidDomain {
+            domain: raw.to_string(),
+            reason: "domain must not start or end with a dot".to_string(),
+        });
+    }
+
+    let labels: Vec<&str> = normalized.split('.').collect();
+
+    if labels.len() < 2 {
+        return Err(RegistryError::InvalidDomain {
+            domain: raw.to_string(),
+            reason: "domain must include a TLD (for example, myapp.test or myapp.local)".to_string(),
+        });
+    }
+
+    for label in &labels {
+        validate_domain_label(raw, label)?;
+    }
+
+    let tld = labels[labels.len() - 1];
+
+    if tld.len() < 2 || !tld.chars().any(|ch| ch.is_ascii_alphabetic()) {
+        return Err(RegistryError::InvalidDomain {
+            domain: raw.to_string(),
+            reason: "TLD must be at least 2 characters and contain a letter".to_string(),
+        });
+    }
+
+    if is_reserved_domain(&normalized) {
+        return Err(RegistryError::ReservedDomain(normalized));
+    }
+
+    Ok(normalized)
+}
+
+/// Validates a single dot-separated DNS hostname label.
+fn validate_domain_label(raw_domain: &str, label: &str) -> Result<(), RegistryError> {
+    if label.is_empty() {
+        return Err(RegistryError::InvalidDomain {
+            domain: raw_domain.to_string(),
+            reason: "domain must not contain empty labels (consecutive dots)".to_string(),
+        });
+    }
+
+    if label.len() > MAX_DOMAIN_LABEL_LEN {
+        return Err(RegistryError::InvalidDomain {
+            domain: raw_domain.to_string(),
+            reason: format!("each domain label must be at most {MAX_DOMAIN_LABEL_LEN} characters"),
+        });
+    }
+
+    if label.starts_with('-') || label.ends_with('-') {
+        return Err(RegistryError::InvalidDomain {
+            domain: raw_domain.to_string(),
+            reason: "domain labels must not start or end with a hyphen".to_string(),
+        });
+    }
+
+    if !label
+        .chars()
+        .all(|ch| ch.is_ascii_alphanumeric() || ch == '-')
+    {
+        return Err(RegistryError::InvalidDomain {
+            domain: raw_domain.to_string(),
+            reason: "domain labels may only contain ASCII letters, digits, and hyphens".to_string(),
+        });
+    }
+
+    Ok(())
 }
 
 /// Validates and normalizes an optional relative public subfolder path.
@@ -338,5 +514,58 @@ mod tests {
     fn derives_default_project_name_from_path() {
         assert_eq!(default_project_name(Path::new("/Users/hadi/code/my-blog")), "my-blog");
         assert_eq!(default_project_name(Path::new("/")), "project");
+    }
+
+    #[test]
+    fn validates_and_normalizes_domains_and_rejects_reserved_names() {
+        assert_eq!(
+            normalize_domain("  API.MyApp.TEST  ").unwrap(),
+            "api.myapp.test"
+        );
+        assert_eq!(normalize_domain("myapp.local").unwrap(), "myapp.local");
+        assert_eq!(normalize_domain("sub.my-app.dev").unwrap(), "sub.my-app.dev");
+
+        assert!(is_test_tld("api.myapp.test"));
+        assert!(!requires_hosts_fallback("api.myapp.test"));
+        assert!(!is_test_tld("myapp.local"));
+        assert!(requires_hosts_fallback("myapp.local"));
+        assert!(requires_hosts_fallback("myapp.dev"));
+
+        assert!(matches!(
+            normalize_domain("pma.test"),
+            Err(RegistryError::ReservedDomain(_))
+        ));
+        assert!(matches!(
+            normalize_domain("ADMINER.TEST"),
+            Err(RegistryError::ReservedDomain(_))
+        ));
+        assert!(matches!(
+            normalize_domain(""),
+            Err(RegistryError::InvalidDomain { .. })
+        ));
+        assert!(matches!(
+            normalize_domain("http://myapp.test"),
+            Err(RegistryError::InvalidDomain { .. })
+        ));
+        assert!(matches!(
+            normalize_domain("myapp.test:8080"),
+            Err(RegistryError::InvalidDomain { .. })
+        ));
+        assert!(matches!(
+            normalize_domain("localhost"),
+            Err(RegistryError::InvalidDomain { .. })
+        ));
+        assert!(matches!(
+            normalize_domain("-bad.test"),
+            Err(RegistryError::InvalidDomain { .. })
+        ));
+        assert!(matches!(
+            normalize_domain("a..b.test"),
+            Err(RegistryError::InvalidDomain { .. })
+        ));
+        assert!(matches!(
+            normalize_domain("127.0.0.1"),
+            Err(RegistryError::InvalidDomain { .. })
+        ));
     }
 }

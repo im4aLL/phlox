@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use phlox_core::{
     httpd_pid_path, php_fpm_pid_path, php_fpm_socket_path, php_ini_path_from_phlox_dir, IpcClient,
-    NewProject, ProjectRegistry, ProjectRunState,
+    IpcError, NewProject, ProjectRegistry, ProjectRunState, UpdateProject,
 };
 use phloxd::{
     DaemonConfig, DaemonConfigOverrides, ProcessSupervisor, SupervisorError, PHLOX_APACHE_PORT_ENV,
@@ -92,6 +92,7 @@ impl TestHarness {
         let created = registry
             .add_project(NewProject {
                 name: Some(name.to_string()),
+                domain: None,
                 root_path: project_dir,
                 public_subfolder: subfolder.map(str::to_string),
                 php_version: php_version.to_string(),
@@ -615,4 +616,163 @@ fn daemon_ipc_reload_php_reloads_running_master_and_handles_inactive_versions() 
     client.shutdown().expect("shutdown phloxd");
     let status = child.wait().expect("wait for phloxd exit");
     assert!(status.success());
+}
+
+#[test]
+fn supervisor_and_daemon_report_actionable_port_conflicts_for_http_https_and_admin() {
+    let harness = TestHarness::new("port-conflicts");
+    harness.install_mock_runtimes(&["8.4.23"]);
+
+    let project_id = harness.add_project("conflict-app", Some("public"), "8.4.23");
+
+    // 1. Occupy configured HTTP port with a dummy TcpListener.
+    let http_blocker =
+        TcpListener::bind(("127.0.0.1", harness.http_port)).expect("occupy HTTP port");
+
+    let mut supervisor = ProcessSupervisor::new(harness.daemon_config());
+    let err = supervisor
+        .start_project(project_id)
+        .expect_err("occupied HTTP port must fail with actionable conflict");
+
+    assert!(matches!(
+        err,
+        SupervisorError::PortConflict(ref conflict)
+            if conflict.service == "Caddy HTTP" && conflict.port == harness.http_port
+    ));
+    assert!(err.to_string().contains(&harness.http_port.to_string()));
+    assert_eq!(supervisor.active_project_count(), 0);
+    assert!(supervisor.caddy_pid().is_none());
+
+    drop(http_blocker);
+
+    // 2. Occupy configured Caddy Admin API port with a dummy TcpListener.
+    let admin_blocker =
+        TcpListener::bind(("127.0.0.1", harness.caddy_admin_port)).expect("occupy Admin port");
+
+    let err = supervisor
+        .start_project(project_id)
+        .expect_err("occupied Admin API port must fail with actionable conflict");
+
+    assert!(matches!(
+        err,
+        SupervisorError::PortConflict(ref conflict)
+            if conflict.service == "Caddy Admin API" && conflict.port == harness.caddy_admin_port
+    ));
+    assert!(err.to_string().contains(&harness.caddy_admin_port.to_string()));
+    assert_eq!(supervisor.active_project_count(), 0);
+
+    // 3. Occupy HTTPS port as well and verify DaemonStatus over IPC reports both conflicts.
+    let https_blocker =
+        TcpListener::bind(("127.0.0.1", harness.https_port)).expect("occupy HTTPS port");
+
+    let mut child = harness.spawn_phloxd();
+    let client = IpcClient::new(harness.socket_path.clone());
+    wait_for_daemon_ready(&mut child, &client);
+
+    let daemon_status = client.status().expect("query daemon status");
+    assert!(daemon_status
+        .port_conflicts
+        .iter()
+        .any(|c| c.service == "Caddy HTTPS" && c.port == harness.https_port));
+    assert!(daemon_status
+        .port_conflicts
+        .iter()
+        .any(|c| c.service == "Caddy Admin API" && c.port == harness.caddy_admin_port));
+
+    let ipc_err = client
+        .start_project(project_id)
+        .expect_err("IPC start_project must report Admin API port conflict");
+    assert!(matches!(
+        ipc_err,
+        IpcError::Remote(ref message)
+            if message.contains(&harness.caddy_admin_port.to_string())
+    ));
+
+    drop(admin_blocker);
+    drop(https_blocker);
+
+    // Once blockers are released, daemon status clears conflicts and start succeeds.
+    let cleared_status = client.status().expect("query cleared status");
+    assert!(cleared_status.port_conflicts.is_empty());
+
+    let started = client
+        .start_project(project_id)
+        .expect("start project after clearing conflicts");
+    assert_eq!(started.state, ProjectRunState::Running);
+
+    client.shutdown().expect("shutdown phloxd");
+    let exit = child.wait().expect("wait for phloxd exit");
+    assert!(exit.success());
+}
+
+#[test]
+fn editing_running_project_domain_updates_caddy_routes_with_zero_downtime() {
+    let harness = TestHarness::new("domain-edit-reload");
+    harness.install_mock_runtimes(&["8.4.23"]);
+
+    let project_id = harness.add_project("shop", Some("public"), "8.4.23");
+    let mut supervisor = ProcessSupervisor::new(harness.daemon_config());
+
+    let initial = supervisor
+        .start_project(project_id)
+        .expect("start initial project");
+    assert_eq!(initial.domain, "shop.test");
+
+    let caddy_pid_before = supervisor.caddy_pid().expect("caddy running");
+    let fpm_pid_before = supervisor.php_fpm_pid("8.4.23").expect("php-fpm running");
+
+    let initial_caddy = harness.fetch_caddy_config();
+    assert_eq!(
+        initial_caddy["apps"]["http"]["servers"]["phlox_http"]["routes"][0]["match"][0]["host"],
+        serde_json::json!(["shop.test"])
+    );
+
+    // Edit the project's domain in SQLite to a custom subdomain and reload via restart_project.
+    let registry = ProjectRegistry::open(&harness.db_path).expect("open registry");
+    let existing = registry
+        .get_project(project_id)
+        .expect("get project")
+        .expect("project exists");
+
+    registry
+        .update_project(
+            project_id,
+            UpdateProject {
+                name: existing.name,
+                domain: "api.shop.local".to_string(),
+                root_path: existing.root_path,
+                public_subfolder: existing.public_subfolder,
+                php_version: existing.php_version,
+            },
+        )
+        .expect("update project domain");
+
+    let reloaded = supervisor
+        .restart_project(project_id)
+        .expect("reload running project after domain edit");
+
+    assert_eq!(reloaded.state, ProjectRunState::Running);
+    assert_eq!(reloaded.domain, "api.shop.local");
+    assert_eq!(
+        reloaded.url,
+        format!("http://api.shop.local:{}", harness.http_port)
+    );
+
+    // Zero-downtime check: Caddy and php-fpm stayed alive with the same PIDs.
+    assert_eq!(supervisor.caddy_pid(), Some(caddy_pid_before));
+    assert_eq!(supervisor.php_fpm_pid("8.4.23"), Some(fpm_pid_before));
+
+    // Caddy routes and Apache httpd.conf now serve the updated domain.
+    let updated_caddy = harness.fetch_caddy_config();
+    assert_eq!(
+        updated_caddy["apps"]["http"]["servers"]["phlox_http"]["routes"][0]["match"][0]["host"],
+        serde_json::json!(["api.shop.local"])
+    );
+
+    let httpd_conf =
+        fs::read_to_string(harness.data_dir.join("config/httpd.conf")).expect("read httpd.conf");
+    assert!(httpd_conf.contains("ServerName api.shop.local"));
+    assert!(!httpd_conf.contains("ServerName shop.test"));
+
+    supervisor.shutdown_all();
 }

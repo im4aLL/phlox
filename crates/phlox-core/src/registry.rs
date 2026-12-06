@@ -8,9 +8,9 @@ use rusqlite::{params, Connection, OptionalExtension, Row};
 use crate::catalog::{current_target, RuntimeCatalog};
 use crate::paths::{ensure_parent_dir, resolve_db_path};
 use crate::project::{
-    canonicalize_root_path, default_domain_for_slug, default_project_name,
-    normalize_public_subfolder, slugify, NewProject, Project, RegistryError, UpdateProject,
-    DEFAULT_PROTOCOL,
+    canonicalize_root_path, default_domain_for_slug, default_project_name, is_reserved_domain,
+    normalize_domain, normalize_public_subfolder, slugify, NewProject, Project, RegistryError,
+    UpdateProject, DEFAULT_PROTOCOL,
 };
 
 /// Current SQLite schema version stored in `PRAGMA user_version`.
@@ -148,7 +148,24 @@ impl ProjectRegistry {
             return Err(RegistryError::DuplicateRootPath(canonical_root));
         }
 
-        let (slug, domain) = self.allocate_unique_slug_and_domain(&name)?;
+        let (slug, domain) = match input
+            .domain
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            Some(raw_domain) => {
+                let normalized_domain = normalize_domain(raw_domain)?;
+
+                if self.domain_exists(&normalized_domain, None)? {
+                    return Err(RegistryError::DuplicateDomain(normalized_domain));
+                }
+
+                let slug = self.allocate_unique_slug(&name)?;
+                (slug, normalized_domain)
+            }
+            None => self.allocate_unique_slug_and_domain(&name)?,
+        };
         let now = current_unix_timestamp();
 
         self.conn.execute(
@@ -194,6 +211,7 @@ impl ProjectRegistry {
 
         let canonical_root = canonicalize_root_path(&input.root_path)?;
         let root_path_str = path_to_utf8(&canonical_root)?;
+        let domain = normalize_domain(&input.domain)?;
 
         self.validate_php_version(&input.php_version)?;
 
@@ -203,18 +221,24 @@ impl ProjectRegistry {
             return Err(RegistryError::DuplicateRootPath(canonical_root));
         }
 
+        if self.domain_exists(&domain, Some(id))? {
+            return Err(RegistryError::DuplicateDomain(domain));
+        }
+
         let updated_at = current_unix_timestamp();
 
         self.conn.execute(
             "UPDATE projects
              SET name = ?1,
-                 root_path = ?2,
-                 public_subfolder = ?3,
-                 php_version = ?4,
-                 updated_at = ?5
-             WHERE id = ?6",
+                 domain = ?2,
+                 root_path = ?3,
+                 public_subfolder = ?4,
+                 php_version = ?5,
+                 updated_at = ?6
+             WHERE id = ?7",
             params![
                 name,
+                domain,
                 root_path_str,
                 public_subfolder,
                 input.php_version,
@@ -291,7 +315,51 @@ impl ProjectRegistry {
         Ok(count > 0)
     }
 
-    /// Generates a unique slug and corresponding default `.test` domain for a new project.
+    /// Checks whether `domain` is already used by another project (optionally excluding `exclude_id`).
+    fn domain_exists(&self, domain: &str, exclude_id: Option<i64>) -> Result<bool, RegistryError> {
+        let count: i64 = match exclude_id {
+            Some(id) => self.conn.query_row(
+                "SELECT COUNT(1) FROM projects WHERE LOWER(domain) = LOWER(?1) AND id != ?2",
+                params![domain, id],
+                |row| row.get(0),
+            )?,
+            None => self.conn.query_row(
+                "SELECT COUNT(1) FROM projects WHERE LOWER(domain) = LOWER(?1)",
+                params![domain],
+                |row| row.get(0),
+            )?,
+        };
+
+        Ok(count > 0)
+    }
+
+    /// Generates a unique URL-safe slug for a new project with an explicit custom domain.
+    fn allocate_unique_slug(&self, name: &str) -> Result<String, RegistryError> {
+        let base_slug = slugify(name);
+        let mut suffix: u32 = 1;
+
+        loop {
+            let candidate_slug = if suffix == 1 {
+                base_slug.clone()
+            } else {
+                format!("{base_slug}-{suffix}")
+            };
+
+            let count: i64 = self.conn.query_row(
+                "SELECT COUNT(1) FROM projects WHERE slug = ?1",
+                params![candidate_slug],
+                |row| row.get(0),
+            )?;
+
+            if count == 0 {
+                return Ok(candidate_slug);
+            }
+
+            suffix += 1;
+        }
+    }
+
+    /// Generates a unique slug and corresponding non-reserved default `.test` domain for a new project.
     fn allocate_unique_slug_and_domain(&self, name: &str) -> Result<(String, String), RegistryError> {
         let base_slug = slugify(name);
         let mut suffix: u32 = 1;
@@ -305,8 +373,13 @@ impl ProjectRegistry {
 
             let candidate_domain = default_domain_for_slug(&candidate_slug);
 
+            if is_reserved_domain(&candidate_domain) {
+                suffix += 1;
+                continue;
+            }
+
             let count: i64 = self.conn.query_row(
-                "SELECT COUNT(1) FROM projects WHERE slug = ?1 OR domain = ?2",
+                "SELECT COUNT(1) FROM projects WHERE slug = ?1 OR LOWER(domain) = LOWER(?2)",
                 params![candidate_slug, candidate_domain],
                 |row| row.get(0),
             )?;

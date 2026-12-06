@@ -317,13 +317,21 @@ impl DaemonServer {
             IpcRequest::Ping => IpcResponse::Pong {
                 pid: std::process::id(),
             },
-            IpcRequest::Status => IpcResponse::Status(DaemonStatus {
-                pid: std::process::id(),
-                uptime_secs: self.started_at.elapsed().as_secs(),
-                version: env!("CARGO_PKG_VERSION").to_string(),
-                socket_path: self.socket_path.display().to_string(),
-                dns: self.dns_status(),
-            }),
+            IpcRequest::Status => {
+                let port_conflicts = match self.supervisor.lock() {
+                    Ok(mut supervisor) => supervisor.detect_port_conflicts(),
+                    Err(_) => Vec::new(),
+                };
+
+                IpcResponse::Status(DaemonStatus {
+                    pid: std::process::id(),
+                    uptime_secs: self.started_at.elapsed().as_secs(),
+                    version: env!("CARGO_PKG_VERSION").to_string(),
+                    socket_path: self.socket_path.display().to_string(),
+                    dns: self.dns_status(),
+                    port_conflicts,
+                })
+            }
             IpcRequest::StartProject { project_id } => self.with_supervisor(|supervisor| {
                 match supervisor.start_project(project_id) {
                     Ok(state) => IpcResponse::ProjectState(state),

@@ -4,10 +4,12 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui;
 use phlox_core::{
-    default_project_name, detect_public_subfolder, IpcClient, NewProject, Project, ProjectRegistry,
+    default_domain_for_slug, default_project_name, detect_public_subfolder,
+    requires_hosts_fallback, slugify, IpcClient, NewProject, Project, ProjectRegistry,
     RegistryError, RuntimeKind, UpdateProject,
 };
 
+use crate::hosts_panel::HostsController;
 use crate::php_ini::PhpIniController;
 use crate::project_actions::{ProjectActionKind, ProjectLifecycleController};
 use crate::runtime_downloads::RuntimeDownloadController;
@@ -27,6 +29,8 @@ struct ProjectFormState {
     mode: FormMode,
     name: String,
     name_edited_manually: bool,
+    domain: String,
+    domain_edited_manually: bool,
     root_path: String,
     public_subfolder: String,
     php_version: String,
@@ -40,6 +44,8 @@ impl ProjectFormState {
             mode: FormMode::Add,
             name: String::new(),
             name_edited_manually: false,
+            domain: String::new(),
+            domain_edited_manually: false,
             root_path: String::new(),
             public_subfolder: String::new(),
             php_version: default_php_version,
@@ -55,6 +61,8 @@ impl ProjectFormState {
             },
             name: project.name.clone(),
             name_edited_manually: true,
+            domain: project.domain.clone(),
+            domain_edited_manually: true,
             root_path: project.root_path.display().to_string(),
             public_subfolder: project.public_subfolder.clone().unwrap_or_default(),
             php_version: project.php_version.clone(),
@@ -62,7 +70,7 @@ impl ProjectFormState {
         }
     }
 
-    /// Updates the form after the user selects `folder`, auto-filling name and `/public` or `/web`.
+    /// Updates the form after the user selects `folder`, auto-filling name, default domain, and `/public` or `/web`.
     fn apply_selected_folder(&mut self, folder: &Path) {
         self.root_path = folder.display().to_string();
 
@@ -70,11 +78,15 @@ impl ProjectFormState {
             self.name = default_project_name(folder);
         }
 
+        if !self.domain_edited_manually || self.domain.trim().is_empty() {
+            self.domain = default_domain_for_slug(&slugify(&self.name));
+        }
+
         self.public_subfolder = detect_public_subfolder(folder).unwrap_or_default();
         self.error = None;
     }
 
-    /// Auto-detects `/public` or `/web` (and default name if blank) from the typed `root_path`.
+    /// Auto-detects `/public` or `/web` (and default name/domain if blank) from the typed `root_path`.
     fn auto_detect_from_current_path(&mut self) {
         let trimmed = self.root_path.trim();
 
@@ -92,6 +104,10 @@ impl ProjectFormState {
 
         if self.name.trim().is_empty() {
             self.name = default_project_name(path);
+        }
+
+        if !self.domain_edited_manually || self.domain.trim().is_empty() {
+            self.domain = default_domain_for_slug(&slugify(&self.name));
         }
 
         self.public_subfolder = detect_public_subfolder(path).unwrap_or_default();
@@ -151,6 +167,11 @@ impl ProjectsPanel {
         }
     }
 
+    /// Returns the currently loaded list of registered projects.
+    pub fn projects(&self) -> &[Project] {
+        &self.projects
+    }
+
     /// Reloads the project list from SQLite and updates any cached registry error.
     pub fn reload(&mut self) {
         let Some(registry) = &self.registry else {
@@ -169,6 +190,7 @@ impl ProjectsPanel {
     }
 
     /// Renders the project list, Add/Edit dialog, and Remove confirmation dialog.
+    #[allow(clippy::too_many_arguments)]
     pub fn show(
         &mut self,
         ctx: &egui::Context,
@@ -176,6 +198,7 @@ impl ProjectsPanel {
         downloads: &mut RuntimeDownloadController,
         lifecycle: &mut ProjectLifecycleController,
         php_ini: &mut PhpIniController,
+        hosts: &mut HostsController,
         ipc_client: Option<&IpcClient>,
     ) {
         ui.horizontal(|ui| {
@@ -231,12 +254,13 @@ impl ProjectsPanel {
             ui.add_space(6.0);
         }
 
-        self.render_project_list(ctx, ui, downloads, lifecycle, php_ini, ipc_client);
-        self.render_form_modal(ctx, downloads);
-        self.render_remove_confirmation(ctx, lifecycle, ipc_client);
+        self.render_project_list(ctx, ui, downloads, lifecycle, php_ini, hosts, ipc_client);
+        self.render_form_modal(ctx, downloads, lifecycle, hosts, ipc_client);
+        self.render_remove_confirmation(ctx, lifecycle, hosts, ipc_client);
     }
 
     /// Renders either the empty state or the scrollable list of registered project cards.
+    #[allow(clippy::too_many_arguments)]
     fn render_project_list(
         &mut self,
         ctx: &egui::Context,
@@ -244,6 +268,7 @@ impl ProjectsPanel {
         downloads: &mut RuntimeDownloadController,
         lifecycle: &mut ProjectLifecycleController,
         php_ini: &mut PhpIniController,
+        hosts: &HostsController,
         ipc_client: Option<&IpcClient>,
     ) {
         if self.projects.is_empty() {
@@ -298,6 +323,21 @@ impl ProjectsPanel {
 
                             ui.strong(&project.name);
                             ui.label(format!("({})", project.domain));
+
+                            if requires_hosts_fallback(&project.domain) {
+                                if hosts.is_domain_synced(&project.domain) {
+                                    ui.colored_label(
+                                        egui::Color32::from_rgb(46, 160, 67),
+                                        "/etc/hosts",
+                                    );
+                                } else {
+                                    ui.colored_label(
+                                        egui::Color32::from_rgb(210, 153, 34),
+                                        "Needs /etc/hosts sync",
+                                    );
+                                }
+                            }
+
                             ui.label(format!("PHP {}", project.php_version));
 
                             if downloads.is_installed(RuntimeKind::Php, &project.php_version) {
@@ -477,6 +517,9 @@ impl ProjectsPanel {
         &mut self,
         ctx: &egui::Context,
         downloads: &mut RuntimeDownloadController,
+        lifecycle: &mut ProjectLifecycleController,
+        hosts: &mut HostsController,
+        ipc_client: Option<&IpcClient>,
     ) {
         let Some(mode) = self.form.as_ref().map(|form| form.mode) else {
             return;
@@ -531,8 +574,39 @@ impl ProjectsPanel {
 
                         if name_response.changed() {
                             form.name_edited_manually = !form.name.trim().is_empty();
+
+                            if matches!(form.mode, FormMode::Add) && !form.domain_edited_manually {
+                                if form.name.trim().is_empty() {
+                                    form.domain.clear();
+                                } else {
+                                    form.domain = default_domain_for_slug(&slugify(&form.name));
+                                }
+                            }
                         }
                         ui.end_row();
+
+                        ui.label("Domain:");
+                        let domain_response = ui.add(
+                            egui::TextEdit::singleline(&mut form.domain)
+                                .desired_width(280.0)
+                                .hint_text("e.g. api.myapp.test or myapp.local"),
+                        );
+
+                        if domain_response.changed() {
+                            form.domain_edited_manually = !form.domain.trim().is_empty();
+                        }
+                        ui.end_row();
+
+                        if !form.domain.trim().is_empty()
+                            && requires_hosts_fallback(&form.domain)
+                        {
+                            ui.label("");
+                            ui.colored_label(
+                                egui::Color32::from_rgb(210, 153, 34),
+                                "Non-.test TLD uses /etc/hosts fallback (requires elevation prompt to sync).",
+                            );
+                            ui.end_row();
+                        }
 
                         ui.label("Public Subfolder:");
                         ui.horizontal(|ui| {
@@ -605,7 +679,7 @@ impl ProjectsPanel {
             });
 
         if should_submit {
-            self.submit_active_form(downloads);
+            self.submit_active_form(downloads, lifecycle, hosts, ipc_client);
         } else if should_cancel || !is_open {
             self.form = None;
         }
@@ -616,6 +690,7 @@ impl ProjectsPanel {
         &mut self,
         ctx: &egui::Context,
         lifecycle: &mut ProjectLifecycleController,
+        hosts: &mut HostsController,
         ipc_client: Option<&IpcClient>,
     ) {
         let Some(project) = self.pending_remove.clone() else {
@@ -655,15 +730,21 @@ impl ProjectsPanel {
                 }
             }
 
-            self.confirm_remove(project);
+            self.confirm_remove(project, hosts);
         } else if cancel_remove || !is_open {
             self.pending_remove = None;
         }
     }
 
-    /// Persists the currently active add/edit form into SQLite and ensures the selected PHP version
-    /// is queued for download if it is not yet installed locally.
-    fn submit_active_form(&mut self, downloads: &mut RuntimeDownloadController) {
+    /// Persists the currently active add/edit form into SQLite, queues PHP runtime download if
+    /// needed, refreshes `/etc/hosts` sync status, and reloads routes if a running project was edited.
+    fn submit_active_form(
+        &mut self,
+        downloads: &mut RuntimeDownloadController,
+        lifecycle: &mut ProjectLifecycleController,
+        hosts: &mut HostsController,
+        ipc_client: Option<&IpcClient>,
+    ) {
         let Some(form) = self.form.clone() else {
             return;
         };
@@ -676,16 +757,26 @@ impl ProjectsPanel {
         let root_path = PathBuf::from(form.root_path.trim());
 
         let result: Result<Project, RegistryError> = match form.mode {
-            FormMode::Add => registry.add_project(NewProject {
-                name: normalize_optional_input(&form.name),
-                root_path,
-                public_subfolder,
-                php_version: form.php_version.clone(),
-            }),
+            FormMode::Add => {
+                let explicit_domain = if form.domain_edited_manually {
+                    normalize_optional_input(&form.domain)
+                } else {
+                    None
+                };
+
+                registry.add_project(NewProject {
+                    name: normalize_optional_input(&form.name),
+                    domain: explicit_domain,
+                    root_path,
+                    public_subfolder,
+                    php_version: form.php_version.clone(),
+                })
+            }
             FormMode::Edit { project_id } => registry.update_project(
                 project_id,
                 UpdateProject {
                     name: form.name.clone(),
+                    domain: form.domain.clone(),
                     root_path,
                     public_subfolder,
                     php_version: form.php_version.clone(),
@@ -702,8 +793,27 @@ impl ProjectsPanel {
 
                 downloads.ensure_installed(RuntimeKind::Php, &saved.php_version);
                 self.form = None;
-                self.banner_message = Some(format!("{verb} project \"{}\".", saved.name));
                 self.reload();
+                hosts.refresh(&self.projects);
+
+                if matches!(form.mode, FormMode::Edit { .. }) && lifecycle.is_running(saved.id) {
+                    if let Some(client) = ipc_client {
+                        lifecycle.dispatch(
+                            client.clone(),
+                            saved.id,
+                            saved.name.clone(),
+                            ProjectActionKind::Restart,
+                        );
+                        self.banner_message = Some(format!(
+                            "{verb} project \"{}\" ({}) and reloading routes.",
+                            saved.name, saved.domain
+                        ));
+                        return;
+                    }
+                }
+
+                self.banner_message =
+                    Some(format!("{verb} project \"{}\" ({}).", saved.name, saved.domain));
             }
             Err(err) => {
                 if let Some(active) = self.form.as_mut() {
@@ -714,7 +824,7 @@ impl ProjectsPanel {
     }
 
     /// Removes `project` from SQLite without deleting any files on disk and reloads the list.
-    fn confirm_remove(&mut self, project: Project) {
+    fn confirm_remove(&mut self, project: Project, hosts: &mut HostsController) {
         let Some(registry) = &self.registry else {
             self.pending_remove = None;
             return;
@@ -728,6 +838,7 @@ impl ProjectsPanel {
                     project.name
                 ));
                 self.reload();
+                hosts.refresh(&self.projects);
             }
             Err(err) => {
                 self.pending_remove = None;
@@ -792,39 +903,67 @@ mod tests {
     #[test]
     fn panel_adds_edits_and_removes_project_without_deleting_files() {
         let project_dir = create_temp_project("shop", Some("web"));
+        let second_dir = create_temp_project("blog", None);
         let sentinel = project_dir.join("web").join("index.php");
         fs::write(&sentinel, "<?php echo 'ok';").expect("write sentinel");
 
+        let temp_hosts = project_dir.join("hosts.test");
         let registry = ProjectRegistry::open_in_memory().expect("open in-memory registry");
         let mut panel = ProjectsPanel::from_registry(registry);
         let mut downloads = RuntimeDownloadController::with_error("test offline".to_string());
+        let mut lifecycle = ProjectLifecycleController::new();
+        let mut hosts = HostsController::with_hosts_path(
+            temp_hosts,
+            phlox_core::SetupPlatform::MacOs,
+            panel.projects(),
+        );
         let php_ver = panel.available_php_versions[0].clone();
 
         // Add via form.
         let mut add_form = ProjectFormState::new_add(php_ver.clone());
         add_form.apply_selected_folder(&project_dir);
         panel.form = Some(add_form);
-        panel.submit_active_form(&mut downloads);
+        panel.submit_active_form(&mut downloads, &mut lifecycle, &mut hosts, None);
 
         assert!(panel.form.is_none());
         assert_eq!(panel.projects.len(), 1);
         assert_eq!(panel.projects[0].public_subfolder.as_deref(), Some("web"));
 
-        // Edit via form.
+        // Edit domain to a custom non-.test TLD via form.
         let mut edit_form = ProjectFormState::from_project(&panel.projects[0]);
         edit_form.name = "My Shop".to_string();
+        edit_form.domain = "shop.local".to_string();
         panel.form = Some(edit_form);
-        panel.submit_active_form(&mut downloads);
+        panel.submit_active_form(&mut downloads, &mut lifecycle, &mut hosts, None);
 
         assert_eq!(panel.projects[0].name, "My Shop");
+        assert_eq!(panel.projects[0].domain, "shop.local");
+        assert!(hosts.status().expect("hosts status").needs_sync);
+
+        // Adding a second project with a duplicate domain surfaces an inline validation error.
+        let mut dup_form = ProjectFormState::new_add(php_ver);
+        dup_form.apply_selected_folder(&second_dir);
+        dup_form.domain = "shop.local".to_string();
+        dup_form.domain_edited_manually = true;
+        panel.form = Some(dup_form);
+        panel.submit_active_form(&mut downloads, &mut lifecycle, &mut hosts, None);
+
+        assert!(panel.form.is_some());
+        assert!(panel
+            .form
+            .as_ref()
+            .and_then(|f| f.error.as_deref())
+            .is_some_and(|err| err.contains("already used")));
+        panel.form = None;
 
         // Remove via confirmation handler.
         let to_remove = panel.projects[0].clone();
-        panel.confirm_remove(to_remove);
+        panel.confirm_remove(to_remove, &mut hosts);
 
         assert!(panel.projects.is_empty());
         assert!(sentinel.is_file());
 
         let _ = fs::remove_dir_all(&project_dir);
+        let _ = fs::remove_dir_all(&second_dir);
     }
 }

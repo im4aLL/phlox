@@ -1,6 +1,6 @@
 # PHX-009 - Editable Domains, Custom TLD `/etc/hosts` Fallback & Conflict Detection
 
-- **Status:** `Todo`
+- **Status:** `Done`
 - **Milestone:** Milestone 2 - Domains, Wildcard DNS & HTTPS
 
 ## Summary

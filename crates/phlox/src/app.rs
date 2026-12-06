@@ -4,8 +4,9 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use eframe::egui;
-use phlox_core::{DaemonStatus, DnsResponderStatus, IpcClient};
+use phlox_core::{DaemonStatus, DnsResponderStatus, IpcClient, PortConflict};
 
+use crate::hosts_panel::HostsController;
 use crate::php_ini::PhpIniController;
 use crate::project_actions::ProjectLifecycleController;
 use crate::projects_panel::ProjectsPanel;
@@ -24,7 +25,7 @@ enum DaemonState {
     /// Sidecar daemon is running and managed by the GUI.
     Running {
         sidecar: SidecarDaemon,
-        status: DaemonStatus,
+        status: Box<DaemonStatus>,
         last_error: Option<String>,
     },
     /// Sidecar daemon failed to start or connect on launch.
@@ -42,6 +43,7 @@ pub struct PhloxApp {
     lifecycle: ProjectLifecycleController,
     php_ini: PhpIniController,
     setup: SetupController,
+    hosts: HostsController,
     last_poll: Instant,
 }
 
@@ -56,30 +58,38 @@ impl PhloxApp {
             lifecycle.apply_states(states);
         }
 
+        let projects = ProjectsPanel::open_default();
+        let hosts = HostsController::open_default(projects.projects());
+
         Self {
             state: DaemonState::Running {
                 sidecar,
-                status,
+                status: Box::new(status),
                 last_error: None,
             },
-            projects: ProjectsPanel::open_default(),
+            projects,
             runtime_downloads: RuntimeDownloadController::open_default(),
             lifecycle,
             php_ini: PhpIniController::open_default(),
             setup,
+            hosts,
             last_poll: Instant::now(),
         }
     }
 
     /// Creates a [`PhloxApp`] showing a sidecar startup failure so the user can inspect it.
     pub fn startup_failed(socket_path: PathBuf, error: String) -> Self {
+        let projects = ProjectsPanel::open_default();
+        let hosts = HostsController::open_default(projects.projects());
+
         Self {
             state: DaemonState::StartupFailed { socket_path, error },
-            projects: ProjectsPanel::open_default(),
+            projects,
             runtime_downloads: RuntimeDownloadController::open_default(),
             lifecycle: ProjectLifecycleController::new(),
             php_ini: PhpIniController::open_default(),
             setup: SetupController::open_default(),
+            hosts,
             last_poll: Instant::now(),
         }
     }
@@ -93,6 +103,18 @@ impl PhloxApp {
                 ..
             } => Some(status.dns.clone()),
             _ => None,
+        }
+    }
+
+    /// Returns active port conflicts reported by the connected sidecar daemon, if any.
+    fn port_conflicts(&self) -> Vec<PortConflict> {
+        match &self.state {
+            DaemonState::Running {
+                status,
+                last_error: None,
+                ..
+            } => status.port_conflicts.clone(),
+            _ => Vec::new(),
         }
     }
 
@@ -121,7 +143,7 @@ impl PhloxApp {
             match sidecar.status() {
                 Ok(next_status) => {
                     self.setup.sync_dns_status(&next_status.dns);
-                    *status = next_status;
+                    **status = next_status;
                     *last_error = None;
 
                     if let Ok(project_states) = sidecar.list_project_states() {
@@ -191,6 +213,7 @@ impl PhloxApp {
                         self.refresh_status();
                         self.setup.refresh_status();
                         self.projects.reload();
+                        self.hosts.refresh(self.projects.projects());
                     }
                 });
             });
@@ -210,11 +233,13 @@ impl eframe::App for PhloxApp {
         let has_pending_actions = self.lifecycle.poll();
         let has_pending_reloads = self.php_ini.poll();
         let has_pending_setup = self.setup.poll();
+        let has_pending_hosts = self.hosts.poll(self.projects.projects());
 
         if has_active_downloads
             || has_pending_actions
             || has_pending_reloads
             || has_pending_setup
+            || has_pending_hosts
         {
             ctx.request_repaint_after(DOWNLOAD_REPAINT_INTERVAL);
         } else {
@@ -223,6 +248,7 @@ impl eframe::App for PhloxApp {
 
         let ipc_client = self.ipc_client();
         let dns_status = self.dns_status();
+        let port_conflicts = self.port_conflicts();
 
         self.render_top_bar(ctx);
 
@@ -253,7 +279,9 @@ impl eframe::App for PhloxApp {
                 } => {}
             }
 
+            render_port_conflicts_banner(ui, &port_conflicts);
             self.setup.render_section(ui, dns_status.as_ref());
+            self.hosts.render_section(ui, self.projects.projects());
             self.runtime_downloads.render_section(ui);
             self.projects.show(
                 ctx,
@@ -261,6 +289,7 @@ impl eframe::App for PhloxApp {
                 &mut self.runtime_downloads,
                 &mut self.lifecycle,
                 &mut self.php_ini,
+                &mut self.hosts,
                 ipc_client.as_ref(),
             );
         });
@@ -270,6 +299,34 @@ impl eframe::App for PhloxApp {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.shutdown_sidecar();
     }
+}
+
+/// Renders an actionable warning banner when required Caddy ports (`80`, `443`, `2019`) are occupied.
+fn render_port_conflicts_banner(ui: &mut egui::Ui, conflicts: &[PortConflict]) {
+    if conflicts.is_empty() {
+        return;
+    }
+
+    egui::Frame::group(ui.style()).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.colored_label(
+            egui::Color32::from_rgb(218, 54, 51),
+            format!(
+                "Port Conflict Detected ({} port{} occupied by another service):",
+                conflicts.len(),
+                if conflicts.len() == 1 { "" } else { "s" }
+            ),
+        );
+
+        for conflict in conflicts {
+            ui.add_space(2.0);
+            ui.colored_label(
+                egui::Color32::from_rgb(218, 54, 51),
+                format!("- {}", conflict.summary()),
+            );
+        }
+    });
+    ui.add_space(8.0);
 }
 
 /// Formats an elapsed duration in seconds into a compact human-readable string.

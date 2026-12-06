@@ -10,11 +10,12 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use phlox_core::{
-    build_caddy_bootstrap_config, build_caddy_config, current_target, ensure_php_ini,
-    httpd_pid_path, php_fpm_pid_path, php_fpm_socket_path, project_url, render_httpd_conf,
-    render_php_fpm_conf, runtime_install_dir, ApacheHttpdConfig, ApacheVhostConfig, CaddyConfig,
-    CaddyRouteConfig, CoreError, PhpFpmConfig, PhpReloadStatus, Project, ProjectRegistry,
-    ProjectRunState, ProjectRuntimeState, RegistryError, RuntimeCatalog, RuntimeKind,
+    build_caddy_bootstrap_config, build_caddy_config, check_caddy_ports, current_target,
+    ensure_php_ini, httpd_pid_path, php_fpm_pid_path, php_fpm_socket_path, project_url,
+    render_httpd_conf, render_php_fpm_conf, runtime_install_dir, ApacheHttpdConfig,
+    ApacheVhostConfig, CaddyConfig, CaddyRouteConfig, CoreError, PhpFpmConfig, PhpReloadStatus,
+    PortCheckOptions, PortConflict, Project, ProjectRegistry, ProjectRunState, ProjectRuntimeState,
+    RegistryError, RuntimeCatalog, RuntimeKind,
 };
 use thiserror::Error;
 
@@ -121,6 +122,10 @@ pub enum SupervisorError {
         /// Diagnostic detail explaining what readiness probe was awaited.
         detail: String,
     },
+
+    /// A required Caddy TCP port (`80`, `443`, or Admin API `2019`) is already occupied.
+    #[error("{}", .0.summary())]
+    PortConflict(PortConflict),
 }
 
 /// Supervises shared `php-fpm` pools, Apache `httpd`, and Caddy for active Phlox projects.
@@ -134,6 +139,8 @@ pub struct ProcessSupervisor {
     php_fpm_masters: BTreeMap<String, ManagedProcess>,
     httpd: Option<ManagedProcess>,
     caddy: Option<ManagedProcess>,
+    caddy_listening_http: bool,
+    caddy_listening_https: bool,
 }
 
 impl ProcessSupervisor {
@@ -148,7 +155,29 @@ impl ProcessSupervisor {
             php_fpm_masters: BTreeMap::new(),
             httpd: None,
             caddy: None,
+            caddy_listening_http: false,
+            caddy_listening_https: false,
         }
+    }
+
+    /// Probes Caddy's configured HTTP, HTTPS, and Admin API ports for conflicts with external
+    /// processes, skipping any port currently bound by this supervisor's own running Caddy.
+    pub fn detect_port_conflicts(&mut self) -> Vec<PortConflict> {
+        self.reap_exited_children();
+
+        let caddy_alive = self.caddy.is_some();
+        let options = PortCheckOptions {
+            check_http: !(caddy_alive && self.caddy_listening_http),
+            check_https: !(caddy_alive && self.caddy_listening_https),
+            check_admin: !caddy_alive,
+        };
+
+        check_caddy_ports(
+            self.config.http_port,
+            self.config.https_port,
+            &self.config.caddy_admin_addr,
+            options,
+        )
     }
 
     /// Returns the number of currently active (running) projects.
@@ -242,7 +271,10 @@ impl ProcessSupervisor {
         Ok(self.project_state(&project, ProjectRunState::Stopped))
     }
 
-    /// Reloads `project_id` from SQLite and restarts its serving configuration cleanly.
+    /// Reloads `project_id` from SQLite and updates its serving configuration cleanly.
+    ///
+    /// When Caddy is already running, route changes (including edited project domains) are pushed
+    /// through Caddy's Admin API `/load` with zero downtime.
     ///
     /// # Errors
     ///
@@ -256,10 +288,22 @@ impl ProcessSupervisor {
         self.validate_project_dirs(&project)?;
         self.ensure_state_dirs()?;
 
-        self.active_projects.insert(project_id, project.clone());
-        self.ensure_php_fpm(&project.php_version)?;
-        self.sync_httpd()?;
-        self.sync_caddy()?;
+        let previous = self.active_projects.insert(project_id, project.clone());
+
+        if let Err(err) = self.reconcile_for_start(&project) {
+            match previous {
+                Some(prev) => {
+                    self.active_projects.insert(project_id, prev);
+                }
+                None => {
+                    self.active_projects.remove(&project_id);
+                }
+            }
+
+            self.prune_unused_services();
+            return Err(err);
+        }
+
         self.prune_unused_php_fpm();
 
         Ok(self.project_state(&project, ProjectRunState::Running))
@@ -334,6 +378,8 @@ impl ProcessSupervisor {
     /// Cleanly terminates all supervised child processes and removes their sockets and PID files.
     pub fn shutdown_all(&mut self) {
         self.active_projects.clear();
+        self.caddy_listening_http = false;
+        self.caddy_listening_https = false;
 
         let mut processes = Vec::new();
 
@@ -546,7 +592,36 @@ impl ProcessSupervisor {
             if let Some(caddy) = self.caddy.take() {
                 caddy.stop(DEFAULT_STOP_GRACE_PERIOD);
             }
+            self.caddy_listening_http = false;
+            self.caddy_listening_https = false;
             return Ok(());
+        }
+
+        let needs_http = self
+            .active_projects
+            .values()
+            .any(|project| !project.protocol.eq_ignore_ascii_case("https"));
+        let needs_https = self
+            .active_projects
+            .values()
+            .any(|project| project.protocol.eq_ignore_ascii_case("https"));
+
+        self.reap_exited_children();
+
+        let caddy_alive = self.caddy.is_some();
+        let port_conflicts = check_caddy_ports(
+            self.config.http_port,
+            self.config.https_port,
+            &self.config.caddy_admin_addr,
+            PortCheckOptions {
+                check_http: needs_http && !(caddy_alive && self.caddy_listening_http),
+                check_https: needs_https && !(caddy_alive && self.caddy_listening_https),
+                check_admin: !caddy_alive,
+            },
+        );
+
+        if let Some(conflict) = port_conflicts.into_iter().next() {
+            return Err(SupervisorError::PortConflict(conflict));
         }
 
         self.ensure_caddy_running()?;
@@ -573,6 +648,8 @@ impl ProcessSupervisor {
         write_text_file(&rendered_path, &pretty)?;
 
         self.caddy_client.load_config(&caddy_json)?;
+        self.caddy_listening_http = needs_http;
+        self.caddy_listening_https = needs_https;
 
         Ok(())
     }
@@ -587,6 +664,23 @@ impl ProcessSupervisor {
             if let Some(stale) = self.caddy.take() {
                 stale.stop(DEFAULT_STOP_GRACE_PERIOD);
             }
+            self.caddy_listening_http = false;
+            self.caddy_listening_https = false;
+        }
+
+        let admin_conflicts = check_caddy_ports(
+            self.config.http_port,
+            self.config.https_port,
+            &self.config.caddy_admin_addr,
+            PortCheckOptions {
+                check_http: false,
+                check_https: false,
+                check_admin: true,
+            },
+        );
+
+        if let Some(conflict) = admin_conflicts.into_iter().next() {
+            return Err(SupervisorError::PortConflict(conflict));
         }
 
         let binary = self.resolve_caddy_binary()?;
@@ -628,6 +722,8 @@ impl ProcessSupervisor {
         if let Some(caddy) = self.caddy.as_mut() {
             if !caddy.is_alive() {
                 self.caddy = None;
+                self.caddy_listening_http = false;
+                self.caddy_listening_https = false;
             }
         }
 

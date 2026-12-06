@@ -80,6 +80,7 @@ fn crud_persists_across_reopened_database() {
         let created = registry
             .add_project(NewProject {
                 name: None,
+                domain: None,
                 root_path: project_dir.clone(),
                 public_subfolder: detect_public_subfolder(&project_dir),
                 php_version: php_first.clone(),
@@ -115,6 +116,7 @@ fn crud_persists_across_reopened_database() {
                 project_id,
                 UpdateProject {
                     name: "Symfony Portal".to_string(),
+                    domain: "api.symfony-portal.test".to_string(),
                     root_path: updated_dir.clone(),
                     public_subfolder: Some("/web/".to_string()),
                     php_version: php_second.clone(),
@@ -124,7 +126,7 @@ fn crud_persists_across_reopened_database() {
 
         assert_eq!(updated.name, "Symfony Portal");
         assert_eq!(updated.slug, "laravel-app");
-        assert_eq!(updated.domain, "laravel-app.test");
+        assert_eq!(updated.domain, "api.symfony-portal.test");
         assert_eq!(updated.root_path, canonical_updated);
         assert_eq!(updated.public_subfolder.as_deref(), Some("web"));
         assert_eq!(updated.document_root(), canonical_updated.join("web"));
@@ -140,6 +142,7 @@ fn crud_persists_across_reopened_database() {
             .expect("project exists");
 
         assert_eq!(fetched.name, "Symfony Portal");
+        assert_eq!(fetched.domain, "api.symfony-portal.test");
         assert_eq!(fetched.root_path, canonical_updated);
         assert_eq!(fetched.public_subfolder.as_deref(), Some("web"));
         assert_eq!(fetched.php_version, php_second);
@@ -195,6 +198,7 @@ fn removing_project_never_deletes_files_on_disk() {
     let project = registry
         .add_project(NewProject {
             name: Some(default_project_name(&project_dir)),
+            domain: None,
             root_path: project_dir.clone(),
             public_subfolder: Some("public".to_string()),
             php_version,
@@ -229,6 +233,7 @@ fn rejects_duplicate_and_invalid_paths_subfolders_and_php_versions() {
     let err = registry
         .add_project(NewProject {
             name: None,
+            domain: None,
             root_path: temp.path().join("does-not-exist"),
             public_subfolder: None,
             php_version: valid_php.clone(),
@@ -240,6 +245,7 @@ fn rejects_duplicate_and_invalid_paths_subfolders_and_php_versions() {
     let err = registry
         .add_project(NewProject {
             name: None,
+            domain: None,
             root_path: regular_file,
             public_subfolder: None,
             php_version: valid_php.clone(),
@@ -251,6 +257,7 @@ fn rejects_duplicate_and_invalid_paths_subfolders_and_php_versions() {
     let err = registry
         .add_project(NewProject {
             name: None,
+            domain: None,
             root_path: dir_a.clone(),
             public_subfolder: None,
             php_version: "5.6.40".to_string(),
@@ -262,6 +269,7 @@ fn rejects_duplicate_and_invalid_paths_subfolders_and_php_versions() {
     let err = registry
         .add_project(NewProject {
             name: None,
+            domain: None,
             root_path: dir_a.clone(),
             public_subfolder: Some("../etc".to_string()),
             php_version: valid_php.clone(),
@@ -273,6 +281,7 @@ fn rejects_duplicate_and_invalid_paths_subfolders_and_php_versions() {
     let first = registry
         .add_project(NewProject {
             name: None,
+            domain: None,
             root_path: dir_a.clone(),
             public_subfolder: None,
             php_version: valid_php.clone(),
@@ -282,6 +291,7 @@ fn rejects_duplicate_and_invalid_paths_subfolders_and_php_versions() {
     let second = registry
         .add_project(NewProject {
             name: None,
+            domain: None,
             root_path: dir_b.clone(),
             public_subfolder: None,
             php_version: valid_php.clone(),
@@ -292,6 +302,7 @@ fn rejects_duplicate_and_invalid_paths_subfolders_and_php_versions() {
     let err = registry
         .add_project(NewProject {
             name: Some("Duplicate".to_string()),
+            domain: None,
             root_path: dir_a.join("."),
             public_subfolder: None,
             php_version: valid_php.clone(),
@@ -305,6 +316,7 @@ fn rejects_duplicate_and_invalid_paths_subfolders_and_php_versions() {
             second.id,
             UpdateProject {
                 name: "Site B".to_string(),
+                domain: second.domain.clone(),
                 root_path: dir_a.clone(),
                 public_subfolder: None,
                 php_version: valid_php.clone(),
@@ -319,6 +331,7 @@ fn rejects_duplicate_and_invalid_paths_subfolders_and_php_versions() {
             first.id,
             UpdateProject {
                 name: "   ".to_string(),
+                domain: first.domain.clone(),
                 root_path: dir_a,
                 public_subfolder: None,
                 php_version: valid_php.clone(),
@@ -333,6 +346,7 @@ fn rejects_duplicate_and_invalid_paths_subfolders_and_php_versions() {
             999_999,
             UpdateProject {
                 name: "Ghost".to_string(),
+                domain: "ghost.test".to_string(),
                 root_path: dir_b,
                 public_subfolder: None,
                 php_version: valid_php,
@@ -357,6 +371,7 @@ fn disambiguates_slug_and_domain_for_same_folder_name() {
     let first = registry
         .add_project(NewProject {
             name: None,
+            domain: None,
             root_path: first_dir,
             public_subfolder: None,
             php_version: valid_php.clone(),
@@ -366,6 +381,7 @@ fn disambiguates_slug_and_domain_for_same_folder_name() {
     let second = registry
         .add_project(NewProject {
             name: None,
+            domain: None,
             root_path: second_dir,
             public_subfolder: None,
             php_version: valid_php,
@@ -376,4 +392,121 @@ fn disambiguates_slug_and_domain_for_same_folder_name() {
     assert_eq!(first.domain, "app.test");
     assert_eq!(second.slug, "app-2");
     assert_eq!(second.domain, "app-2.test");
+}
+
+#[test]
+fn validates_custom_domains_prevents_duplicates_and_rejects_reserved_domains() {
+    let temp = TempDir::new("custom-domains");
+    let registry = ProjectRegistry::open_in_memory().expect("open in-memory registry");
+    let valid_php = default_php_version(&registry);
+
+    let dir_a = temp.path().join("api-service");
+    let dir_b = temp.path().join("portal");
+    let dir_pma = temp.path().join("pma");
+
+    fs::create_dir_all(&dir_a).expect("create dir_a");
+    fs::create_dir_all(&dir_b).expect("create dir_b");
+    fs::create_dir_all(&dir_pma).expect("create dir_pma");
+
+    // Reserved domains are rejected explicitly on add.
+    let err = registry
+        .add_project(NewProject {
+            name: Some("Tools".to_string()),
+            domain: Some("PMA.TEST".to_string()),
+            root_path: dir_a.clone(),
+            public_subfolder: None,
+            php_version: valid_php.clone(),
+        })
+        .expect_err("pma.test should be rejected");
+    assert!(matches!(err, RegistryError::ReservedDomain(ref d) if d == "pma.test"));
+
+    let err = registry
+        .add_project(NewProject {
+            name: Some("Tools".to_string()),
+            domain: Some("adminer.test".to_string()),
+            root_path: dir_a.clone(),
+            public_subfolder: None,
+            php_version: valid_php.clone(),
+        })
+        .expect_err("adminer.test should be rejected");
+    assert!(matches!(err, RegistryError::ReservedDomain(ref d) if d == "adminer.test"));
+
+    // Custom subdomain is normalized to lowercase.
+    let first = registry
+        .add_project(NewProject {
+            name: Some("API".to_string()),
+            domain: Some("  API.MyApp.TEST ".to_string()),
+            root_path: dir_a.clone(),
+            public_subfolder: None,
+            php_version: valid_php.clone(),
+        })
+        .expect("add custom domain project");
+    assert_eq!(first.domain, "api.myapp.test");
+
+    // Duplicate domain (case-insensitive) is rejected on add.
+    let err = registry
+        .add_project(NewProject {
+            name: Some("Portal".to_string()),
+            domain: Some("api.myapp.test".to_string()),
+            root_path: dir_b.clone(),
+            public_subfolder: None,
+            php_version: valid_php.clone(),
+        })
+        .expect_err("duplicate domain on add should fail");
+    assert!(matches!(err, RegistryError::DuplicateDomain(ref d) if d == "api.myapp.test"));
+
+    // Non-.test custom TLD is accepted.
+    let second = registry
+        .add_project(NewProject {
+            name: Some("Portal".to_string()),
+            domain: Some("Portal.Local".to_string()),
+            root_path: dir_b.clone(),
+            public_subfolder: None,
+            php_version: valid_php.clone(),
+        })
+        .expect("add custom TLD project");
+    assert_eq!(second.domain, "portal.local");
+
+    // Duplicate domain is rejected on update.
+    let err = registry
+        .update_project(
+            second.id,
+            UpdateProject {
+                name: second.name.clone(),
+                domain: "API.MYAPP.TEST".to_string(),
+                root_path: dir_b.clone(),
+                public_subfolder: None,
+                php_version: valid_php.clone(),
+            },
+        )
+        .expect_err("duplicate domain on update should fail");
+    assert!(matches!(err, RegistryError::DuplicateDomain(ref d) if d == "api.myapp.test"));
+
+    // Updating a project to keep its own domain or switch to a new custom TLD succeeds.
+    let updated = registry
+        .update_project(
+            second.id,
+            UpdateProject {
+                name: second.name.clone(),
+                domain: "portal.dev".to_string(),
+                root_path: dir_b,
+                public_subfolder: None,
+                php_version: valid_php.clone(),
+            },
+        )
+        .expect("update domain to portal.dev");
+    assert_eq!(updated.domain, "portal.dev");
+
+    // Auto-allocation for a folder named "pma" skips the reserved "pma.test" domain.
+    let pma_folder = registry
+        .add_project(NewProject {
+            name: None,
+            domain: None,
+            root_path: dir_pma,
+            public_subfolder: None,
+            php_version: valid_php,
+        })
+        .expect("auto-allocate non-reserved domain for pma folder");
+    assert_ne!(pma_folder.domain, "pma.test");
+    assert_eq!(pma_folder.domain, "pma-2.test");
 }

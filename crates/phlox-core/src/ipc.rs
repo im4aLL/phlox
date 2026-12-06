@@ -8,6 +8,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::error::IpcError;
+use crate::ports::PortConflict;
 
 /// Default read and write timeout for synchronous IPC calls.
 pub const DEFAULT_IPC_TIMEOUT: Duration = Duration::from_secs(2);
@@ -110,6 +111,9 @@ pub struct DaemonStatus {
     /// Status of the embedded `*.test` local UDP DNS responder.
     #[serde(default)]
     pub dns: DnsResponderStatus,
+    /// Detected TCP port conflicts on Caddy HTTP, HTTPS, or Admin API ports.
+    #[serde(default)]
+    pub port_conflicts: Vec<PortConflict>,
 }
 
 /// Response messages sent from `phloxd` back to IPC clients.
@@ -401,6 +405,7 @@ mod tests {
                 listen_addr: Some("127.0.0.1:53535".to_string()),
                 error: None,
             },
+            port_conflicts: Vec::new(),
         };
         let project_state = ProjectRuntimeState {
             project_id: 7,

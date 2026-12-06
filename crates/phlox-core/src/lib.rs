@@ -4,8 +4,10 @@ pub mod archive;
 pub mod catalog;
 pub mod config;
 pub mod error;
+pub mod hosts;
 pub mod ipc;
 pub mod paths;
+pub mod ports;
 pub mod project;
 pub mod registry;
 pub mod runtime;
@@ -23,10 +25,18 @@ pub use config::{
     DEFAULT_CADDY_ADMIN_ADDR, DEFAULT_HTTPS_PORT, DEFAULT_HTTP_PORT,
 };
 pub use error::{CoreError, IpcError};
+pub use hosts::{
+    apply_hosts_plan_to_path, build_elevated_hosts_command, build_hosts_sync_plan,
+    desired_hosts_domains, desired_hosts_domains_from_iter, execute_privileged_hosts_plan,
+    extract_managed_domains, inspect_hosts_status, render_hosts_with_managed_domains, HostsError,
+    HostsSyncPlan, HostsSyncStatus, DEFAULT_HOSTS_IP, DEFAULT_HOSTS_PATH, HOSTS_BEGIN_MARKER,
+    HOSTS_END_MARKER,
+};
 pub use ipc::{
     DaemonStatus, DnsResponderStatus, IpcClient, IpcRequest, IpcResponse, PhpReloadStatus,
     ProjectRunState, ProjectRuntimeState, DEFAULT_IPC_TIMEOUT, LIFECYCLE_IPC_TIMEOUT,
 };
+pub use ports::{check_caddy_ports, probe_port_conflict, PortCheckOptions, PortConflict};
 pub use paths::{
     config_dir_from_phlox_dir, default_db_path, default_phlox_dir, default_runtimes_dir,
     default_socket_path, ensure_parent_dir, httpd_pid_path, logs_dir_from_phlox_dir,
@@ -36,8 +46,9 @@ pub use paths::{
     PHLOX_RUNTIMES_ENV, PHLOX_SOCKET_ENV, PHP_INI_FILE_NAME,
 };
 pub use project::{
-    default_domain_for_slug, default_project_name, detect_public_subfolder,
-    normalize_public_subfolder, slugify, NewProject, Project, RegistryError, UpdateProject,
+    default_domain_for_slug, default_project_name, detect_public_subfolder, is_reserved_domain,
+    is_test_tld, normalize_domain, normalize_public_subfolder, requires_hosts_fallback, slugify,
+    NewProject, Project, RegistryError, UpdateProject, RESERVED_DOMAINS,
 };
 pub use registry::ProjectRegistry;
 pub use runtime::{

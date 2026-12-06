@@ -655,14 +655,14 @@ fn has_network_manager_entries(contents: &str, dns_host: &str, dns_port: u16) ->
 }
 
 /// Single-quotes `value` safely for POSIX shell scripts.
-fn shell_quote(value: &str) -> String {
+pub(crate) fn shell_quote(value: &str) -> String {
     let escaped = value.replace('\'', "'\\''");
 
     format!("'{escaped}'")
 }
 
 /// Escapes backslashes, double quotes, and newlines for AppleScript string literals.
-fn escape_applescript_string(value: &str) -> String {
+pub(crate) fn escape_applescript_string(value: &str) -> String {
     value
         .replace('\\', "\\\\")
         .replace('"', "\\\"")
