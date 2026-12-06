@@ -13,6 +13,7 @@ pub mod project_actions;
 pub mod projects_panel;
 pub mod runtime_downloads;
 pub mod runtimes_panel;
+pub mod settings_panel;
 pub mod setup_panel;
 pub mod sidecar;
 pub mod theme;

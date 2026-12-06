@@ -288,7 +288,8 @@ fn render_custom_php_form(app: &PhloxApp, cx: &mut Context<PhloxApp>) -> impl In
             .child(div().flex_1().min_w_0().child(field))
     };
 
-    let surface_bg = cx.theme().secondary;
+    let card_bg = cx.theme().background;
+    let border_color = cx.theme().border;
     let radius = cx.theme().radius;
 
     let cli_field = h_flex()
@@ -399,7 +400,9 @@ fn render_custom_php_form(app: &PhloxApp, cx: &mut Context<PhloxApp>) -> impl In
         .w_full()
         .p_4()
         .rounded(radius)
-        .bg(surface_bg)
+        .bg(card_bg)
+        .border_1()
+        .border_color(border_color)
         .gap_2p5()
         .child(
             div()

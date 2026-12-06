@@ -234,6 +234,7 @@ fn doctor_reports_all_pass_for_clean_linux_setup_with_real_registry_shims_and_ca
             },
             port_conflicts: Vec::new(),
             startup_recovery: StartupRecoverySummary::default(),
+            memory_bytes: None,
         }),
         daemon_error: None,
         running_project_count: 1,

@@ -1,6 +1,6 @@
 //! Process supervision for shared `php-fpm` masters, Apache `httpd`, and Caddy.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::net::{SocketAddr, TcpStream};
 use std::os::unix::net::UnixStream;
@@ -17,10 +17,12 @@ use phlox_core::{
     project_error_log_path, project_url, render_httpd_conf, render_php_fpm_conf, rotate_all_logs,
     runtime_install_dir, select_compatible_php_version, write_adminer_wrapper,
     write_phpmyadmin_config, ApacheHttpdConfig, ApacheVhostConfig, CaddyConfig, CaddyRouteConfig,
-    CoreError, DbEngine, DbWebUiStatus, DbWebUiTarget, DbWebUiTool, DropDatabaseStatus,
+    CoreError, DbEngine, DbInstanceRestartStatus, DbWebUiStatus, DbWebUiTarget, DbWebUiTool,
+    DropDatabaseStatus,
     LogRotationPolicy, PhpFpmConfig, PhpReloadStatus, PhpSelection, PortCheckOptions, PortConflict,
-    Project, ProjectPathHealth, ProjectRegistry, ProjectRunState, ProjectRuntimeState,
-    RegistryError, RunningDbInstance, RuntimeCatalog, RuntimeKind, PROTOCOL_HTTP,
+    ProcessMemorySnapshot, Project, ProjectPathHealth, ProjectRegistry, ProjectRunState,
+    ProjectRuntimeState, RegistryError, RunningDbInstance, RuntimeCatalog, RuntimeKind,
+    PROTOCOL_HTTP,
 };
 use thiserror::Error;
 
@@ -288,13 +290,83 @@ impl ProcessSupervisor {
         self.postgres.socket_dir(version)
     }
 
-    /// Lists live runtime states for all currently active projects.
+    /// Returns the deduplicated resident memory (RSS) in bytes of `phloxd` and all supervised
+    /// child service trees (Caddy, Apache, PHP-FPM pools, and managed databases).
+    pub fn total_stack_memory_bytes(&self, daemon_pid: u32) -> Option<u64> {
+        let snapshot = ProcessMemorySnapshot::capture()?;
+        let mut root_pids = vec![daemon_pid];
+
+        if let Some(pid) = self.caddy_pid() {
+            root_pids.push(pid);
+        }
+        if let Some(pid) = self.httpd_pid() {
+            root_pids.push(pid);
+        }
+        for process in self.php_fpm_masters.values() {
+            root_pids.push(process.id());
+        }
+        for instance in self.running_db_instances() {
+            if let Some(pid) = self.db_pid(instance.engine, &instance.version) {
+                root_pids.push(pid);
+            }
+        }
+
+        snapshot.combined_tree_rss_bytes(&root_pids)
+    }
+
+    /// Lists live runtime states for all currently active projects, including backing RSS memory.
     pub fn list_project_states(&mut self) -> Vec<ProjectRuntimeState> {
         self.reap_exited_children();
 
+        if self.active_projects.is_empty() {
+            return Vec::new();
+        }
+
+        let snapshot = ProcessMemorySnapshot::capture();
+        let mut php_counts: HashMap<&str, usize> = HashMap::new();
+        let mut db_counts: HashMap<(DbEngine, &str), usize> = HashMap::new();
+
+        for project in self.active_projects.values() {
+            *php_counts.entry(project.php_version.as_str()).or_insert(0) += 1;
+            if let (Some(engine), Some(version)) =
+                (project.parsed_db_engine(), project.db_version.as_deref())
+            {
+                *db_counts.entry((engine, version)).or_insert(0) += 1;
+            }
+        }
+
         self.active_projects
             .values()
-            .map(|project| self.project_state(project, ProjectRunState::Running))
+            .map(|project| {
+                let mut state = self.project_state(project, ProjectRunState::Running);
+                let mut root_pids = Vec::with_capacity(2);
+                let mut shared = php_counts
+                    .get(project.php_version.as_str())
+                    .copied()
+                    .unwrap_or(0)
+                    > 1;
+
+                if let Some(pid) = self.php_fpm_pid(&project.php_version) {
+                    root_pids.push(pid);
+                }
+
+                if let (Some(engine), Some(version)) =
+                    (project.parsed_db_engine(), project.db_version.as_deref())
+                {
+                    if db_counts.get(&(engine, version)).copied().unwrap_or(0) > 1 {
+                        shared = true;
+                    }
+                    if let Some(pid) = self.db_pid(engine, version) {
+                        root_pids.push(pid);
+                    }
+                }
+
+                state.memory_bytes = snapshot
+                    .as_ref()
+                    .and_then(|snap| snap.combined_tree_rss_bytes(&root_pids));
+                state.memory_shared = shared;
+                state
+            })
             .collect()
     }
 
@@ -674,6 +746,64 @@ impl ProcessSupervisor {
             version: Some(version),
             db_name: Some(db_name),
             dropped,
+            message,
+        })
+    }
+
+    /// Restarts a currently running `(engine, version)` database instance on its persisted SQLite
+    /// port, or returns `restarted = false` when the instance is not currently active.
+    pub fn restart_db_instance(
+        &mut self,
+        engine: &str,
+        version: &str,
+    ) -> Result<DbInstanceRestartStatus, SupervisorError> {
+        let parsed_engine = phlox_core::normalize_db_engine(Some(engine))?.ok_or_else(|| {
+            SupervisorError::Registry(phlox_core::RegistryError::InvalidDbEngine(
+                engine.to_string(),
+            ))
+        })?;
+        let trimmed_version = version.trim();
+        let registry = ProjectRegistry::open(&self.config.db_path)?;
+        let port = registry.get_or_allocate_db_port(parsed_engine.as_str(), trimmed_version)?;
+
+        let restarted = match parsed_engine {
+            DbEngine::Mysql | DbEngine::Mariadb => self.mysql.restart_if_running(
+                &self.config,
+                parsed_engine,
+                trimmed_version,
+                port,
+            )?,
+            DbEngine::Postgresql => {
+                self.postgres
+                    .restart_if_running(&self.config, trimmed_version, port)?
+            }
+        };
+
+        if restarted {
+            self.refresh_active_db_web_ui_configs();
+        }
+
+        let message = if restarted {
+            format!(
+                "Restarted {} {} on port {}.",
+                parsed_engine.display_name(),
+                trimmed_version,
+                port
+            )
+        } else {
+            format!(
+                "{} {} is stopped; port {} will be used on next start.",
+                parsed_engine.display_name(),
+                trimmed_version,
+                port
+            )
+        };
+
+        Ok(DbInstanceRestartStatus {
+            engine: parsed_engine.as_str().to_string(),
+            version: trimmed_version.to_string(),
+            port,
+            restarted,
             message,
         })
     }
@@ -1417,6 +1547,8 @@ impl ProcessSupervisor {
             php_version: project.php_version.clone(),
             domain: project.domain.clone(),
             url,
+            memory_bytes: None,
+            memory_shared: false,
         }
     }
 }

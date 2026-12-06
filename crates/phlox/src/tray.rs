@@ -228,22 +228,39 @@ pub fn format_tray_status_summary(running_count: usize) -> String {
     }
 }
 
-/// Generates a crisp 32x32 embedded monochrome RGBA icon depicting a rounded Phlox `P` emblem.
+/// Generates a crisp 32x32 embedded monochrome RGBA icon depicting the 5-petal Phlox flower mark.
 ///
-/// Foreground pixels use opaque white (`255, 255, 255, 255`) on a transparent background so the
-/// icon works both as a macOS template image (alpha-driven) and on dark desktop panels on Linux.
+/// Mirrors the geometry in `packaging/icons/phlox.svg` (five rotated petal ellipses around a
+/// circular center cutout) with 4x4 supersampled anti-aliasing. Foreground pixels use white RGB
+/// (`255, 255, 255`) with coverage-driven alpha so the icon works cleanly both as a macOS template
+/// image (alpha-driven) and on dark desktop panels on Linux.
 pub fn build_embedded_tray_icon_rgba() -> (Vec<u8>, u32, u32) {
     let size = TRAY_ICON_SIZE as usize;
     let mut rgba = vec![0u8; size * size * 4];
+    let samples_per_axis: usize = 4;
+    let total_samples = (samples_per_axis * samples_per_axis) as f32;
 
     for y in 0..size {
         for x in 0..size {
-            if is_tray_emblem_pixel(x, y, size) {
+            let mut covered = 0u32;
+
+            for sy in 0..samples_per_axis {
+                for sx in 0..samples_per_axis {
+                    let fx = x as f32 + (sx as f32 + 0.5) / samples_per_axis as f32;
+                    let fy = y as f32 + (sy as f32 + 0.5) / samples_per_axis as f32;
+                    if is_phlox_flower_sample(fx, fy, size as f32) {
+                        covered += 1;
+                    }
+                }
+            }
+
+            if covered > 0 {
+                let alpha = ((covered as f32 / total_samples) * 255.0).round() as u8;
                 let offset = (y * size + x) * 4;
                 rgba[offset] = 255;
                 rgba[offset + 1] = 255;
                 rgba[offset + 2] = 255;
-                rgba[offset + 3] = 255;
+                rgba[offset + 3] = alpha;
             }
         }
     }
@@ -251,46 +268,43 @@ pub fn build_embedded_tray_icon_rgba() -> (Vec<u8>, u32, u32) {
     (rgba, TRAY_ICON_SIZE, TRAY_ICON_SIZE)
 }
 
-/// Evaluates whether pixel `(x, y)` belongs to the monochrome Phlox `P` badge silhouette.
-fn is_tray_emblem_pixel(x: usize, y: usize, size: usize) -> bool {
-    let fx = x as f32 + 0.5;
-    let fy = y as f32 + 0.5;
-    let half = size as f32 / 2.0;
+/// Evaluates whether subpixel sample `(fx, fy)` falls inside the monochrome Phlox flower mark.
+fn is_phlox_flower_sample(fx: f32, fy: f32, size: f32) -> bool {
+    const PETAL_COUNT: usize = 5;
+    const PETAL_CY: f32 = -98.0;
+    const PETAL_RX: f32 = 46.0;
+    const PETAL_RY: f32 = 74.0;
+    const CENTER_CUTOUT_RADIUS: f32 = 44.0;
+    // Optical vertical offset so the 5-petal silhouette sits balanced inside the square canvas.
+    const OPTICAL_Y_OFFSET: f32 = -13.5;
+    const MAX_HALF_EXTENT: f32 = 165.0;
+    const CANVAS_MARGIN_PX: f32 = 5.0;
 
-    let dx = (fx - half).abs();
-    let dy = (fy - half).abs();
+    let half = size / 2.0;
+    let svg_units_per_px = MAX_HALF_EXTENT / (half - CANVAS_MARGIN_PX);
 
-    // Outer rounded-square ring (2px margin, corner radius 6px, stroke width 2.4px).
-    let outer_half = half - 2.0;
-    let corner_radius = 6.0;
-    let outer_dist = rounded_box_sdf(dx, dy, outer_half, corner_radius);
+    let vx = (fx - half) * svg_units_per_px;
+    let vy = (fy - half) * svg_units_per_px + OPTICAL_Y_OFFSET;
 
-    if (-2.4..=0.0).contains(&outer_dist) {
-        return true;
+    if vx * vx + vy * vy < CENTER_CUTOUT_RADIUS * CENTER_CUTOUT_RADIUS {
+        return false;
     }
 
-    // Inner stylized "P" glyph: vertical stem + upper rounded bowl.
-    let in_stem = (10.0..=13.5).contains(&fx) && (7.5..=24.5).contains(&fy);
-    let in_top_bar = (10.0..=18.5).contains(&fx) && (7.5..=10.8).contains(&fy);
-    let in_mid_bar = (10.0..=18.5).contains(&fx) && (15.2..=18.4).contains(&fy);
+    for petal_index in 0..PETAL_COUNT {
+        let angle = (petal_index as f32) * (std::f32::consts::TAU / PETAL_COUNT as f32);
+        let (sin_a, cos_a) = angle.sin_cos();
 
-    // Semi-circular bowl cap on the right side of the P.
-    let bowl_cx = 18.2;
-    let bowl_cy = 12.95;
-    let bowl_r = ((fx - bowl_cx).powi(2) + (fy - bowl_cy).powi(2)).sqrt();
-    let in_bowl_arc = fx >= bowl_cx && (2.2..=5.45).contains(&bowl_r);
+        let lx = vx * cos_a + vy * sin_a;
+        let ly = -vx * sin_a + vy * cos_a;
 
-    in_stem || in_top_bar || in_mid_bar || in_bowl_arc
-}
+        let ex = lx / PETAL_RX;
+        let ey = (ly - PETAL_CY) / PETAL_RY;
+        if ex * ex + ey * ey <= 1.0 {
+            return true;
+        }
+    }
 
-/// Computes the signed distance from point `(dx, dy)` in the first quadrant to a rounded square.
-fn rounded_box_sdf(dx: f32, dy: f32, half_extent: f32, radius: f32) -> f32 {
-    let qx = dx - (half_extent - radius);
-    let qy = dy - (half_extent - radius);
-    let outside = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt();
-    let inside = qx.max(qy).min(0.0);
-
-    outside + inside - radius
+    false
 }
 
 /// Builds a [`tray_icon::Icon`] from the embedded monochrome RGBA emblem.
@@ -540,6 +554,19 @@ mod tests {
             .count();
         assert!(opaque_pixels > 0);
         assert!(transparent_pixels > 0);
+
+        // Flower mark is left-right symmetric and leaves a transparent hollow center.
+        let size = TRAY_ICON_SIZE as usize;
+        for y in 0..size {
+            for x in 0..(size / 2) {
+                let left_alpha = rgba[(y * size + x) * 4 + 3];
+                let right_alpha = rgba[(y * size + (size - 1 - x)) * 4 + 3];
+                assert_eq!(left_alpha, right_alpha);
+            }
+        }
+        let center_y = (size / 2) + 1;
+        let center_x = size / 2;
+        assert_eq!(rgba[(center_y * size + center_x) * 4 + 3], 0);
 
         assert!(build_embedded_tray_icon().is_ok());
     }

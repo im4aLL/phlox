@@ -75,7 +75,8 @@ pub fn render_projects_view(app: &PhloxApp, cx: &mut Context<PhloxApp>) -> impl 
         )
 }
 
-/// Renders the quiet one-time DNS & Local CA trust status strip (or expanded setup card).
+/// Renders the quiet one-time DNS & Local CA trust status strip (or expanded setup card when
+/// system action is required).
 fn render_setup_strip(app: &PhloxApp, cx: &mut Context<PhloxApp>) -> AnyElement {
     let dns = app.dns_status();
     let dns_running = dns.as_ref().is_some_and(|d| d.running);
@@ -87,16 +88,15 @@ fn render_setup_strip(app: &PhloxApp, cx: &mut Context<PhloxApp>) -> AnyElement 
         || app.setup.last_error().is_some()
         || app.setup.ca_last_notice().is_some()
         || app.setup.ca_last_error().is_some();
-    let show_details = app.setup.show_details();
 
-    // Quiet single-line status strip when healthy and collapsed so projects remain the focus.
-    if !needs_dns_setup && !needs_ca_trust && !has_feedback && !show_details {
+    // Quiet single-line status strip when healthy so projects remain the focus.
+    // Full DNS and Local CA configuration lives on the Settings page.
+    if !needs_dns_setup && !needs_ca_trust && !has_feedback {
         return h_flex()
             .id("setup-strip-quiet")
             .w_full()
             .items_center()
-            .justify_between()
-            .gap_3()
+            .gap_2()
             .py_1()
             .child(
                 h_flex()
@@ -112,19 +112,20 @@ fn render_setup_strip(app: &PhloxApp, cx: &mut Context<PhloxApp>) -> AnyElement 
                         theme::status_tag("HTTPS CA Trusted", StatusTone::Success)
                     }),
             )
-            .child(
-                Button::new("setup-configure-btn")
-                    .ghost()
-                    .xsmall()
-                    .icon(Icon::new(LucideIcon::Settings2))
-                    .label("Configure")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.setup.set_show_details(true);
-                        cx.notify();
-                    })),
-            )
             .into_any_element();
     }
+
+    render_system_setup_card(app, cx)
+}
+
+/// Renders the interactive Wildcard DNS (`*.test`) and Local CA Trust configuration card with
+/// expandable technical details and script previews.
+pub(crate) fn render_system_setup_card(app: &PhloxApp, cx: &mut Context<PhloxApp>) -> AnyElement {
+    let dns = app.dns_status();
+    let setup_status = app.setup.status();
+    let ca_status = app.setup.ca_status();
+    let needs_ca_trust = ca_status.ca_cert_exists && !ca_status.is_fully_trusted();
+    let show_details = app.setup.show_details();
 
     let dns_badge = match &dns {
         Some(d) if d.running => {
@@ -342,7 +343,8 @@ fn render_setup_strip(app: &PhloxApp, cx: &mut Context<PhloxApp>) -> AnyElement 
                 )
             });
 
-    let surface_bg = cx.theme().secondary;
+    let card_bg = cx.theme().background;
+    let border_color = cx.theme().border;
     let radius = cx.theme().radius;
 
     v_flex()
@@ -350,7 +352,9 @@ fn render_setup_strip(app: &PhloxApp, cx: &mut Context<PhloxApp>) -> AnyElement 
         .w_full()
         .p_3p5()
         .rounded(radius)
-        .bg(surface_bg)
+        .bg(card_bg)
+        .border_1()
+        .border_color(border_color)
         .child(setup_header)
         .child(
             Collapsible::new()
@@ -1025,7 +1029,17 @@ fn render_project_row(
     cx: &mut Context<PhloxApp>,
 ) -> impl IntoElement {
     let pid = project.id;
-    let is_running = app.lifecycle.is_running(pid);
+    let runtime_state = app.lifecycle.runtime_state(pid);
+    let is_running = runtime_state.is_some();
+    let project_memory_label = runtime_state.and_then(|state| {
+        state.memory_bytes.map(|bytes| {
+            if state.memory_shared {
+                format!("RAM {} (shared)", format_bytes(bytes))
+            } else {
+                format!("RAM {}", format_bytes(bytes))
+            }
+        })
+    });
     let pending_action = app.lifecycle.pending_action(pid);
     let is_busy = pending_action.is_some();
     let can_start = app.projects.can_start_project(pid);
@@ -1037,15 +1051,27 @@ fn render_project_row(
     let needs_hosts_sync =
         requires_hosts_fallback(&project.domain) && !app.hosts.is_domain_synced(&project.domain);
 
-    let state_tag = if let Some(action) = pending_action {
-        theme::status_tag(action.in_progress_label(), StatusTone::Info)
+    let (status_dot_color, extra_state_tag) = if let Some(action) = pending_action {
+        (
+            cx.theme().blue,
+            Some(theme::status_tag(action.in_progress_label(), StatusTone::Info)),
+        )
     } else if is_running {
-        theme::status_tag("Running", StatusTone::Success)
+        (cx.theme().green, None)
     } else if !can_start {
-        theme::status_tag("Path Missing", StatusTone::Danger)
+        (
+            cx.theme().red,
+            Some(theme::status_tag("Path Missing", StatusTone::Danger)),
+        )
     } else {
-        theme::status_tag("Stopped", StatusTone::Neutral)
+        (cx.theme().muted_foreground.opacity(0.45), None)
     };
+
+    let status_dot = div()
+        .size(px(10.0))
+        .rounded_full()
+        .flex_shrink_0()
+        .bg(status_dot_color);
 
     let db_tag_label = match (project.parsed_db_engine(), project.db_version.as_deref()) {
         (Some(engine), Some(ver)) => format!("{} {ver}", engine.display_name()),
@@ -1215,6 +1241,7 @@ fn render_project_row(
                                 .flex_wrap()
                                 .items_center()
                                 .gap_2()
+                                .child(status_dot)
                                 .child(
                                     div()
                                         .text_sm()
@@ -1222,7 +1249,7 @@ fn render_project_row(
                                         .text_color(cx.theme().foreground)
                                         .child(project.name.clone()),
                                 )
-                                .child(state_tag)
+                                .when_some(extra_state_tag, |el, tag| el.child(tag))
                                 .child(
                                     h_flex()
                                         .items_center()
@@ -1271,6 +1298,9 @@ fn render_project_row(
                                             cx.notify();
                                         })),
                                 )
+                                .when_some(project_memory_label, |el, mem_label| {
+                                    el.child(theme::status_tag(mem_label, StatusTone::Neutral))
+                                })
                                 .when(needs_hosts_sync, |el| {
                                     el.child(theme::status_tag(
                                         "Needs /etc/hosts sync",
@@ -1341,142 +1371,179 @@ fn render_project_details_drawer(
 
     let doc_root = project.document_root().display().to_string();
     let root_dir = project.root_path.display().to_string();
+    let db_details = app.projects.project_db_connection_details(project);
 
-    let mut rows: Vec<(String, AnyElement)> = vec![
-        (
-            "Project Root".to_string(),
-            render_detail_text(root_dir, true, cx),
-        ),
-        (
-            "Document Root".to_string(),
-            render_detail_text(doc_root, true, cx),
-        ),
-        (
-            format!("PHP {php_version} php.ini"),
-            h_flex()
+    let theme = cx.theme();
+    let card_bg = theme.background;
+    let border_color = theme.border;
+    let radius = theme.radius;
+    let muted = theme.muted_foreground;
+    let fg = theme.foreground;
+
+    let kv_row = |label: String, value: String, cx: &App| {
+        h_flex()
+            .w_full()
+            .items_start()
+            .gap_3()
+            .child(
+                div()
+                    .w(px(120.0))
+                    .flex_shrink_0()
+                    .text_xs()
+                    .font_medium()
+                    .text_color(muted)
+                    .child(label),
+            )
+            .child(render_detail_text(value, true, cx))
+    };
+
+    let mut card = v_flex()
+        .w_full()
+        .p_3p5()
+        .gap_3()
+        .rounded(radius)
+        .bg(card_bg)
+        .border_1()
+        .border_color(border_color)
+        .child(
+            v_flex()
                 .w_full()
-                .items_center()
-                .justify_between()
-                .gap_3()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_xs()
-                        .font_family(cx.theme().mono_font_family.clone())
-                        .text_color(cx.theme().foreground)
-                        .child(ini_display),
-                )
+                .gap_2()
                 .child(
                     h_flex()
-                        .flex_shrink_0()
+                        .w_full()
                         .items_center()
-                        .gap_1()
+                        .justify_between()
+                        .gap_2()
                         .child(
-                            Button::new(format!("ini-copy-{pid}"))
-                                .ghost()
-                                .xsmall()
-                                .icon(Icon::new(LucideIcon::Copy))
-                                .label("Copy Path")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(path) =
-                                        this.php_ini.prepare_path_for_copy(&php_ver_copy)
-                                    {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(path));
-                                    }
-                                    cx.notify();
-                                })),
+                            div()
+                                .text_xs()
+                                .font_semibold()
+                                .text_color(fg)
+                                .child(format!("Paths & PHP {php_version}")),
                         )
                         .child(
-                            Button::new(format!("ini-reveal-{pid}"))
-                                .ghost()
-                                .xsmall()
-                                .icon(Icon::new(LucideIcon::FolderOpen))
-                                .label("Reveal")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.php_ini.reveal_file(&php_ver_reveal);
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            Button::new(format!("ini-reload-{pid}"))
-                                .outline()
-                                .xsmall()
-                                .icon(Icon::new(LucideIcon::RefreshCw))
-                                .label("Reload PHP")
-                                .loading(is_reloading)
-                                .disabled(is_reloading || !has_ipc)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(client) = this.ipc_client() {
-                                        this.php_ini
-                                            .dispatch_reload(client, php_ver_reload.clone());
-                                        cx.notify();
-                                    }
-                                })),
+                            h_flex()
+                                .flex_shrink_0()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    Button::new(format!("ini-copy-{pid}"))
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(Icon::new(LucideIcon::Copy))
+                                        .label("Copy php.ini Path")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if let Some(path) =
+                                                this.php_ini.prepare_path_for_copy(&php_ver_copy)
+                                            {
+                                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                                    path,
+                                                ));
+                                            }
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    Button::new(format!("ini-reveal-{pid}"))
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(Icon::new(LucideIcon::FolderOpen))
+                                        .label("Reveal")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.php_ini.reveal_file(&php_ver_reveal);
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    Button::new(format!("ini-reload-{pid}"))
+                                        .outline()
+                                        .xsmall()
+                                        .icon(Icon::new(LucideIcon::RefreshCw))
+                                        .label("Reload PHP")
+                                        .loading(is_reloading)
+                                        .disabled(is_reloading || !has_ipc)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if let Some(client) = this.ipc_client() {
+                                                this.php_ini.dispatch_reload(
+                                                    client,
+                                                    php_ver_reload.clone(),
+                                                );
+                                                cx.notify();
+                                            }
+                                        })),
+                                ),
                         ),
                 )
-                .into_any_element(),
-        ),
-    ];
+                .child(
+                    v_flex()
+                        .w_full()
+                        .gap_1p5()
+                        .child(kv_row("Project Root".to_string(), root_dir, cx))
+                        .child(kv_row("Document Root".to_string(), doc_root, cx))
+                        .child(kv_row("php.ini".to_string(), ini_display, cx)),
+                ),
+        );
 
-    let db_details = app.projects.project_db_connection_details(project);
     if let Some(db) = &db_details {
         let env_snippet = db.env_snippet();
-        rows.push((
-            "Database".to_string(),
-            h_flex()
+        card = card.child(Separator::horizontal()).child(
+            v_flex()
                 .w_full()
-                .items_center()
-                .justify_between()
-                .gap_3()
-                .child(render_detail_text(
-                    format!(
-                        "{} {} ({})",
-                        db.engine.display_name(),
-                        db.version,
-                        db.db_name
-                    ),
-                    false,
-                    cx,
-                ))
+                .gap_2()
                 .child(
-                    Clipboard::new(format!("db-env-copy-{pid}"))
-                        .value(env_snippet)
-                        .label("Copy .env"),
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_semibold()
+                                        .text_color(fg)
+                                        .child("Database"),
+                                )
+                                .child(theme::status_tag(
+                                    format!(
+                                        "{} {} ({})",
+                                        db.engine.display_name(),
+                                        db.version,
+                                        db.db_name
+                                    ),
+                                    StatusTone::Neutral,
+                                )),
+                        )
+                        .child(
+                            Clipboard::new(format!("db-env-copy-{pid}"))
+                                .value(env_snippet)
+                                .label("Copy .env"),
+                        ),
                 )
-                .into_any_element(),
-        ));
-        rows.push((
-            "Host & Port".to_string(),
-            render_detail_text(
-                format!("{} (port {})", db.host_display(), db.port),
-                true,
-                cx,
-            ),
-        ));
-        rows.push((
-            "Credentials".to_string(),
-            render_detail_text(db.credentials_display(), true, cx),
-        ));
-        rows.push((
-            "Unix Socket".to_string(),
-            render_detail_text(db.socket_display(), true, cx),
-        ));
+                .child(
+                    v_flex()
+                        .w_full()
+                        .gap_1p5()
+                        .child(kv_row(
+                            "Host & Port".to_string(),
+                            format!("{} (port {})", db.host_display(), db.port),
+                            cx,
+                        ))
+                        .child(kv_row(
+                            "Credentials".to_string(),
+                            db.credentials_display(),
+                            cx,
+                        ))
+                        .child(kv_row("Unix Socket".to_string(), db.socket_display(), cx)),
+                ),
+        );
     }
 
-    let surface_bg = cx.theme().secondary;
-    let radius = cx.theme().radius;
-
-    v_flex().w_full().pt_3().child(
-        v_flex()
-            .w_full()
-            .px_3p5()
-            .py_2()
-            .rounded(radius)
-            .bg(surface_bg)
-            .child(render_detail_table(rows, cx)),
-    )
+    v_flex().w_full().pt_2p5().child(card)
 }
 
 /// Renders a clean key-value detail text cell using consistent `text_xs` typography.

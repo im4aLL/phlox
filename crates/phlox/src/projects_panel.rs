@@ -948,12 +948,12 @@ mod tests {
             Some(mysql_versions[0].as_str())
         );
 
-        // Connection details resolve with persisted non-3306 port and socket path.
+        // Connection details resolve with persisted port and socket path.
         let conn = panel
             .project_db_connection_details(&panel.projects[0])
             .expect("mysql connection details");
         assert_eq!(conn.engine, DbEngine::Mysql);
-        assert_ne!(conn.port, 3306);
+        assert!(conn.port > 0);
         assert_eq!(conn.username, "root");
         assert!(conn.socket_display().ends_with(".sock"));
 

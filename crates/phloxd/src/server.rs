@@ -369,19 +369,24 @@ impl DaemonServer {
                 pid: std::process::id(),
             },
             IpcRequest::Status => {
-                let port_conflicts = match self.supervisor.lock() {
-                    Ok(mut supervisor) => supervisor.detect_port_conflicts(),
-                    Err(_) => Vec::new(),
+                let daemon_pid = std::process::id();
+                let (port_conflicts, memory_bytes) = match self.supervisor.lock() {
+                    Ok(mut supervisor) => (
+                        supervisor.detect_port_conflicts(),
+                        supervisor.total_stack_memory_bytes(daemon_pid),
+                    ),
+                    Err(_) => (Vec::new(), None),
                 };
 
                 IpcResponse::Status(DaemonStatus {
-                    pid: std::process::id(),
+                    pid: daemon_pid,
                     uptime_secs: self.started_at.elapsed().as_secs(),
                     version: env!("CARGO_PKG_VERSION").to_string(),
                     socket_path: self.socket_path.display().to_string(),
                     dns: self.dns_status(),
                     port_conflicts,
                     startup_recovery: self.startup_recovery.clone(),
+                    memory_bytes,
                 })
             }
             IpcRequest::StartProject { project_id } => {
@@ -437,6 +442,16 @@ impl DaemonServer {
                     },
                 }
             }),
+            IpcRequest::RestartDbInstance { engine, version } => {
+                self.with_supervisor(|supervisor| {
+                    match supervisor.restart_db_instance(&engine, &version) {
+                        Ok(status) => IpcResponse::DbInstanceRestarted(status),
+                        Err(err) => IpcResponse::Error {
+                            message: err.to_string(),
+                        },
+                    }
+                })
+            }
             IpcRequest::Shutdown => {
                 self.shutdown_services();
                 shutdown_flag.store(true, Ordering::SeqCst);

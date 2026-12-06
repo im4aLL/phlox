@@ -21,6 +21,8 @@ pub const MENU_ID_VIEW_LOGS: &str = "phlox.menu.view.logs";
 pub const MENU_ID_VIEW_DOCTOR: &str = "phlox.menu.view.doctor";
 /// Menu item identifier for opening the Setup Wizard modal.
 pub const MENU_ID_SETUP_WIZARD: &str = "phlox.menu.tools.setup_wizard";
+/// Menu item identifier for switching to the Settings view.
+pub const MENU_ID_SETTINGS: &str = "phlox.menu.app.settings";
 /// Menu item identifier for opening the Clean Uninstall modal.
 pub const MENU_ID_CLEAN_UNINSTALL: &str = "phlox.menu.tools.clean_uninstall";
 /// Menu item identifier for hiding the main window to the system tray.
@@ -41,6 +43,8 @@ pub enum NativeMenuAction {
     SwitchTab(ActiveTab),
     /// Open the first-run / system Setup Wizard modal.
     OpenSetupWizard,
+    /// Switch to the Settings view.
+    OpenSettings,
     /// Open the Clean Uninstall modal.
     OpenCleanUninstall,
     /// Hide the main window to the system tray while keeping `phloxd` running.
@@ -61,6 +65,7 @@ pub fn action_from_menu_id(id: &str) -> Option<NativeMenuAction> {
         MENU_ID_VIEW_LOGS => Some(NativeMenuAction::SwitchTab(ActiveTab::Logs)),
         MENU_ID_VIEW_DOCTOR => Some(NativeMenuAction::SwitchTab(ActiveTab::Doctor)),
         MENU_ID_SETUP_WIZARD => Some(NativeMenuAction::OpenSetupWizard),
+        MENU_ID_SETTINGS => Some(NativeMenuAction::OpenSettings),
         MENU_ID_CLEAN_UNINSTALL => Some(NativeMenuAction::OpenCleanUninstall),
         MENU_ID_MINIMIZE_TO_TRAY => Some(NativeMenuAction::MinimizeToTray),
         MENU_ID_SHOW_WINDOW | TRAY_MENU_ID_SHOW => Some(NativeMenuAction::ShowWindow),
@@ -143,6 +148,10 @@ mod tests {
         assert_eq!(
             action_from_menu_id(MENU_ID_SETUP_WIZARD),
             Some(NativeMenuAction::OpenSetupWizard)
+        );
+        assert_eq!(
+            action_from_menu_id(MENU_ID_SETTINGS),
+            Some(NativeMenuAction::OpenSettings)
         );
         assert_eq!(
             action_from_menu_id(MENU_ID_CLEAN_UNINSTALL),

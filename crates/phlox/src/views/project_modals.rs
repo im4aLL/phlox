@@ -8,8 +8,9 @@ use gpui_kit::component::{
     checkbox::Checkbox,
     h_flex,
     input::{Input, InputState},
+    tag::Tag,
     theme::ActiveTheme as _,
-    v_flex, Icon, Selectable as _, Sizable as _, StyledExt as _,
+    v_flex, ColorName, Icon, Sizable as _, StyledExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -141,6 +142,25 @@ pub fn render_project_modals(
     layers
 }
 
+/// Builds a selectable option tag using `Tag::color(ColorName::Indigo)` when selected and an
+/// outlined secondary tag otherwise.
+fn option_chip(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    is_selected: bool,
+) -> Stateful<Div> {
+    let tag = if is_selected {
+        Tag::color(ColorName::Indigo)
+    } else {
+        Tag::secondary().outline()
+    }
+    .flex_shrink_0()
+    .whitespace_nowrap()
+    .child(label.into());
+
+    div().id(id).cursor_pointer().child(tag)
+}
+
 /// Renders a labeled form row with a fixed-width caption.
 fn form_row(label: &'static str, field: impl IntoElement, muted: Hsla) -> impl IntoElement {
     h_flex()
@@ -171,64 +191,58 @@ fn render_project_form(app: &PhloxApp, cx: &mut Context<PhloxApp>) -> AnyElement
     for version in app.projects.available_php_versions() {
         let v = version.clone();
         php_row = php_row.child(
-            Button::new(format!("pf-php-{version}"))
-                .small()
-                .outline()
-                .selected(&form.php_version == version)
-                .label(version.clone())
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.sync_form_from_inputs(cx);
-                    if let Some(f) = this.projects.active_form_mut() {
-                        f.php_version = v.clone();
-                    }
-                    cx.notify();
-                })),
+            option_chip(
+                format!("pf-php-{version}"),
+                version.clone(),
+                &form.php_version == version,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.sync_form_from_inputs(cx);
+                if let Some(f) = this.projects.active_form_mut() {
+                    f.php_version = v.clone();
+                }
+                cx.notify();
+            })),
         );
     }
 
     let proto_btn = |id: &'static str, label: &'static str, value: &'static str| {
-        Button::new(id)
-            .small()
-            .outline()
-            .selected(form.protocol == value)
-            .label(label)
-            .on_click(cx.listener(move |this, _, _, cx| {
+        option_chip(id, label, form.protocol == value).on_click(cx.listener(
+            move |this, _, _, cx| {
                 if let Some(f) = this.projects.active_form_mut() {
                     f.protocol = value.to_string();
                 }
                 cx.notify();
-            }))
+            },
+        ))
     };
 
     let mut engine_row = h_flex().flex_wrap().gap_1p5().child(
-        Button::new("pf-db-none")
-            .small()
-            .outline()
-            .selected(form.db_engine.is_none())
-            .label("None / SQLite")
-            .on_click(cx.listener(|this, _, _, cx| {
+        option_chip("pf-db-none", "None / SQLite", form.db_engine.is_none()).on_click(
+            cx.listener(|this, _, _, cx| {
                 this.sync_form_from_inputs(cx);
                 if let Some(f) = this.projects.active_form_mut() {
                     f.select_db_engine(None, &[]);
                 }
                 cx.notify();
-            })),
+            }),
+        ),
     );
     for engine in [DbEngine::Mysql, DbEngine::Mariadb, DbEngine::Postgresql] {
         engine_row = engine_row.child(
-            Button::new(format!("pf-db-{}", engine.as_str()))
-                .small()
-                .outline()
-                .selected(form.db_engine == Some(engine))
-                .label(engine.display_name())
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.sync_form_from_inputs(cx);
-                    let versions = this.projects.available_db_versions(engine).to_vec();
-                    if let Some(f) = this.projects.active_form_mut() {
-                        f.select_db_engine(Some(engine), &versions);
-                    }
-                    cx.notify();
-                })),
+            option_chip(
+                format!("pf-db-{}", engine.as_str()),
+                engine.display_name(),
+                form.db_engine == Some(engine),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.sync_form_from_inputs(cx);
+                let versions = this.projects.available_db_versions(engine).to_vec();
+                if let Some(f) = this.projects.active_form_mut() {
+                    f.select_db_engine(Some(engine), &versions);
+                }
+                cx.notify();
+            })),
         );
     }
 
@@ -237,17 +251,17 @@ fn render_project_form(app: &PhloxApp, cx: &mut Context<PhloxApp>) -> AnyElement
         for version in app.projects.available_db_versions(engine) {
             let v = version.clone();
             version_row = version_row.child(
-                Button::new(format!("pf-dbv-{version}"))
-                    .small()
-                    .outline()
-                    .selected(&form.db_version == version)
-                    .label(version.clone())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(f) = this.projects.active_form_mut() {
-                            f.db_version = v.clone();
-                        }
-                        cx.notify();
-                    })),
+                option_chip(
+                    format!("pf-dbv-{version}"),
+                    version.clone(),
+                    &form.db_version == version,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(f) = this.projects.active_form_mut() {
+                        f.db_version = v.clone();
+                    }
+                    cx.notify();
+                })),
             );
         }
     }

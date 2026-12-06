@@ -239,6 +239,8 @@ mod tests {
                 php_version: "8.4.23".to_string(),
                 domain: "blog.test".to_string(),
                 url: "http://blog.test".to_string(),
+                memory_bytes: Some(48 * 1024 * 1024),
+                memory_shared: false,
             },
             ProjectRuntimeState {
                 project_id: 2,
@@ -246,6 +248,8 @@ mod tests {
                 php_version: "8.3.32".to_string(),
                 domain: "shop.test".to_string(),
                 url: "http://shop.test".to_string(),
+                memory_bytes: None,
+                memory_shared: false,
             },
         ]);
 

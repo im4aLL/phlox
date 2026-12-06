@@ -17,7 +17,9 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use phlox_core::{DaemonStatus, DnsResponderStatus, IpcClient, PortConflict};
+use phlox_core::{
+    current_process_rss_bytes, DaemonStatus, DnsResponderStatus, IpcClient, PortConflict,
+};
 
 use crate::db_webui_actions::DbWebUiController;
 use crate::doctor_panel::DoctorPanel;
@@ -28,8 +30,9 @@ use crate::onboarding_wizard::OnboardingWizard;
 use crate::php_ini::PhpIniController;
 use crate::project_actions::ProjectLifecycleController;
 use crate::projects_panel::ProjectsPanel;
-use crate::runtime_downloads::RuntimeDownloadController;
+use crate::runtime_downloads::{format_bytes, RuntimeDownloadController};
 use crate::runtimes_panel::RuntimesPanel;
+use crate::settings_panel::SettingsPanel;
 use crate::setup_panel::SetupController;
 use crate::sidecar::SidecarDaemon;
 use crate::theme::{self, StatusTone};
@@ -58,6 +61,7 @@ actions!(
         SwitchToRuntimes,
         SwitchToLogs,
         SwitchToDoctor,
+        OpenSettings,
         OpenSetupWizard,
         OpenCleanUninstall,
         MinimizeToTray,
@@ -90,6 +94,8 @@ pub enum ActiveTab {
     Logs,
     /// Built-in Diagnostics / Doctor health checks view.
     Doctor,
+    /// Application settings view (database ports and local service preferences).
+    Settings,
 }
 
 /// Configures native OS application menus (`Phlox`, `File`, `Edit`, `View`, `Tools`, `Window`)
@@ -103,7 +109,7 @@ pub fn configure_app_menus_and_keybindings(cx: &mut App) {
         KeyBinding::new("cmd-2", SwitchToRuntimes, None),
         KeyBinding::new("cmd-3", SwitchToLogs, None),
         KeyBinding::new("cmd-4", SwitchToDoctor, None),
-        KeyBinding::new("cmd-,", OpenSetupWizard, None),
+        KeyBinding::new("cmd-,", OpenSettings, None),
         KeyBinding::new("cmd-q", QuitPhlox, None),
     ]);
 
@@ -115,7 +121,7 @@ pub fn configure_app_menus_and_keybindings(cx: &mut App) {
         KeyBinding::new("ctrl-2", SwitchToRuntimes, None),
         KeyBinding::new("ctrl-3", SwitchToLogs, None),
         KeyBinding::new("ctrl-4", SwitchToDoctor, None),
-        KeyBinding::new("ctrl-,", OpenSetupWizard, None),
+        KeyBinding::new("ctrl-,", OpenSettings, None),
         KeyBinding::new("ctrl-q", QuitPhlox, None),
     ]);
 
@@ -125,6 +131,7 @@ pub fn configure_app_menus_and_keybindings(cx: &mut App) {
             items: vec![
                 MenuItem::action("About Phlox", AboutPhlox),
                 MenuItem::separator(),
+                MenuItem::action("Settings", OpenSettings),
                 MenuItem::action("Setup Wizard...", OpenSetupWizard),
                 MenuItem::action("Clean Uninstall...", OpenCleanUninstall),
                 MenuItem::separator(),
@@ -167,6 +174,7 @@ pub fn configure_app_menus_and_keybindings(cx: &mut App) {
                 MenuItem::action("Runtimes", SwitchToRuntimes),
                 MenuItem::action("Logs", SwitchToLogs),
                 MenuItem::action("Doctor", SwitchToDoctor),
+                MenuItem::action("Settings", OpenSettings),
             ],
             disabled: false,
         },
@@ -209,11 +217,14 @@ pub struct PhloxApp {
     pub(crate) setup: SetupController,
     pub(crate) hosts: HostsController,
     pub(crate) onboarding: OnboardingWizard,
+    pub(crate) settings: SettingsPanel,
+    pub(crate) settings_inputs: crate::views::settings::SettingsPortInputs,
     pub(crate) uninstall: UninstallModal,
     update_checker: UpdateChecker,
     tray: Option<SystemTray>,
     menu_bar: Option<NativeMenuBar>,
     pub(crate) tray_state: TrayQuitStateMachine,
+    app_memory_bytes: Option<u64>,
     last_poll: Instant,
     focus_handle: FocusHandle,
     _poll_task: Option<Task<()>>,
@@ -291,6 +302,7 @@ impl PhloxApp {
     ) -> Self {
         let custom_php_inputs = crate::views::runtimes::CustomPhpFormInputs::new(window, cx);
         let project_inputs = crate::views::project_modals::ProjectFormInputs::new(window, cx);
+        let settings_inputs = crate::views::settings::SettingsPortInputs::new();
         Self {
             state,
             active_tab: ActiveTab::Projects,
@@ -308,11 +320,14 @@ impl PhloxApp {
             setup,
             hosts,
             onboarding: OnboardingWizard::open_default(),
+            settings: SettingsPanel::open_default(),
+            settings_inputs,
             uninstall: UninstallModal::open_default(),
             update_checker: UpdateChecker::idle(),
             tray: None,
             menu_bar: None,
             tray_state: TrayQuitStateMachine::new(false),
+            app_memory_bytes: current_process_rss_bytes(),
             last_poll: Instant::now(),
             focus_handle: cx.focus_handle(),
             _poll_task: None,
@@ -475,6 +490,7 @@ impl PhloxApp {
     /// Queries the sidecar for fresh [`DaemonStatus`], running project states, and project disk health.
     pub(crate) fn refresh_status(&mut self) {
         self.last_poll = Instant::now();
+        self.app_memory_bytes = current_process_rss_bytes();
         self.projects.refresh_path_health();
 
         if let DaemonState::Running {
@@ -585,6 +601,10 @@ impl PhloxApp {
             ActiveTab::Runtimes => self.runtimes.mark_dirty(),
             ActiveTab::Logs => self.logs.mark_dirty(),
             ActiveTab::Doctor => self.doctor.mark_dirty(),
+            ActiveTab::Settings => {
+                self.settings.clear_feedback();
+                self.settings.mark_dirty();
+            }
         }
     }
 
@@ -597,6 +617,7 @@ impl PhloxApp {
         self.runtimes.mark_dirty();
         self.logs.mark_dirty();
         self.doctor.mark_dirty();
+        self.settings.mark_dirty();
     }
 
     /// Dispatches a [`NativeMenuAction`] emitted by the OS menu bar, system tray, or shortcut.
@@ -623,6 +644,9 @@ impl PhloxApp {
                 self.setup.refresh_status();
                 self.onboarding.open();
             }
+            NativeMenuAction::OpenSettings => {
+                self.select_tab(ActiveTab::Settings);
+            }
             NativeMenuAction::OpenCleanUninstall => {
                 self.uninstall.open();
             }
@@ -641,6 +665,28 @@ impl PhloxApp {
         }
 
         cx.notify();
+    }
+
+    /// Synchronizes `phloxd` and project connection details after a database port change in Settings.
+    pub(crate) fn apply_db_port_change(&mut self, engine: phlox_core::DbEngine, version: &str) {
+        if let DaemonState::Running { sidecar, .. } = &self.state {
+            match sidecar.restart_db_instance(engine.as_str(), version) {
+                Ok(status) => {
+                    if status.restarted {
+                        self.settings.set_feedback(Ok(status.message));
+                    }
+                }
+                Err(err) => {
+                    self.settings.set_feedback(Err(format!(
+                        "Saved port in registry, but failed to restart {} {}: {err}",
+                        engine.display_name(),
+                        version
+                    )));
+                }
+            }
+        }
+
+        self.projects.reload();
     }
 
     /// Renders the native [`TitleBar`] with sidebar toggle, app title, and quick actions.
@@ -698,6 +744,17 @@ impl PhloxApp {
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.setup.refresh_status();
                                     this.onboarding.open();
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("titlebar-settings")
+                                .ghost()
+                                .xsmall()
+                                .icon(Icon::new(LucideIcon::Settings))
+                                .tooltip("Settings")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.select_tab(ActiveTab::Settings);
                                     cx.notify();
                                 })),
                         ),
@@ -761,7 +818,15 @@ impl PhloxApp {
                 cx.notify();
             }));
 
-        let (daemon_label, daemon_tone, daemon_sub) = match &self.state {
+        let settings_item = SidebarMenuItem::new("Settings")
+            .icon(Icon::new(LucideIcon::Settings))
+            .active(self.active_tab == ActiveTab::Settings)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.select_tab(ActiveTab::Settings);
+                cx.notify();
+            }));
+
+        let (daemon_label, daemon_tone, daemon_sub, daemon_memory_bytes) = match &self.state {
             DaemonState::Running {
                 status,
                 last_error: None,
@@ -770,6 +835,7 @@ impl PhloxApp {
                 "Daemon Active",
                 StatusTone::Success,
                 format!("PID {} | {}", status.pid, format_uptime(status.uptime_secs)),
+                status.memory_bytes,
             ),
             DaemonState::Running {
                 last_error: Some(_),
@@ -778,12 +844,25 @@ impl PhloxApp {
                 "Disconnected",
                 StatusTone::Danger,
                 "phloxd unreachable".to_string(),
+                None,
             ),
             DaemonState::StartupFailed { .. } => (
                 "Startup Failed",
                 StatusTone::Danger,
                 "Check daemon error".to_string(),
+                None,
             ),
+        };
+
+        let memory_sub = match (self.app_memory_bytes, daemon_memory_bytes) {
+            (Some(app_mem), Some(svc_mem)) => Some(format!(
+                "App {} | Services {}",
+                format_bytes(app_mem),
+                format_bytes(svc_mem)
+            )),
+            (Some(app_mem), None) => Some(format!("App {}", format_bytes(app_mem))),
+            (None, Some(svc_mem)) => Some(format!("Services {}", format_bytes(svc_mem))),
+            (None, None) => None,
         };
 
         Sidebar::new("phlox-sidebar")
@@ -797,17 +876,19 @@ impl PhloxApp {
                         .when(!collapsed, |el| {
                             el.child(
                                 v_flex()
-                                    .gap_0()
+                                    .gap(px(2.0))
                                     .child(
                                         div()
                                             .text_sm()
+                                            .line_height(relative(1.05))
                                             .font_semibold()
                                             .text_color(cx.theme().foreground)
                                             .child("Phlox"),
                                     )
                                     .child(
                                         div()
-                                            .text_xs()
+                                            .text_size(px(10.0))
+                                            .line_height(relative(1.0))
                                             .text_color(cx.theme().muted_foreground)
                                             .child(version_text),
                                     ),
@@ -821,7 +902,8 @@ impl PhloxApp {
                         .child(projects_item)
                         .child(runtimes_item)
                         .child(logs_item)
-                        .child(doctor_item),
+                        .child(doctor_item)
+                        .child(settings_item),
                 ),
             )
             .footer(
@@ -838,6 +920,14 @@ impl PhloxApp {
                                         .text_color(cx.theme().muted_foreground)
                                         .child(daemon_sub),
                                 )
+                                .when_some(memory_sub, |el, mem_text| {
+                                    el.child(
+                                        div()
+                                            .text_size(px(11.0))
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(mem_text),
+                                    )
+                                })
                         })
                         .when(collapsed, |el| {
                             el.items_center().child(
@@ -1036,6 +1126,9 @@ impl Render for PhloxApp {
             ActiveTab::Doctor => {
                 crate::views::doctor::render_doctor_view(self, cx).into_any_element()
             }
+            ActiveTab::Settings => {
+                crate::views::settings::render_settings_view(self, window, cx).into_any_element()
+            }
         };
 
         v_flex()
@@ -1073,6 +1166,9 @@ impl Render for PhloxApp {
             }))
             .on_action(cx.listener(|this, _: &OpenSetupWizard, window, cx| {
                 this.handle_menu_action(NativeMenuAction::OpenSetupWizard, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
+                this.handle_menu_action(NativeMenuAction::OpenSettings, window, cx);
             }))
             .on_action(cx.listener(|this, _: &OpenCleanUninstall, window, cx| {
                 this.handle_menu_action(NativeMenuAction::OpenCleanUninstall, window, cx);

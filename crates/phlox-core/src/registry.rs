@@ -23,8 +23,11 @@ const SCHEMA_VERSION: u32 = 2;
 /// Busy timeout applied to SQLite connections so GUI, daemon, and CLI shims coexist safely.
 const SQLITE_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Well-known host and Phlox service ports that auto-allocated database ports must never use.
+/// Well-known host and Phlox service ports that auto-allocated fallback database ports avoid.
 const RESERVED_DB_PORTS: &[u16] = &[80, 443, 2019, 3306, 5432, 18080, 33060, 53535];
+
+/// Core Phlox web/DNS infrastructure ports that even user-selected database ports must avoid.
+const RESERVED_INFRA_PORTS: &[u16] = &[80, 443, 2019, 18080, 53535];
 
 /// Maximum attempts when requesting a free non-reserved loopback port from the OS.
 const EPHEMERAL_PORT_MAX_ATTEMPTS: usize = 64;
@@ -444,8 +447,8 @@ impl ProjectRegistry {
     /// Returns the persisted TCP port for `(engine, version)`, allocating and saving a new free
     /// loopback port on first use.
     ///
-    /// Allocated ports never collide with host defaults (`3306`, `5432`, `33060`), Phlox web/DNS
-    /// ports, or any other allocated database instance, and remain stable across restarts.
+    /// For MySQL and MariaDB, defaults to `3306` when it is free on the host and not already
+    /// assigned to another Phlox database instance; otherwise allocates a free ephemeral port.
     ///
     /// # Errors
     ///
@@ -491,6 +494,110 @@ impl ProjectRegistry {
             })?;
 
         Ok(saved.port)
+    }
+
+    /// Persists an explicit TCP `port` for `(engine, version)` after checking for Phlox
+    /// infrastructure port collisions and duplicate database instance assignments.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RegistryError`] if `engine` or `version` is invalid, `port` is `0`, `port`
+    /// collides with Phlox HTTP/HTTPS/DNS ports or another database instance, or SQLite fails.
+    pub fn set_db_port(
+        &self,
+        engine: &str,
+        version: &str,
+        port: u16,
+    ) -> Result<u16, RegistryError> {
+        let Some(parsed_engine) = normalize_db_engine(Some(engine))? else {
+            return Err(RegistryError::InvalidDbEngine(engine.to_string()));
+        };
+
+        let trimmed_version = version.trim();
+
+        if trimmed_version.is_empty() {
+            return Err(RegistryError::MissingDbVersion(
+                parsed_engine.as_str().to_string(),
+            ));
+        }
+
+        if port == 0 {
+            return Err(RegistryError::PortAllocationFailed {
+                engine: parsed_engine.as_str().to_string(),
+                version: trimmed_version.to_string(),
+                reason: "TCP port must be between 1 and 65535".to_string(),
+            });
+        }
+
+        if RESERVED_INFRA_PORTS.contains(&port) {
+            return Err(RegistryError::PortAllocationFailed {
+                engine: parsed_engine.as_str().to_string(),
+                version: trimmed_version.to_string(),
+                reason: format!("port {port} is reserved for Phlox web/DNS services"),
+            });
+        }
+
+        let conflicting_owner: Option<(String, String)> = self
+            .conn
+            .query_row(
+                "SELECT engine, version
+                 FROM database_instances
+                 WHERE port = ?1 AND NOT (engine = ?2 AND version = ?3)",
+                params![i64::from(port), parsed_engine.as_str(), trimmed_version],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+
+        if let Some((other_engine, other_version)) = conflicting_owner {
+            return Err(RegistryError::PortAllocationFailed {
+                engine: parsed_engine.as_str().to_string(),
+                version: trimmed_version.to_string(),
+                reason: format!("port {port} is already assigned to {other_engine} {other_version}"),
+            });
+        }
+
+        let now = current_unix_timestamp();
+
+        self.conn.execute(
+            "INSERT INTO database_instances (engine, version, port, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(engine, version) DO UPDATE SET
+                 port = excluded.port,
+                 updated_at = excluded.updated_at",
+            params![parsed_engine.as_str(), trimmed_version, i64::from(port), now, now],
+        )?;
+
+        Ok(port)
+    }
+
+    /// Resets `(engine, version)` to its default port allocation (`3306` for MySQL/MariaDB if
+    /// free on the host and not assigned to another instance, otherwise a free ephemeral port).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RegistryError`] if `engine` or `version` is invalid, no free port can be bound,
+    /// or SQLite persistence fails.
+    pub fn reset_db_port_to_default(
+        &self,
+        engine: &str,
+        version: &str,
+    ) -> Result<u16, RegistryError> {
+        let Some(parsed_engine) = normalize_db_engine(Some(engine))? else {
+            return Err(RegistryError::InvalidDbEngine(engine.to_string()));
+        };
+
+        let trimmed_version = version.trim();
+
+        if trimmed_version.is_empty() {
+            return Err(RegistryError::MissingDbVersion(
+                parsed_engine.as_str().to_string(),
+            ));
+        }
+
+        let other_allocated =
+            self.allocated_db_ports_excluding(parsed_engine.as_str(), trimmed_version)?;
+        let port = allocate_free_db_port(parsed_engine, trimmed_version, &other_allocated)?;
+        self.set_db_port(parsed_engine.as_str(), trimmed_version, port)
     }
 
     /// Configures pragmas, initializes the schema, and binds catalog versions for `target`.
@@ -584,6 +691,25 @@ impl ProjectRegistry {
     fn allocated_db_ports(&self) -> Result<BTreeSet<u16>, RegistryError> {
         let mut stmt = self.conn.prepare("SELECT port FROM database_instances")?;
         let rows = stmt.query_map([], |row| row.get::<_, u16>(0))?;
+        let mut ports = BTreeSet::new();
+
+        for row in rows {
+            ports.insert(row?);
+        }
+
+        Ok(ports)
+    }
+
+    /// Returns persisted TCP ports in `database_instances` excluding `(engine, version)`.
+    fn allocated_db_ports_excluding(
+        &self,
+        engine: &str,
+        version: &str,
+    ) -> Result<BTreeSet<u16>, RegistryError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT port FROM database_instances WHERE NOT (engine = ?1 AND version = ?2)",
+        )?;
+        let rows = stmt.query_map(params![engine, version], |row| row.get::<_, u16>(0))?;
         let mut ports = BTreeSet::new();
 
         for row in rows {
@@ -813,12 +939,32 @@ fn map_db_instance_row(row: &Row<'_>) -> rusqlite::Result<DatabaseInstance> {
     })
 }
 
-/// Selects a free loopback TCP port for `(engine, version)` that avoids reserved and allocated ports.
+/// Selects a free loopback TCP port for `(engine, version)`.
+///
+/// For MySQL and MariaDB, prefers `3306` when it is not already assigned in `allocated_ports`
+/// and is currently unbound on `127.0.0.1` / `0.0.0.0`. Otherwise falls back to an ephemeral
+/// loopback port avoiding reserved and allocated ports.
 fn allocate_free_db_port(
     engine: DbEngine,
     version: &str,
     allocated_ports: &BTreeSet<u16>,
 ) -> Result<u16, RegistryError> {
+    if matches!(engine, DbEngine::Mysql | DbEngine::Mariadb) {
+        let default_port = engine.default_host_port();
+
+        if !allocated_ports.contains(&default_port)
+            && crate::ports::probe_port_conflict(
+                engine.display_name(),
+                "127.0.0.1",
+                default_port,
+                true,
+            )
+            .is_none()
+        {
+            return Ok(default_port);
+        }
+    }
+
     let mut excluded = allocated_ports.clone();
 
     for &reserved in RESERVED_DB_PORTS {

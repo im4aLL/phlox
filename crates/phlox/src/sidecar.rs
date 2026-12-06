@@ -7,7 +7,10 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use phlox_core::{DaemonStatus, IpcClient, IpcError, PhpReloadStatus, ProjectRuntimeState};
+use phlox_core::{
+    DaemonStatus, DbInstanceRestartStatus, IpcClient, IpcError, PhpReloadStatus,
+    ProjectRuntimeState,
+};
 use thiserror::Error;
 
 /// Optional environment variable to override the `phloxd` binary path.
@@ -195,6 +198,20 @@ impl SidecarDaemon {
     /// Returns [`IpcError`] if the daemon cannot be reached or reloading fails.
     pub fn reload_php(&self, php_version: impl Into<String>) -> Result<PhpReloadStatus, IpcError> {
         self.client.reload_php(php_version)
+    }
+
+    /// Requests `phloxd` to restart a running `(engine, version)` database instance on its updated
+    /// port from SQLite.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IpcError`] if the daemon cannot be reached or restarting the instance fails.
+    pub fn restart_db_instance(
+        &self,
+        engine: impl Into<String>,
+        version: impl Into<String>,
+    ) -> Result<DbInstanceRestartStatus, IpcError> {
+        self.client.restart_db_instance(engine, version)
     }
 
     /// Returns the Unix domain socket path used by this sidecar.

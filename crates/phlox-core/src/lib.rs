@@ -13,6 +13,7 @@ pub mod logs;
 pub mod onboarding;
 pub mod paths;
 pub mod ports;
+pub mod process_memory;
 pub mod project;
 pub mod registry;
 pub mod runtime;
@@ -67,8 +68,9 @@ pub use hosts::{
     HOSTS_END_MARKER,
 };
 pub use ipc::{
-    DaemonStatus, DbWebUiStatus, DnsResponderStatus, DropDatabaseStatus, IpcClient, IpcRequest,
-    IpcResponse, PhpReloadStatus, ProjectRunState, ProjectRuntimeState, StartupRecoverySummary,
+    DaemonStatus, DbInstanceRestartStatus, DbWebUiStatus, DnsResponderStatus, DropDatabaseStatus,
+    IpcClient, IpcRequest, IpcResponse, PhpReloadStatus, ProjectRunState, ProjectRuntimeState,
+    StartupRecoverySummary,
     DEFAULT_IPC_TIMEOUT, LIFECYCLE_IPC_TIMEOUT,
 };
 pub use logs::{
@@ -101,6 +103,7 @@ pub use paths::{
     TMP_DIR_NAME,
 };
 pub use ports::{check_caddy_ports, probe_port_conflict, PortCheckOptions, PortConflict};
+pub use process_memory::{current_process_rss_bytes, ProcessMemorySnapshot};
 pub use project::{
     default_domain_for_slug, default_project_name, derive_db_name, detect_public_subfolder,
     is_reserved_domain, is_test_tld, normalize_db_engine, normalize_db_name, normalize_domain,

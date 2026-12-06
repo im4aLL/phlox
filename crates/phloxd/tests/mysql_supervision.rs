@@ -8,6 +8,7 @@ use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 
 use phlox_core::{db_data_dir, db_pid_path, db_socket_path, DbEngine, NewProject, ProjectRegistry};
 use phloxd::{DaemonConfig, DaemonConfigOverrides, ProcessSupervisor};
@@ -15,6 +16,9 @@ use serde_json::Value;
 
 /// Monotonic counter for generating unique temporary test directories.
 static TEST_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+/// Serializes tests in this file that may bind default port `3306`.
+static TEST_PORT_LOCK: Mutex<()> = Mutex::new(());
 
 /// Isolated temporary workspace with mock runtimes, SQLite DB, and ephemeral non-privileged ports.
 struct DbTestHarness {
@@ -182,6 +186,7 @@ fn read_client_queries(socket_path: &Path) -> Vec<Value> {
 
 #[test]
 fn supervises_mysql_versions_shares_instances_binds_vhost_sockets_and_persists_ports() {
+    let _guard = TEST_PORT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let harness = DbTestHarness::new("mysql");
     harness.install_mock_web_runtimes(&["8.4.23"]);
     harness.install_mock_mysql("8.4.13.1");
@@ -234,7 +239,7 @@ fn supervises_mysql_versions_shares_instances_binds_vhost_sockets_and_persists_p
             .expect("mysqld 8.4 port");
 
         assert!(is_pid_alive(pid_84));
-        assert_ne!(port_84, 3306);
+        assert!(port_84 > 0);
         assert!(sock_84.exists());
         assert!(pid_file_84.exists());
 
@@ -267,7 +272,7 @@ fn supervises_mysql_versions_shares_instances_binds_vhost_sockets_and_persists_p
 
         assert!(is_pid_alive(pid_80));
         assert_ne!(pid_80, pid_84);
-        assert_ne!(port_80, 3306);
+        assert!(port_80 > 0);
         assert_ne!(port_80, port_84);
         assert!(sock_80.exists());
 
@@ -351,6 +356,7 @@ fn supervises_mysql_versions_shares_instances_binds_vhost_sockets_and_persists_p
 
 #[test]
 fn supervises_mariadb_with_install_db_init_socket_and_clean_shutdown() {
+    let _guard = TEST_PORT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let harness = DbTestHarness::new("mariadb");
     harness.install_mock_web_runtimes(&["8.4.23"]);
     harness.install_mock_mariadb("11.8.10");
@@ -380,7 +386,7 @@ fn supervises_mariadb_with_install_db_init_socket_and_clean_shutdown() {
         .expect("mariadbd port");
 
     assert!(is_pid_alive(pid));
-    assert_ne!(port, 3306);
+    assert!(port > 0);
     assert!(sock_maria.exists());
 
     // Confirm mariadb-install-db initialized the empty datadir.

@@ -65,6 +65,13 @@ pub enum IpcRequest {
         #[serde(default)]
         project_id: Option<i64>,
     },
+    /// Restarts a running managed database instance on its persisted port in SQLite, if active.
+    RestartDbInstance {
+        /// Canonical database engine (`"mysql"`, `"mariadb"`, or `"postgresql"`).
+        engine: String,
+        /// Database runtime version string (e.g. `"8.4.13.1"`).
+        version: String,
+    },
 }
 
 /// Live execution state of a registered Phlox project.
@@ -90,6 +97,14 @@ pub struct ProjectRuntimeState {
     pub domain: String,
     /// Effective URL where the project can be visited when running.
     pub url: String,
+    /// Resident memory (RSS) in bytes of the backing PHP-FPM pool and managed database server
+    /// serving this project, when available.
+    #[serde(default)]
+    pub memory_bytes: Option<u64>,
+    /// `true` when at least one backing runtime (`php-fpm` or database server) is shared with
+    /// another currently running project.
+    #[serde(default)]
+    pub memory_shared: bool,
 }
 
 /// Result returned by `phloxd` after handling [`IpcRequest::ReloadPhp`].
@@ -116,6 +131,21 @@ pub struct DropDatabaseStatus {
     pub db_name: Option<String>,
     /// `true` if `DROP DATABASE IF EXISTS` was executed against the managed database instance.
     pub dropped: bool,
+    /// Human-readable summary suitable for UI feedback.
+    pub message: String,
+}
+
+/// Result returned by `phloxd` after handling [`IpcRequest::RestartDbInstance`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DbInstanceRestartStatus {
+    /// Canonical lowercase database engine identifier.
+    pub engine: String,
+    /// Database version string targeted by the restart request.
+    pub version: String,
+    /// Effective persisted TCP port for this instance.
+    pub port: u16,
+    /// `true` if a running database instance was restarted on the updated port.
+    pub restarted: bool,
     /// Human-readable summary suitable for UI feedback.
     pub message: String,
 }
@@ -181,6 +211,9 @@ pub struct DaemonStatus {
     /// Summary of crash/orphan process and socket cleanup performed when `phloxd` started.
     #[serde(default)]
     pub startup_recovery: StartupRecoverySummary,
+    /// Resident memory (RSS) in bytes of `phloxd` and all supervised child service trees.
+    #[serde(default)]
+    pub memory_bytes: Option<u64>,
 }
 
 /// Response messages sent from `phloxd` back to IPC clients.
@@ -207,6 +240,8 @@ pub enum IpcResponse {
     DatabaseDropped(DropDatabaseStatus),
     /// Response to [`IpcRequest::StartDbWebUi`].
     DbWebUiStarted(DbWebUiStatus),
+    /// Response to [`IpcRequest::RestartDbInstance`].
+    DbInstanceRestarted(DbInstanceRestartStatus),
     /// Acknowledgement for [`IpcRequest::Shutdown`].
     ShuttingDown,
     /// Error response for malformed or failed requests.
@@ -453,6 +488,33 @@ impl IpcClient {
         }
     }
 
+    /// Sends [`IpcRequest::RestartDbInstance`] so a running `(engine, version)` instance restarts
+    /// on its updated port from SQLite.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IpcError`] if communication fails or `phloxd` fails to restart the instance.
+    pub fn restart_db_instance(
+        &self,
+        engine: impl Into<String>,
+        version: impl Into<String>,
+    ) -> Result<DbInstanceRestartStatus, IpcError> {
+        let engine = engine.into();
+        let version = version.into();
+
+        match self.send_with_timeout(
+            &IpcRequest::RestartDbInstance { engine, version },
+            LIFECYCLE_IPC_TIMEOUT,
+        )? {
+            IpcResponse::DbInstanceRestarted(status) => Ok(status),
+            IpcResponse::Error { message } => Err(IpcError::Remote(message)),
+            other => Err(IpcError::UnexpectedResponse {
+                expected: "db_instance_restarted",
+                actual: format!("{other:?}"),
+            }),
+        }
+    }
+
     /// Sends [`IpcRequest::StartDbWebUi`] to mount `pma.test` or `adminer.test` and return its URL.
     ///
     /// # Errors
@@ -533,6 +595,7 @@ mod tests {
                 skipped_unrelated_pids: 1,
                 removed_stale_sockets: 2,
             },
+            memory_bytes: Some(128 * 1024 * 1024),
         };
         let project_state = ProjectRuntimeState {
             project_id: 7,
@@ -540,6 +603,8 @@ mod tests {
             php_version: "8.4.23".to_string(),
             domain: "myapp.test".to_string(),
             url: "http://myapp.test".to_string(),
+            memory_bytes: Some(64 * 1024 * 1024),
+            memory_shared: false,
         };
 
         let responses = [

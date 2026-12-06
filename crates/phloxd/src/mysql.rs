@@ -91,6 +91,34 @@ impl MysqlSupervisor {
             .collect()
     }
 
+    /// Restarts the running `(engine, version)` instance on `port` if it is currently active.
+    ///
+    /// Returns `Ok(true)` if an active instance was restarted, or `Ok(false)` if no instance was
+    /// running.
+    pub fn restart_if_running(
+        &mut self,
+        config: &DaemonConfig,
+        engine: DbEngine,
+        version: &str,
+        port: u16,
+    ) -> Result<bool, SupervisorError> {
+        let key = (engine, version.to_string());
+
+        let Some(mut existing) = self.instances.remove(&key) else {
+            return Ok(false);
+        };
+
+        let was_alive = existing.process.is_alive();
+        existing.process.stop(DEFAULT_STOP_GRACE_PERIOD);
+
+        if !was_alive {
+            return Ok(false);
+        }
+
+        self.ensure_instance_running(config, engine, version, port)?;
+        Ok(true)
+    }
+
     /// Ensures the shared MySQL/MariaDB server for `project` is initialized and running on `port`,
     /// auto-creates the project's database over the Unix socket, and returns the socket path.
     ///
@@ -176,7 +204,7 @@ impl MysqlSupervisor {
         let key = (engine, version.to_string());
 
         let already_running = if let Some(existing) = self.instances.get_mut(&key) {
-            if existing.process.is_alive() && socket_path.exists() {
+            if existing.process.is_alive() && existing.port == port && socket_path.exists() {
                 true
             } else {
                 if let Some(stale) = self.instances.remove(&key) {

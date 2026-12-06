@@ -852,9 +852,11 @@ fn persists_project_db_config_and_validates_versions_across_reopen() {
 }
 
 #[test]
-fn persistent_db_port_allocation_avoids_3306_and_survives_reopen() {
+fn persistent_db_port_allocation_prefers_3306_when_free_and_survives_reopen() {
     let temp = TempDir::new("db-ports");
     let db_path = temp.path().join("phlox.db");
+    let host_3306_free = std::net::TcpListener::bind(("127.0.0.1", 3306)).is_ok()
+        && std::net::TcpListener::bind(("0.0.0.0", 3306)).is_ok();
 
     let (port_84, port_80, port_maria, port_pg) = {
         let registry = ProjectRegistry::open(&db_path).expect("open registry");
@@ -872,8 +874,14 @@ fn persistent_db_port_allocation_avoids_3306_and_survives_reopen() {
             .get_or_allocate_db_port("postgresql", "18.7.0")
             .expect("allocate postgres 18.7 port");
 
-        // Never collide with host MySQL (3306), MySQL X (33060), or host PostgreSQL (5432).
-        for port in [p84, p80, pmaria, ppg] {
+        if host_3306_free {
+            assert_eq!(p84, 3306);
+        } else {
+            assert_ne!(p84, 3306);
+        }
+
+        // Subsequent instances must never collide with 3306 (if taken), 33060, or 5432.
+        for port in [p80, pmaria, ppg] {
             assert_ne!(port, 3306);
             assert_ne!(port, 33060);
             assert_ne!(port, 5432);
@@ -978,7 +986,31 @@ fn migrates_v1_database_without_db_name_or_database_instances() {
     let port = registry
         .get_or_allocate_db_port("mysql", "8.4.13.1")
         .expect("allocate port on migrated db");
-    assert_ne!(port, 3306);
+    assert!(port > 0);
+
+    // Explicit custom port update and reset to default.
+    let custom_listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind custom port");
+    let custom_port = custom_listener.local_addr().expect("addr").port();
+    drop(custom_listener);
+
+    let updated = registry
+        .set_db_port("mysql", "8.4.13.1", custom_port)
+        .expect("set custom mysql port");
+    assert_eq!(updated, custom_port);
+    assert_eq!(
+        registry
+            .get_or_allocate_db_port("mysql", "8.4.13.1")
+            .expect("read custom mysql port"),
+        custom_port
+    );
+
+    // Reject reserved Phlox infra ports (e.g. 80).
+    assert!(registry.set_db_port("mysql", "8.4.13.1", 80).is_err());
+
+    let reset_port = registry
+        .reset_db_port_to_default("mysql", "8.4.13.1")
+        .expect("reset mysql port to default");
+    assert!(reset_port > 0);
 }
 
 #[test]
