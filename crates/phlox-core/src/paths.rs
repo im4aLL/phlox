@@ -9,6 +9,9 @@ use crate::error::CoreError;
 /// Environment variable that overrides the default `phloxd` Unix domain socket path.
 pub const PHLOX_SOCKET_ENV: &str = "PHLOX_SOCKET_PATH";
 
+/// Environment variable that overrides the default SQLite project registry database path.
+pub const PHLOX_DB_ENV: &str = "PHLOX_DB_PATH";
+
 /// Default Phlox application directory name under the user's home directory.
 pub const PHLOX_DIR_NAME: &str = ".phlox";
 
@@ -17,6 +20,9 @@ pub const RUN_DIR_NAME: &str = "run";
 
 /// Default filename for the `phloxd` Unix domain socket.
 pub const DAEMON_SOCKET_FILE_NAME: &str = "phloxd.sock";
+
+/// Default filename for the Phlox SQLite registry database.
+pub const DB_FILE_NAME: &str = "phlox.db";
 
 /// Resolves the Phlox data directory (`<home>/.phlox`) from an explicit home directory path.
 pub fn phlox_dir_from_home(home: &Path) -> PathBuf {
@@ -28,6 +34,11 @@ pub fn socket_path_from_home(home: &Path) -> PathBuf {
     phlox_dir_from_home(home)
         .join(RUN_DIR_NAME)
         .join(DAEMON_SOCKET_FILE_NAME)
+}
+
+/// Resolves the default SQLite database path (`<home>/.phlox/phlox.db`) from a home path.
+pub fn db_path_from_home(home: &Path) -> PathBuf {
+    phlox_dir_from_home(home).join(DB_FILE_NAME)
 }
 
 /// Returns the default Phlox data directory (`~/.phlox`) using the `HOME` environment variable.
@@ -50,6 +61,54 @@ pub fn default_socket_path() -> Result<PathBuf, CoreError> {
     let home = read_home_dir()?;
 
     Ok(socket_path_from_home(&home))
+}
+
+/// Returns the default SQLite project registry database path (`~/.phlox/phlox.db`).
+///
+/// # Errors
+///
+/// Returns [`CoreError::MissingHomeDir`] if `HOME` is unset or empty.
+pub fn default_db_path() -> Result<PathBuf, CoreError> {
+    let home = read_home_dir()?;
+
+    Ok(db_path_from_home(&home))
+}
+
+/// Resolves the effective SQLite database path with precedence:
+/// 1. Explicit path (`explicit`), if provided.
+/// 2. `PHLOX_DB_PATH` environment variable, if set and non-empty.
+/// 3. Default path (`~/.phlox/phlox.db`).
+///
+/// # Errors
+///
+/// Returns [`CoreError::MissingHomeDir`] if neither an explicit path nor `PHLOX_DB_PATH`
+/// is provided and `HOME` is unset.
+pub fn resolve_db_path(explicit: Option<PathBuf>) -> Result<PathBuf, CoreError> {
+    let env_override = std::env::var_os(PHLOX_DB_ENV);
+
+    resolve_db_path_with_env(explicit, env_override)
+}
+
+/// Pure helper that resolves the database path using explicit input and an injected env value.
+///
+/// # Errors
+///
+/// Returns [`CoreError::MissingHomeDir`] if falling back to the default path and `HOME` is unset.
+pub fn resolve_db_path_with_env(
+    explicit: Option<PathBuf>,
+    env_override: Option<OsString>,
+) -> Result<PathBuf, CoreError> {
+    if let Some(path) = explicit {
+        return Ok(path);
+    }
+
+    if let Some(raw_env) = env_override {
+        if !raw_env.is_empty() {
+            return Ok(PathBuf::from(raw_env));
+        }
+    }
+
+    default_db_path()
 }
 
 /// Resolves the effective `phloxd` socket path with precedence:
@@ -135,6 +194,37 @@ mod tests {
             socket_path_from_home(home),
             PathBuf::from("/tmp/phlox-test-home/.phlox/run/phloxd.sock")
         );
+        assert_eq!(
+            db_path_from_home(home),
+            PathBuf::from("/tmp/phlox-test-home/.phlox/phlox.db")
+        );
+    }
+
+    #[test]
+    fn explicit_db_path_takes_precedence_over_env() {
+        let explicit = Some(PathBuf::from("/tmp/explicit.db"));
+        let env_val = Some(OsString::from("/tmp/env.db"));
+
+        let resolved = resolve_db_path_with_env(explicit, env_val).expect("resolve db path");
+
+        assert_eq!(resolved, PathBuf::from("/tmp/explicit.db"));
+    }
+
+    #[test]
+    fn env_db_path_is_used_when_explicit_is_none() {
+        let env_val = Some(OsString::from("/tmp/env.db"));
+
+        let resolved = resolve_db_path_with_env(None, env_val).expect("resolve db path");
+
+        assert_eq!(resolved, PathBuf::from("/tmp/env.db"));
+    }
+
+    #[test]
+    fn empty_db_env_override_falls_back_to_default() {
+        let resolved = resolve_db_path_with_env(None, Some(OsString::new()))
+            .expect("resolve fallback db path");
+
+        assert!(resolved.ends_with(".phlox/phlox.db"));
     }
 
     #[test]

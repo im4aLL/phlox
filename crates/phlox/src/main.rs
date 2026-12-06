@@ -8,7 +8,10 @@ use phlox::sidecar::SidecarDaemon;
 use phlox_core::paths::resolve_socket_path;
 
 /// Default initial window dimensions for the Phlox desktop window.
-const WINDOW_SIZE: [f32; 2] = [480.0, 260.0];
+const WINDOW_SIZE: [f32; 2] = [780.0, 560.0];
+
+/// Minimum window dimensions so the project list and modals remain readable.
+const MIN_WINDOW_SIZE: [f32; 2] = [600.0, 420.0];
 
 /// Starts the `phloxd` sidecar and runs the native `eframe` window.
 fn run() -> Result<(), String> {
@@ -20,7 +23,9 @@ fn run() -> Result<(), String> {
     };
 
     let native_options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size(WINDOW_SIZE),
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size(WINDOW_SIZE)
+            .with_min_inner_size(MIN_WINDOW_SIZE),
         ..Default::default()
     };
 

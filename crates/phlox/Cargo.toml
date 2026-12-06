@@ -7,4 +7,5 @@ license.workspace = true
 [dependencies]
 eframe.workspace = true
 phlox-core.workspace = true
+rfd.workspace = true
 thiserror.workspace = true

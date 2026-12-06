@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 use phlox_core::DaemonStatus;
 
+use crate::projects_panel::ProjectsPanel;
 use crate::sidecar::SidecarDaemon;
 
 /// Interval between automatic daemon status refreshes in the GUI.
@@ -29,6 +30,7 @@ enum DaemonState {
 /// Root `eframe::App` implementation for the Phlox desktop window.
 pub struct PhloxApp {
     state: DaemonState,
+    projects: ProjectsPanel,
     last_poll: Instant,
 }
 
@@ -41,6 +43,7 @@ impl PhloxApp {
                 status,
                 last_error: None,
             },
+            projects: ProjectsPanel::open_default(),
             last_poll: Instant::now(),
         }
     }
@@ -49,6 +52,7 @@ impl PhloxApp {
     pub fn startup_failed(socket_path: PathBuf, error: String) -> Self {
         Self {
             state: DaemonState::StartupFailed { socket_path, error },
+            projects: ProjectsPanel::open_default(),
             last_poll: Instant::now(),
         }
     }
@@ -81,10 +85,64 @@ impl PhloxApp {
             sidecar.shutdown();
         }
     }
+
+    /// Renders the top status bar with daemon health summary and window actions.
+    fn render_top_bar(&mut self, ctx: &egui::Context) {
+        egui::TopBottomPanel::top("phlox_top_bar").show(ctx, |ui| {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.heading("Phlox");
+                ui.separator();
+
+                match &self.state {
+                    DaemonState::Running {
+                        status,
+                        last_error: None,
+                        ..
+                    } => {
+                        ui.colored_label(egui::Color32::from_rgb(46, 160, 67), "Daemon Connected");
+                        ui.small(format!(
+                            "PID {} | Uptime {} | v{}",
+                            status.pid,
+                            format_uptime(status.uptime_secs),
+                            status.version
+                        ));
+                    }
+                    DaemonState::Running {
+                        last_error: Some(_),
+                        ..
+                    } => {
+                        ui.colored_label(
+                            egui::Color32::from_rgb(218, 54, 51),
+                            "Daemon Disconnected",
+                        );
+                    }
+                    DaemonState::StartupFailed { .. } => {
+                        ui.colored_label(
+                            egui::Color32::from_rgb(218, 54, 51),
+                            "Daemon Failed to Start",
+                        );
+                    }
+                }
+
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("Quit").clicked() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+
+                    if ui.button("Refresh").clicked() {
+                        self.refresh_status();
+                        self.projects.reload();
+                    }
+                });
+            });
+            ui.add_space(4.0);
+        });
+    }
 }
 
 impl eframe::App for PhloxApp {
-    /// Renders the Phlox status window and periodically refreshes daemon status.
+    /// Renders the Phlox desktop window and periodically refreshes daemon status.
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if self.last_poll.elapsed() >= STATUS_POLL_INTERVAL {
             self.refresh_status();
@@ -92,64 +150,36 @@ impl eframe::App for PhloxApp {
 
         ctx.request_repaint_after(STATUS_POLL_INTERVAL);
 
-        egui::CentralPanel::default().show(ctx, |ui| {
-            ui.heading("Phlox");
-            ui.add_space(8.0);
+        self.render_top_bar(ctx);
 
+        egui::CentralPanel::default().show(ctx, |ui| {
             match &self.state {
                 DaemonState::Running {
-                    status,
-                    last_error: None,
-                    ..
-                } => {
-                    ui.horizontal(|ui| {
-                        ui.label("Daemon Status:");
-                        ui.colored_label(egui::Color32::from_rgb(46, 160, 67), "Connected");
-                    });
-
-                    ui.add_space(10.0);
-                    render_status_details(ui, status);
-                }
-                DaemonState::Running {
-                    status,
                     last_error: Some(err),
                     ..
                 } => {
-                    ui.horizontal(|ui| {
-                        ui.label("Daemon Status:");
-                        ui.colored_label(egui::Color32::from_rgb(218, 54, 51), "Disconnected");
-                    });
-
-                    ui.add_space(6.0);
-                    ui.label(format!("Last error: {err}"));
-                    ui.add_space(10.0);
-                    render_status_details(ui, status);
+                    ui.colored_label(
+                        egui::Color32::from_rgb(218, 54, 51),
+                        format!("Daemon connection error: {err}"),
+                    );
+                    ui.add_space(8.0);
                 }
                 DaemonState::StartupFailed { socket_path, error } => {
-                    ui.horizontal(|ui| {
-                        ui.label("Daemon Status:");
-                        ui.colored_label(egui::Color32::from_rgb(218, 54, 51), "Failed to Start");
-                    });
-
-                    ui.add_space(6.0);
-                    ui.label(format!("Socket Path: {}", socket_path.display()));
-                    ui.label(format!("Error: {error}"));
+                    ui.colored_label(
+                        egui::Color32::from_rgb(218, 54, 51),
+                        format!(
+                            "Daemon failed to start on {}: {error}",
+                            socket_path.display()
+                        ),
+                    );
+                    ui.add_space(8.0);
                 }
+                DaemonState::Running {
+                    last_error: None, ..
+                } => {}
             }
 
-            ui.add_space(16.0);
-            ui.separator();
-            ui.add_space(8.0);
-
-            ui.horizontal(|ui| {
-                if ui.button("Refresh").clicked() {
-                    self.refresh_status();
-                }
-
-                if ui.button("Quit").clicked() {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                }
-            });
+            self.projects.show(ctx, ui);
         });
     }
 
@@ -157,30 +187,6 @@ impl eframe::App for PhloxApp {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.shutdown_sidecar();
     }
-}
-
-/// Renders the daemon metadata key-value grid inside the central panel.
-fn render_status_details(ui: &mut egui::Ui, status: &DaemonStatus) {
-    egui::Grid::new("daemon_status_grid")
-        .num_columns(2)
-        .spacing([16.0, 6.0])
-        .show(ui, |ui| {
-            ui.strong("PID:");
-            ui.label(status.pid.to_string());
-            ui.end_row();
-
-            ui.strong("Uptime:");
-            ui.label(format_uptime(status.uptime_secs));
-            ui.end_row();
-
-            ui.strong("Version:");
-            ui.label(&status.version);
-            ui.end_row();
-
-            ui.strong("Socket:");
-            ui.label(&status.socket_path);
-            ui.end_row();
-        });
 }
 
 /// Formats an elapsed duration in seconds into a compact human-readable string.

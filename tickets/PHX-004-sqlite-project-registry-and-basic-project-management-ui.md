@@ -1,6 +1,6 @@
 # PHX-004 - SQLite Project Registry & Basic Project Management UI
 
-- **Status:** `Todo`
+- **Status:** `Done`
 - **Milestone:** Milestone 1 - First End-to-End PHP Site
 
 ## Summary
