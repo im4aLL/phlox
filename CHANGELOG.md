@@ -4,6 +4,18 @@ All notable changes to Phlox are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-12-06
+
+### Added
+
+- **Settings view**: Added a dedicated Settings page for configuring managed database TCP ports (with default port 3306 preference for MySQL/MariaDB) and System Setup (wildcard `*.test` DNS and local HTTPS CA trust).
+- **Live memory usage**: Added real-time resident memory (RSS) reporting for the Phlox desktop app, daemon service stack, and running projects.
+
+### Changed
+
+- **System tray icon**: Replaced the embedded `P` badge with a monochrome 5-petal Phlox flower mark sized for OS menu bars.
+- **Projects & Runtimes UI**: Replaced running/stopped text badges with green/grey status circles, redesigned the expandable project details drawer, moved DNS/CA configuration controls to Settings, improved Custom PHP form contrast, and tightened the sidebar header layout.
+
 ## [1.1.0] - 2026-12-06
 
 ### Added
@@ -29,5 +41,6 @@ Initial release of Phlox - a native local PHP development environment for macOS 
 - **Onboarding, logs, diagnostics, and uninstall**: Guided First-Run Onboarding Wizard, live per-project and service log viewer, built-in Doctor health checks, and Clean Uninstall workflow.
 - **Cross-platform packaging**: Automated macOS (`.dmg` for `aarch64`/`x86_64`) and Linux (`.AppImage`, `.deb`, `.rpm` for `x86_64`/`aarch64`) packaging scripts and GitHub Actions release pipeline.
 
+[1.2.0]: https://github.com/im4aLL/phlox/releases/tag/v1.2.0
 [1.1.0]: https://github.com/im4aLL/phlox/releases/tag/v1.1.0
 [1.0.0]: https://github.com/im4aLL/phlox/releases/tag/v1.0.0
