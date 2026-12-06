@@ -3,27 +3,22 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use eframe::egui;
 use phlox_core::{
-    default_domain_for_slug, default_project_name, derive_db_name, detect_public_subfolder,
-    requires_hosts_fallback, resolve_phlox_dir, slugify, DbEngine, DbWebUiTool, IpcClient,
-    NewProject, Project, ProjectPathHealth, ProjectRegistry, RegistryError, RuntimeKind,
-    UpdateProject, DEFAULT_PROTOCOL, PROTOCOL_HTTP, PROTOCOL_HTTPS,
+    default_domain_for_slug, default_project_name, detect_public_subfolder, resolve_phlox_dir,
+    slugify, DbEngine, IpcClient, NewProject, Project, ProjectPathHealth, ProjectRegistry,
+    RegistryError, RuntimeKind, UpdateProject, DEFAULT_PROTOCOL,
 };
 
 use crate::db_connection::{
     format_db_selection_label, resolve_db_connection_details, DbConnectionDetails,
 };
-use crate::db_webui_actions::{available_db_web_ui_tools, DbWebUiController};
 use crate::hosts_panel::HostsController;
-use crate::php_ini::PhpIniController;
 use crate::project_actions::{ProjectActionKind, ProjectLifecycleController};
 use crate::runtime_downloads::RuntimeDownloadController;
-use crate::theme::{self, StatusTone};
 
 /// Whether the project editor modal is creating a new project or editing an existing one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FormMode {
+pub enum FormMode {
     /// Creating a new project entry.
     Add,
     /// Editing an existing project identified by its SQLite ID.
@@ -32,28 +27,43 @@ enum FormMode {
 
 /// Editable form state backing the Add / Edit Project modal dialog.
 #[derive(Debug, Clone)]
-struct ProjectFormState {
-    mode: FormMode,
-    name: String,
-    name_edited_manually: bool,
-    domain: String,
-    domain_edited_manually: bool,
-    protocol: String,
-    root_path: String,
-    public_subfolder: String,
-    php_version: String,
-    db_engine: Option<DbEngine>,
-    db_version: String,
-    db_name: String,
-    original_db_engine: Option<DbEngine>,
-    original_db_version: Option<String>,
-    error: Option<String>,
+pub struct ProjectFormState {
+    /// Whether creating a new project or editing an existing one.
+    pub mode: FormMode,
+    /// Project display name.
+    pub name: String,
+    /// Tracks whether the user manually edited the name field.
+    pub name_edited_manually: bool,
+    /// Primary local domain (for example `blog.test`).
+    pub domain: String,
+    /// Tracks whether the user manually edited the domain field.
+    pub domain_edited_manually: bool,
+    /// Serving protocol (`http` or `https`).
+    pub protocol: String,
+    /// Project root directory path.
+    pub root_path: String,
+    /// Optional document root subfolder (for example `public`).
+    pub public_subfolder: String,
+    /// Assigned PHP version.
+    pub php_version: String,
+    /// Optional managed database engine.
+    pub db_engine: Option<DbEngine>,
+    /// Selected database engine version.
+    pub db_version: String,
+    /// Optional explicit database name override.
+    pub db_name: String,
+    /// Original database engine when editing an existing project.
+    pub original_db_engine: Option<DbEngine>,
+    /// Original database version when editing an existing project.
+    pub original_db_version: Option<String>,
+    /// Latest validation or persistence error shown inside the modal.
+    pub error: Option<String>,
 }
 
 impl ProjectFormState {
     /// Creates an empty form for adding a new project with the default PHP version preselected
     /// and database defaulting to `None / SQLite`.
-    fn new_add(default_php_version: String) -> Self {
+    pub fn new_add(default_php_version: String) -> Self {
         Self {
             mode: FormMode::Add,
             name: String::new(),
@@ -74,7 +84,7 @@ impl ProjectFormState {
     }
 
     /// Creates a form pre-populated from an existing [`Project`] for editing.
-    fn from_project(project: &Project) -> Self {
+    pub fn from_project(project: &Project) -> Self {
         let parsed_engine = project.parsed_db_engine();
         let db_version = project.db_version.clone().unwrap_or_default();
         let original_db_version = parsed_engine.and_then(|_| normalize_optional_input(&db_version));
@@ -101,7 +111,7 @@ impl ProjectFormState {
     }
 
     /// Updates the selected database engine and keeps `db_version` bounded by `available_versions`.
-    fn select_db_engine(&mut self, engine: Option<DbEngine>, available_versions: &[String]) {
+    pub fn select_db_engine(&mut self, engine: Option<DbEngine>, available_versions: &[String]) {
         self.db_engine = engine;
 
         match engine {
@@ -117,14 +127,14 @@ impl ProjectFormState {
     }
 
     /// Returns the normalized selected database version when a managed engine is active.
-    fn normalized_db_version(&self) -> Option<String> {
+    pub fn normalized_db_version(&self) -> Option<String> {
         self.db_engine?;
         normalize_optional_input(&self.db_version)
     }
 
     /// Returns `true` when editing an existing project and either `db_engine` or `db_version`
     /// differs from the project's persisted configuration.
-    fn has_db_engine_or_version_changed(&self) -> bool {
+    pub fn has_db_engine_or_version_changed(&self) -> bool {
         if !matches!(self.mode, FormMode::Edit { .. }) {
             return false;
         }
@@ -134,18 +144,18 @@ impl ProjectFormState {
     }
 
     /// Returns a human-readable label describing the original database configuration.
-    fn original_db_label(&self) -> String {
+    pub fn original_db_label(&self) -> String {
         format_db_selection_label(self.original_db_engine, self.original_db_version.as_deref())
     }
 
     /// Returns a human-readable label describing the newly selected database configuration.
-    fn selected_db_label(&self) -> String {
+    pub fn selected_db_label(&self) -> String {
         let version = self.normalized_db_version();
         format_db_selection_label(self.db_engine, version.as_deref())
     }
 
     /// Updates the form after the user selects `folder`, auto-filling name, default domain, and `/public` or `/web`.
-    fn apply_selected_folder(&mut self, folder: &Path) {
+    pub fn apply_selected_folder(&mut self, folder: &Path) {
         self.root_path = folder.display().to_string();
 
         if !self.name_edited_manually || self.name.trim().is_empty() {
@@ -161,7 +171,7 @@ impl ProjectFormState {
     }
 
     /// Auto-detects `/public` or `/web` (and default name/domain if blank) from the typed `root_path`.
-    fn auto_detect_from_current_path(&mut self) {
+    pub fn auto_detect_from_current_path(&mut self) {
         let trimmed = self.root_path.trim();
 
         if trimmed.is_empty() {
@@ -191,14 +201,16 @@ impl ProjectFormState {
 
 /// State for the Remove Project confirmation dialog, preserving databases by default.
 #[derive(Debug, Clone)]
-struct PendingRemoveState {
-    project: Project,
-    also_drop_database: bool,
+pub struct PendingRemoveState {
+    /// Project scheduled for removal from the SQLite registry.
+    pub project: Project,
+    /// When `true`, also drops the project's managed database via `phloxd`.
+    pub also_drop_database: bool,
 }
 
 impl PendingRemoveState {
     /// Creates a new removal confirmation state with `also_drop_database` safely unchecked.
-    fn new(project: Project) -> Self {
+    pub fn new(project: Project) -> Self {
         Self {
             project,
             also_drop_database: false,
@@ -381,1070 +393,99 @@ impl ProjectsPanel {
         self.banner_message = None;
     }
 
-    /// Renders the Projects page header with primary **+ New Project** CTA.
-    pub fn render_header(&mut self, ui: &mut egui::Ui) {
-        let can_add = self.registry.is_some() && !self.available_php_versions.is_empty();
-        let mut add_clicked = false;
+    /// Returns `true` when the registry and PHP catalog are ready to add new projects.
+    pub fn can_add_project(&self) -> bool {
+        self.registry.is_some() && !self.available_php_versions.is_empty()
+    }
 
-        theme::page_header(
-            ui,
-            "Projects",
-            "Manage local PHP sites, runtimes, and databases",
-            |ui| {
-                if ui
-                    .add_enabled_ui(can_add, |ui| theme::primary_button(ui, "+ New Project"))
-                    .inner
-                    .clicked()
-                {
-                    add_clicked = true;
-                }
-            },
-        );
+    /// Returns available catalog PHP versions for project selection.
+    pub fn available_php_versions(&self) -> &[String] {
+        &self.available_php_versions
+    }
 
-        if add_clicked {
-            self.open_add_project_modal();
+    /// Returns the latest registry error message, if any.
+    pub fn registry_error(&self) -> Option<&str> {
+        self.registry_error.as_deref()
+    }
+
+    /// Returns the latest informational banner message, if any.
+    pub fn banner_message(&self) -> Option<&str> {
+        self.banner_message.as_deref()
+    }
+
+    /// Sets the informational banner message shown at the top of the Projects view.
+    pub fn set_banner_message(&mut self, message: Option<String>) {
+        self.banner_message = message;
+    }
+
+    /// Returns `true` when the expandable details drawer for `project_id` is open.
+    pub fn is_project_expanded(&self, project_id: i64) -> bool {
+        self.expanded_projects.contains(&project_id)
+    }
+
+    /// Toggles the expandable details drawer for `project_id`.
+    pub fn toggle_project_expanded(&mut self, project_id: i64) {
+        if !self.expanded_projects.remove(&project_id) {
+            self.expanded_projects.insert(project_id);
         }
     }
 
-    /// Renders the project list, Add/Edit dialog, and Remove confirmation dialog.
-    #[allow(clippy::too_many_arguments)]
-    pub fn show(
-        &mut self,
-        ctx: &egui::Context,
-        ui: &mut egui::Ui,
-        downloads: &mut RuntimeDownloadController,
-        lifecycle: &mut ProjectLifecycleController,
-        db_webui: &mut DbWebUiController,
-        php_ini: &mut PhpIniController,
-        hosts: &mut HostsController,
-        ipc_client: Option<&IpcClient>,
-    ) {
-        if let Some(err) = &self.registry_error {
-            theme::alert_banner(ui, StatusTone::Danger, &format!("Registry error: {err}"));
-        }
-
-        if let Some(err) = lifecycle.last_error() {
-            theme::alert_banner(ui, StatusTone::Danger, err);
-        } else if let Some(notice) = lifecycle.last_notice() {
-            theme::alert_banner(ui, StatusTone::Success, notice);
-        }
-
-        if let Some(err) = db_webui.last_error() {
-            theme::alert_banner(ui, StatusTone::Danger, err);
-        } else if let Some(notice) = db_webui.last_notice() {
-            theme::alert_banner(ui, StatusTone::Success, notice);
-        }
-
-        if let Some(err) = php_ini.last_error() {
-            theme::alert_banner(ui, StatusTone::Danger, err);
-        } else if let Some(notice) = php_ini.last_notice() {
-            theme::alert_banner(ui, StatusTone::Success, notice);
-        }
-
-        if let Some(message) = &self.banner_message {
-            theme::alert_banner(ui, StatusTone::Success, message);
-        }
-
-        self.render_project_list(
-            ctx, ui, downloads, lifecycle, db_webui, php_ini, hosts, ipc_client,
-        );
-        self.render_form_modal(ctx, downloads, lifecycle, hosts, ipc_client);
-        self.render_db_switch_warning(ctx, downloads, lifecycle, hosts, ipc_client);
-        self.render_remove_confirmation(ctx, lifecycle, hosts, ipc_client);
+    /// Opens the Edit Project modal populated from `project`.
+    pub fn open_edit_project_modal(&mut self, project: &Project) {
+        self.form = Some(ProjectFormState::from_project(project));
+        self.pending_db_switch_warning = false;
+        self.banner_message = None;
     }
 
-    /// Renders either the empty state or the scrollable list of registered project cards.
-    #[allow(clippy::too_many_arguments)]
-    fn render_project_list(
-        &mut self,
-        ctx: &egui::Context,
-        ui: &mut egui::Ui,
-        downloads: &mut RuntimeDownloadController,
-        lifecycle: &mut ProjectLifecycleController,
-        db_webui: &mut DbWebUiController,
-        php_ini: &mut PhpIniController,
-        hosts: &HostsController,
-        ipc_client: Option<&IpcClient>,
-    ) {
-        let p = theme::palette(ui);
-
-        if self.projects.is_empty() {
-            theme::card_frame(p).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.vertical_centered(|ui| {
-                    ui.add_space(28.0);
-                    ui.label(
-                        egui::RichText::new("No PHP projects registered yet")
-                            .size(15.0)
-                            .strong()
-                            .color(p.text_primary),
-                    );
-                    ui.add_space(6.0);
-                    theme::muted_label(
-                        ui,
-                        "Click \"+ New Project\" (or press Cmd+N) to point Phlox at any local project directory.",
-                    );
-                    ui.add_space(28.0);
-                });
-            });
-            return;
-        }
-
-        let mut edit_target: Option<Project> = None;
-        let mut remove_target: Option<Project> = None;
-        let mut toggle_protocol_id: Option<i64> = None;
-        let mut install_runtime_request: Option<(RuntimeKind, String)> = None;
-        let mut lifecycle_request: Option<(i64, String, ProjectActionKind)> = None;
-        let mut copy_ini_version: Option<String> = None;
-        let mut reveal_ini_version: Option<String> = None;
-        let mut reload_php_version: Option<String> = None;
-        let mut copy_clipboard_request: Option<(String, String)> = None;
-        let mut open_db_webui_request: Option<(DbWebUiTool, i64)> = None;
-        let mut toggle_expand_id: Option<i64> = None;
-
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                for project in &self.projects {
-                    let is_running = lifecycle.is_running(project.id);
-                    let pending_action = lifecycle.pending_action(project.id);
-                    let is_expanded = self.expanded_projects.contains(&project.id);
-                    let path_health = self
-                        .path_health
-                        .get(&project.id)
-                        .cloned()
-                        .unwrap_or_else(|| project.check_path_health());
-
-                    theme::card_frame(p).show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-
-                        // Tier 1: Status dot, project name, live domain link, and primary controls
-                        ui.horizontal(|ui| {
-                            let status_tone = if pending_action.is_some() {
-                                StatusTone::Info
-                            } else if is_running {
-                                StatusTone::Success
-                            } else {
-                                StatusTone::Neutral
-                            };
-                            let status_tip = if let Some(action) = pending_action {
-                                action.in_progress_label()
-                            } else if is_running {
-                                "Running"
-                            } else {
-                                "Stopped"
-                            };
-                            theme::status_dot(ui, status_tone, 4.5).on_hover_text(status_tip);
-
-                            ui.label(
-                                egui::RichText::new(&project.name)
-                                    .size(15.0)
-                                    .strong()
-                                    .color(p.text_primary),
-                            );
-
-                            if let Some(runtime_state) = lifecycle.runtime_state(project.id) {
-                                ui.hyperlink_to(
-                                    egui::RichText::new(&runtime_state.url)
-                                        .size(12.5)
-                                        .color(p.accent),
-                                    &runtime_state.url,
-                                );
-                            } else {
-                                ui.label(
-                                    egui::RichText::new(&project.domain)
-                                        .size(12.5)
-                                        .color(p.text_muted),
-                                );
-                            }
-
-                            if let Some(action) = pending_action {
-                                theme::status_badge(ui, action.in_progress_label(), StatusTone::Info);
-                            }
-
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if theme::ghost_danger_button(ui, "Remove").clicked() {
-                                        remove_target = Some(project.clone());
-                                    }
-
-                                    if theme::ghost_button(ui, "Edit").clicked() {
-                                        edit_target = Some(project.clone());
-                                    }
-
-                                    let details_label = if is_expanded { "Hide" } else { "Details" };
-                                    if theme::ghost_button(ui, details_label).clicked() {
-                                        toggle_expand_id = Some(project.id);
-                                    }
-
-                                    let can_control =
-                                        ipc_client.is_some() && pending_action.is_none();
-
-                                    if is_running {
-                                        let can_restart =
-                                            can_control && path_health.is_available();
-                                        let mut restart_resp = ui
-                                            .add_enabled_ui(can_restart, |ui| {
-                                                theme::compact_button(ui, "Restart")
-                                            })
-                                            .inner;
-
-                                        if let Some(detail) = path_health.detail_message() {
-                                            restart_resp = restart_resp.on_disabled_hover_text(detail);
-                                        }
-
-                                        if restart_resp.clicked() {
-                                            lifecycle_request = Some((
-                                                project.id,
-                                                project.name.clone(),
-                                                ProjectActionKind::Restart,
-                                            ));
-                                        }
-
-                                        if ui
-                                            .add_enabled_ui(can_control, |ui| {
-                                                theme::tonal_button(ui, "Stop", StatusTone::Danger)
-                                            })
-                                            .inner
-                                            .clicked()
-                                        {
-                                            lifecycle_request = Some((
-                                                project.id,
-                                                project.name.clone(),
-                                                ProjectActionKind::Stop,
-                                            ));
-                                        }
-                                    } else {
-                                        let can_start =
-                                            can_control && path_health.is_available();
-                                        let mut start_resp = ui
-                                            .add_enabled_ui(can_start, |ui| {
-                                                theme::tonal_button(ui, "Start", StatusTone::Success)
-                                            })
-                                            .inner;
-
-                                        if let Some(detail) = path_health.detail_message() {
-                                            start_resp = start_resp.on_disabled_hover_text(detail);
-                                        }
-
-                                        if start_resp.clicked() {
-                                            lifecycle_request = Some((
-                                                project.id,
-                                                project.name.clone(),
-                                                ProjectActionKind::Start,
-                                            ));
-                                        }
-                                    }
-                                },
-                            );
-                        });
-
-                        ui.add_space(6.0);
-
-                        // Tier 2: Quiet inline metadata (Protocol toggle, PHP, DB, path)
-                        ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
-
-                            let protocol_label = if project.is_https() { "HTTPS" } else { "HTTP" };
-                            let protocol_tooltip = if project.is_https() {
-                                "Serving over HTTPS (local CA). Click to switch to HTTP."
-                            } else {
-                                "Serving over HTTP. Click to switch to HTTPS (local CA)."
-                            };
-                            let protocol_resp = ui
-                                .add_enabled_ui(pending_action.is_none(), |ui| {
-                                    if project.is_https() {
-                                        theme::tonal_button(ui, protocol_label, StatusTone::Success)
-                                    } else {
-                                        theme::compact_button(ui, protocol_label)
-                                    }
-                                })
-                                .inner
-                                .on_hover_text(protocol_tooltip);
-                            if protocol_resp.clicked() {
-                                toggle_protocol_id = Some(project.id);
-                            }
-
-                            theme::meta_separator(ui);
-                            theme::tag_pill(ui, &format!("PHP {}", project.php_version));
-
-                            if downloads.is_downloading(RuntimeKind::Php, &project.php_version) {
-                                let phase_text = downloads
-                                    .progress(RuntimeKind::Php, &project.php_version)
-                                    .map(|p| p.phase.label())
-                                    .unwrap_or("Downloading");
-                                theme::status_badge(ui, phase_text, StatusTone::Info);
-                            } else if !downloads.is_installed(RuntimeKind::Php, &project.php_version)
-                                && theme::tonal_button(ui, "Install PHP", StatusTone::Accent)
-                                    .clicked()
-                            {
-                                install_runtime_request =
-                                    Some((RuntimeKind::Php, project.php_version.clone()));
-                            }
-
-                            theme::meta_separator(ui);
-
-                            if let (Some(db_engine), Some(db_version)) =
-                                (project.parsed_db_engine(), project.db_version.as_deref())
-                            {
-                                let db_kind = db_engine.runtime_kind();
-                                theme::tag_pill(
-                                    ui,
-                                    &format!("{} {db_version}", db_engine.display_name()),
-                                );
-
-                                if downloads.is_downloading(db_kind, db_version) {
-                                    let phase_text = downloads
-                                        .progress(db_kind, db_version)
-                                        .map(|p| p.phase.label())
-                                        .unwrap_or("Downloading");
-                                    theme::status_badge(ui, phase_text, StatusTone::Info);
-                                } else if !downloads.is_installed(db_kind, db_version)
-                                    && theme::tonal_button(
-                                        ui,
-                                        &format!("Install {}", db_engine.display_name()),
-                                        StatusTone::Accent,
-                                    )
-                                    .clicked()
-                                {
-                                    install_runtime_request =
-                                        Some((db_kind, db_version.to_string()));
-                                }
-                            } else {
-                                theme::tag_pill(ui, "SQLite");
-                            }
-
-                            if requires_hosts_fallback(&project.domain) {
-                                theme::meta_separator(ui);
-                                if hosts.is_domain_synced(&project.domain) {
-                                    theme::status_badge(ui, "/etc/hosts", StatusTone::Success);
-                                } else {
-                                    theme::status_badge(
-                                        ui,
-                                        "Needs /etc/hosts sync",
-                                        StatusTone::Warning,
-                                    );
-                                }
-                            }
-
-                            if let Some(badge) = path_health.short_badge() {
-                                theme::meta_separator(ui);
-                                let badge_tone = match &path_health {
-                                    ProjectPathHealth::RootMissing { .. } => StatusTone::Danger,
-                                    ProjectPathHealth::PublicSubfolderMissing { .. } => {
-                                        StatusTone::Warning
-                                    }
-                                    ProjectPathHealth::Available => StatusTone::Success,
-                                };
-                                theme::status_badge(ui, badge, badge_tone);
-                            }
-
-                            theme::meta_separator(ui);
-                            let path_summary = match &project.public_subfolder {
-                                Some(sub) => format!("{} (/{sub})", project.root_path.display()),
-                                None => project.root_path.display().to_string(),
-                            };
-                            theme::muted_label(ui, path_summary);
-                        });
-
-                        if let Some(detail) = path_health.detail_message() {
-                            let (warn_tone, hint) = match &path_health {
-                                ProjectPathHealth::RootMissing { .. } => (
-                                    StatusTone::Danger,
-                                    "Reconnect the drive or click Edit to relink the project path.",
-                                ),
-                                ProjectPathHealth::PublicSubfolderMissing { .. } => (
-                                    StatusTone::Warning,
-                                    "Restore the folder or click Edit to update the public subfolder.",
-                                ),
-                                ProjectPathHealth::Available => (StatusTone::Success, ""),
-                            };
-                            ui.add_space(6.0);
-                            theme::alert_banner(ui, warn_tone, &format!("{detail} {hint}"));
-                        }
-
-                        // Tier 3: Expandable Details drawer (php.ini & database connection/tools)
-                        if is_expanded {
-                            let ini_path = php_ini.ini_path(&project.php_version);
-                            let conn = self.project_db_connection_details(project);
-
-                            if ini_path.is_some() || conn.is_some() {
-                                ui.add_space(8.0);
-                                theme::subtle_frame(p).show(ui, |ui| {
-                                    ui.set_width(ui.available_width());
-
-                                    if let Some(ref ini_path) = ini_path {
-                                        ui.horizontal_wrapped(|ui| {
-                                            ui.label(
-                                                egui::RichText::new("php.ini")
-                                                    .size(12.0)
-                                                    .strong()
-                                                    .color(p.text_secondary),
-                                            );
-                                            ui.label(
-                                                egui::RichText::new(ini_path.display().to_string())
-                                                    .monospace()
-                                                    .size(11.5)
-                                                    .color(p.text_muted),
-                                            );
-                                        });
-                                        ui.add_space(4.0);
-                                        ui.horizontal_wrapped(|ui| {
-                                            if theme::compact_button(ui, "Copy Path").clicked() {
-                                                copy_ini_version =
-                                                    Some(project.php_version.clone());
-                                            }
-                                            if theme::compact_button(ui, "Reveal").clicked() {
-                                                reveal_ini_version =
-                                                    Some(project.php_version.clone());
-                                            }
-
-                                            let is_reloading =
-                                                php_ini.is_reloading(&project.php_version);
-                                            let reload_label = if is_reloading {
-                                                "Reloading..."
-                                            } else {
-                                                "Reload PHP"
-                                            };
-                                            let can_reload =
-                                                ipc_client.is_some() && !is_reloading;
-
-                                            if ui
-                                                .add_enabled_ui(can_reload, |ui| {
-                                                    theme::compact_button(ui, reload_label)
-                                                })
-                                                .inner
-                                                .clicked()
-                                            {
-                                                reload_php_version =
-                                                    Some(project.php_version.clone());
-                                            }
-                                        });
-                                    }
-
-                                    if let Some(conn) = conn {
-                                        if ini_path.is_some() {
-                                            ui.add_space(8.0);
-                                            ui.separator();
-                                            ui.add_space(6.0);
-                                        }
-
-                                        ui.horizontal_wrapped(|ui| {
-                                            ui.label(
-                                                egui::RichText::new("Database")
-                                                    .size(12.0)
-                                                    .strong()
-                                                    .color(p.text_secondary),
-                                            );
-                                            theme::muted_label(
-                                                ui,
-                                                format!(
-                                                    "{}  |  {}:{}  |  {}",
-                                                    conn.db_name,
-                                                    conn.host_display(),
-                                                    conn.port,
-                                                    conn.credentials_display(),
-                                                ),
-                                            );
-                                        });
-                                        ui.add_space(2.0);
-                                        ui.horizontal_wrapped(|ui| {
-                                            theme::muted_label(ui, "Socket:");
-                                            ui.label(
-                                                egui::RichText::new(conn.socket_display())
-                                                    .monospace()
-                                                    .size(11.5)
-                                                    .color(p.text_muted),
-                                            );
-                                        });
-                                        ui.add_space(6.0);
-                                        ui.horizontal_wrapped(|ui| {
-                                            if theme::compact_button(ui, "Copy .env").clicked() {
-                                                copy_clipboard_request = Some((
-                                                    conn.env_snippet(),
-                                                    format!(
-                                                        "Copied {} .env connection snippet to clipboard.",
-                                                        conn.engine.display_name()
-                                                    ),
-                                                ));
-                                            }
-                                            if theme::compact_button(ui, "Copy Host:Port").clicked()
-                                            {
-                                                copy_clipboard_request = Some((
-                                                    conn.host_port(),
-                                                    format!(
-                                                        "Copied {} to clipboard.",
-                                                        conn.host_port()
-                                                    ),
-                                                ));
-                                            }
-                                            if theme::compact_button(ui, "Copy DB Name").clicked() {
-                                                copy_clipboard_request = Some((
-                                                    conn.db_name.clone(),
-                                                    format!(
-                                                        "Copied database name `{}` to clipboard.",
-                                                        conn.db_name
-                                                    ),
-                                                ));
-                                            }
-                                            if theme::compact_button(ui, "Copy Socket").clicked() {
-                                                copy_clipboard_request = Some((
-                                                    conn.socket_display(),
-                                                    format!(
-                                                        "Copied {} socket path to clipboard.",
-                                                        conn.engine.display_name()
-                                                    ),
-                                                ));
-                                            }
-
-                                            theme::meta_separator(ui);
-
-                                            for &tool in available_db_web_ui_tools(conn.engine) {
-                                                let is_tool_busy = db_webui.is_busy(tool);
-                                                let label = if is_tool_busy {
-                                                    format!("Opening {}...", tool.display_name())
-                                                } else {
-                                                    tool.display_name().to_string()
-                                                };
-                                                let tooltip = format!(
-                                                    "Open {} ({}) for `{}` (auto-downloads tool or compatible PHP 7.4-8.4 if needed)",
-                                                    tool.display_name(),
-                                                    tool.domain(),
-                                                    conn.db_name
-                                                );
-                                                let can_open =
-                                                    ipc_client.is_some() && !is_tool_busy;
-
-                                                if ui
-                                                    .add_enabled_ui(can_open, |ui| {
-                                                        theme::tonal_button(
-                                                            ui,
-                                                            &label,
-                                                            StatusTone::Accent,
-                                                        )
-                                                    })
-                                                    .inner
-                                                    .on_hover_text(tooltip)
-                                                    .clicked()
-                                                {
-                                                    open_db_webui_request =
-                                                        Some((tool, project.id));
-                                                }
-                                            }
-                                        });
-                                    }
-                                });
-                            }
-                        }
-                    });
-
-                    ui.add_space(6.0);
-                }
-            });
-
-        if let Some(project_id) = toggle_expand_id {
-            if !self.expanded_projects.remove(&project_id) {
-                self.expanded_projects.insert(project_id);
-            }
-        }
-
-        if let Some(project_id) = toggle_protocol_id {
-            self.toggle_project_protocol(project_id, lifecycle, ipc_client);
-        }
-
-        if let (Some(client), Some((project_id, project_name, action))) =
-            (ipc_client, lifecycle_request)
-        {
-            lifecycle.dispatch(client.clone(), project_id, project_name, action);
-            self.banner_message = None;
-        }
-
-        if let Some(version) = copy_ini_version {
-            php_ini.copy_path(ctx, &version);
-            self.banner_message = None;
-        }
-
-        if let Some(version) = reveal_ini_version {
-            php_ini.reveal_file(&version);
-            self.banner_message = None;
-        }
-
-        if let (Some(client), Some(version)) = (ipc_client, reload_php_version) {
-            php_ini.dispatch_reload(client.clone(), version);
-            self.banner_message = None;
-        }
-
-        if let Some((text, notice)) = copy_clipboard_request {
-            ctx.copy_text(text);
-            self.banner_message = Some(notice);
-        }
-
-        if let (Some(client), Some((tool, project_id))) = (ipc_client, open_db_webui_request) {
-            db_webui.launch(tool, Some(project_id), client.clone(), downloads);
-            self.banner_message = None;
-        }
-
-        if let Some((kind, version)) = install_runtime_request {
-            downloads.start_install(kind, version);
-        }
-
-        if let Some(project) = edit_target {
-            self.form = Some(ProjectFormState::from_project(&project));
-            self.pending_db_switch_warning = false;
-            self.banner_message = None;
-        }
-
-        if let Some(project) = remove_target {
-            self.pending_remove = Some(PendingRemoveState::new(project));
-            self.banner_message = None;
-        }
+    /// Closes the active Add / Edit Project modal and any pending DB switch warning.
+    pub fn close_form_modal(&mut self) {
+        self.form = None;
+        self.pending_db_switch_warning = false;
     }
 
-    /// Renders the Add / Edit Project modal window when a form is active.
-    fn render_form_modal(
-        &mut self,
-        ctx: &egui::Context,
-        downloads: &mut RuntimeDownloadController,
-        lifecycle: &mut ProjectLifecycleController,
-        hosts: &mut HostsController,
-        ipc_client: Option<&IpcClient>,
-    ) {
-        let Some(mode) = self.form.as_ref().map(|form| form.mode) else {
-            return;
-        };
-
-        let title = match mode {
-            FormMode::Add => "Add Project",
-            FormMode::Edit { .. } => "Edit Project",
-        };
-
-        let mut is_open = true;
-        let mut should_submit = false;
-        let mut should_cancel = false;
-        let php_versions = self.available_php_versions.clone();
-        let mysql_versions = self.available_mysql_versions.clone();
-        let mariadb_versions = self.available_mariadb_versions.clone();
-        let postgres_versions = self.available_postgres_versions.clone();
-
-        egui::Window::new(title)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .open(&mut is_open)
-            .show(ctx, |ui| {
-                let Some(form) = self.form.as_mut() else {
-                    return;
-                };
-
-                egui::Grid::new("project_form_grid")
-                    .num_columns(2)
-                    .spacing([12.0, 8.0])
-                    .show(ui, |ui| {
-                        ui.label("Project Root:");
-                        ui.horizontal(|ui| {
-                            ui.add(
-                                egui::TextEdit::singleline(&mut form.root_path)
-                                    .desired_width(280.0)
-                                    .hint_text("/path/to/your-project"),
-                            );
-
-                            if ui.button("Browse...").clicked() {
-                                if let Some(folder) = rfd::FileDialog::new().pick_folder() {
-                                    form.apply_selected_folder(&folder);
-                                }
-                            }
-                        });
-                        ui.end_row();
-
-                        ui.label("Project Name:");
-                        let name_response = ui.add(
-                            egui::TextEdit::singleline(&mut form.name)
-                                .desired_width(280.0)
-                                .hint_text("Defaults to folder name"),
-                        );
-
-                        if name_response.changed() {
-                            form.name_edited_manually = !form.name.trim().is_empty();
-
-                            if matches!(form.mode, FormMode::Add) && !form.domain_edited_manually {
-                                if form.name.trim().is_empty() {
-                                    form.domain.clear();
-                                } else {
-                                    form.domain = default_domain_for_slug(&slugify(&form.name));
-                                }
-                            }
-                        }
-                        ui.end_row();
-
-                        ui.label("Domain:");
-                        let domain_response = ui.add(
-                            egui::TextEdit::singleline(&mut form.domain)
-                                .desired_width(280.0)
-                                .hint_text("e.g. api.myapp.test or myapp.local"),
-                        );
-
-                        if domain_response.changed() {
-                            form.domain_edited_manually = !form.domain.trim().is_empty();
-                        }
-                        ui.end_row();
-
-                        if !form.domain.trim().is_empty()
-                            && requires_hosts_fallback(&form.domain)
-                        {
-                            ui.label("");
-                            ui.colored_label(
-                                egui::Color32::from_rgb(210, 153, 34),
-                                "Non-.test TLD uses /etc/hosts fallback (requires elevation prompt to sync).",
-                            );
-                            ui.end_row();
-                        }
-
-                        ui.label("Protocol:");
-                        ui.horizontal(|ui| {
-                            ui.selectable_value(
-                                &mut form.protocol,
-                                PROTOCOL_HTTP.to_string(),
-                                "HTTP",
-                            );
-                            ui.selectable_value(
-                                &mut form.protocol,
-                                PROTOCOL_HTTPS.to_string(),
-                                "HTTPS (Local CA)",
-                            );
-                        });
-                        ui.end_row();
-
-                        ui.label("Public Subfolder:");
-                        ui.horizontal(|ui| {
-                            ui.add(
-                                egui::TextEdit::singleline(&mut form.public_subfolder)
-                                    .desired_width(190.0)
-                                    .hint_text("optional (e.g. public or web)"),
-                            );
-
-                            if ui.button("Auto-detect").clicked() {
-                                form.auto_detect_from_current_path();
-                            }
-                        });
-                        ui.end_row();
-
-                        ui.label("PHP Version:");
-                        let selected_label = if downloads
-                            .is_installed(RuntimeKind::Php, &form.php_version)
-                        {
-                            format!("{} (installed)", form.php_version)
-                        } else {
-                            format!("{} (will download)", form.php_version)
-                        };
-
-                        egui::ComboBox::from_id_salt("project_php_version_combo")
-                            .selected_text(selected_label)
-                            .width(210.0)
-                            .show_ui(ui, |ui| {
-                                for version in &php_versions {
-                                    let option_label =
-                                        if downloads.is_installed(RuntimeKind::Php, version) {
-                                            format!("{version} (installed)")
-                                        } else {
-                                            format!("{version} (will download)")
-                                        };
-
-                                    ui.selectable_value(
-                                        &mut form.php_version,
-                                        version.clone(),
-                                        option_label,
-                                    );
-                                }
-                            });
-                        ui.end_row();
-
-                        ui.label("Database Engine:");
-                        let engine_label = match form.db_engine {
-                            None => "None / SQLite",
-                            Some(engine) => engine.display_name(),
-                        };
-                        let mut next_engine = form.db_engine;
-
-                        egui::ComboBox::from_id_salt("project_db_engine_combo")
-                            .selected_text(engine_label)
-                            .width(210.0)
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(&mut next_engine, None, "None / SQLite");
-                                ui.selectable_value(
-                                    &mut next_engine,
-                                    Some(DbEngine::Mysql),
-                                    DbEngine::Mysql.display_name(),
-                                );
-                                ui.selectable_value(
-                                    &mut next_engine,
-                                    Some(DbEngine::Mariadb),
-                                    DbEngine::Mariadb.display_name(),
-                                );
-                                ui.selectable_value(
-                                    &mut next_engine,
-                                    Some(DbEngine::Postgresql),
-                                    DbEngine::Postgresql.display_name(),
-                                );
-                            });
-
-                        if next_engine != form.db_engine {
-                            let target_versions: &[String] = match next_engine {
-                                None => &[],
-                                Some(DbEngine::Mysql) => &mysql_versions,
-                                Some(DbEngine::Mariadb) => &mariadb_versions,
-                                Some(DbEngine::Postgresql) => &postgres_versions,
-                            };
-                            form.select_db_engine(next_engine, target_versions);
-                        }
-                        ui.end_row();
-
-                        if let Some(selected_engine) = form.db_engine {
-                            let engine_versions: &[String] = match selected_engine {
-                                DbEngine::Mysql => &mysql_versions,
-                                DbEngine::Mariadb => &mariadb_versions,
-                                DbEngine::Postgresql => &postgres_versions,
-                            };
-                            let db_kind = selected_engine.runtime_kind();
-
-                            ui.label("Database Version:");
-                            if engine_versions.is_empty() {
-                                ui.colored_label(
-                                    egui::Color32::from_rgb(210, 153, 34),
-                                    format!(
-                                        "No {} builds available for this OS/arch.",
-                                        selected_engine.display_name()
-                                    ),
-                                );
-                            } else {
-                                let selected_db_label = if form.db_version.trim().is_empty() {
-                                    "Select version".to_string()
-                                } else if downloads.is_installed(db_kind, &form.db_version) {
-                                    format!("{} (installed)", form.db_version)
-                                } else {
-                                    format!("{} (will download)", form.db_version)
-                                };
-
-                                egui::ComboBox::from_id_salt("project_db_version_combo")
-                                    .selected_text(selected_db_label)
-                                    .width(210.0)
-                                    .show_ui(ui, |ui| {
-                                        for version in engine_versions {
-                                            let option_label =
-                                                if downloads.is_installed(db_kind, version) {
-                                                    format!("{version} (installed)")
-                                                } else {
-                                                    format!("{version} (will download)")
-                                                };
-
-                                            ui.selectable_value(
-                                                &mut form.db_version,
-                                                version.clone(),
-                                                option_label,
-                                            );
-                                        }
-                                    });
-                            }
-                            ui.end_row();
-
-                            ui.label("Database Name:");
-                            let default_db_hint = derive_db_name(&slugify(
-                                if form.name.trim().is_empty() {
-                                    "project"
-                                } else {
-                                    form.name.trim()
-                                },
-                            ));
-                            ui.add(
-                                egui::TextEdit::singleline(&mut form.db_name)
-                                    .desired_width(210.0)
-                                    .hint_text(format!("default: {default_db_hint}")),
-                            );
-                            ui.end_row();
-                        } else {
-                            ui.label("");
-                            ui.small(
-                                "Uses PHP's built-in pdo_sqlite / sqlite3 extensions (no DB daemon).",
-                            );
-                            ui.end_row();
-                        }
-                    });
-
-                if let Some(err) = &form.error {
-                    ui.add_space(6.0);
-                    ui.colored_label(egui::Color32::from_rgb(218, 54, 51), err);
-                }
-
-                ui.add_space(10.0);
-                ui.separator();
-                ui.add_space(6.0);
-
-                ui.horizontal(|ui| {
-                    let submit_label = match form.mode {
-                        FormMode::Add => "Add Project",
-                        FormMode::Edit { .. } => "Save Changes",
-                    };
-
-                    if theme::primary_button(ui, submit_label).clicked() {
-                        should_submit = true;
-                    }
-
-                    if ui.button("Cancel").clicked() {
-                        should_cancel = true;
-                    }
-                });
-            });
-
-        if should_submit {
-            self.submit_active_form(downloads, lifecycle, hosts, ipc_client);
-        } else if should_cancel || !is_open {
-            self.form = None;
-            self.pending_db_switch_warning = false;
-        }
+    /// Returns a reference to the active Add / Edit Project form state, if open.
+    pub fn active_form(&self) -> Option<&ProjectFormState> {
+        self.form.as_ref()
     }
 
-    /// Renders a warning confirmation modal when editing an existing project changes its database
-    /// engine or version, explaining that Phlox does not automatically migrate database data.
-    fn render_db_switch_warning(
-        &mut self,
-        ctx: &egui::Context,
-        downloads: &mut RuntimeDownloadController,
-        lifecycle: &mut ProjectLifecycleController,
-        hosts: &mut HostsController,
-        ipc_client: Option<&IpcClient>,
-    ) {
-        if !self.pending_db_switch_warning {
-            return;
-        }
-
-        let Some(form) = self.form.as_ref() else {
-            self.pending_db_switch_warning = false;
-            return;
-        };
-
-        let old_label = form.original_db_label();
-        let new_label = form.selected_db_label();
-        let mut is_open = true;
-        let mut confirm_switch = false;
-        let mut cancel_switch = false;
-
-        egui::Window::new("Confirm Database Change")
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .open(&mut is_open)
-            .show(ctx, |ui| {
-                ui.colored_label(
-                    egui::Color32::from_rgb(210, 153, 34),
-                    format!("Switching database from {old_label} -> {new_label}."),
-                );
-                ui.add_space(6.0);
-                ui.label(
-                    "Phlox does NOT automatically migrate database data between engines or versions.",
-                );
-                ui.small(
-                    "Existing data remains untouched in the previous database's data directory. Export and import manually if you need to transfer data.",
-                );
-                ui.add_space(10.0);
-
-                ui.horizontal(|ui| {
-                    if ui.button("Confirm & Save").clicked() {
-                        confirm_switch = true;
-                    }
-
-                    if ui.button("Cancel").clicked() {
-                        cancel_switch = true;
-                    }
-                });
-            });
-
-        if confirm_switch {
-            self.persist_active_form(downloads, lifecycle, hosts, ipc_client);
-        } else if cancel_switch || !is_open {
-            self.pending_db_switch_warning = false;
-        }
+    /// Returns a mutable reference to the active Add / Edit Project form state, if open.
+    pub fn active_form_mut(&mut self) -> Option<&mut ProjectFormState> {
+        self.form.as_mut()
     }
 
-    /// Renders the removal confirmation dialog reassuring the user that disk files remain intact
-    /// and preserving managed databases by default unless the user explicitly checks the drop box.
-    fn render_remove_confirmation(
-        &mut self,
-        ctx: &egui::Context,
-        lifecycle: &mut ProjectLifecycleController,
-        hosts: &mut HostsController,
-        ipc_client: Option<&IpcClient>,
-    ) {
-        if self.pending_remove.is_none() {
-            return;
-        }
+    /// Returns `true` when the database engine/version switch confirmation dialog is open.
+    pub fn is_db_switch_warning_open(&self) -> bool {
+        self.pending_db_switch_warning
+    }
 
-        let mut is_open = true;
-        let mut confirm_remove = false;
-        let mut cancel_remove = false;
+    /// Dismisses the database switch confirmation dialog without closing the project form.
+    pub fn cancel_db_switch_warning(&mut self) {
+        self.pending_db_switch_warning = false;
+    }
 
-        egui::Window::new("Remove Project")
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .open(&mut is_open)
-            .show(ctx, |ui| {
-                let Some(pending) = self.pending_remove.as_mut() else {
-                    return;
-                };
+    /// Opens the Remove Project confirmation modal for `project`.
+    pub fn open_remove_modal(&mut self, project: Project) {
+        self.pending_remove = Some(PendingRemoveState::new(project));
+    }
 
-                ui.label(format!("Remove \"{}\" from Phlox?", pending.project.name));
-                ui.add_space(4.0);
-                ui.small("Project files on disk will NOT be deleted.");
+    /// Closes the Remove Project confirmation modal without removing the project.
+    pub fn close_remove_modal(&mut self) {
+        self.pending_remove = None;
+    }
 
-                if let (Some(engine), Some(db_name)) = (
-                    pending.project.parsed_db_engine(),
-                    pending.project.effective_db_name(),
-                ) {
-                    ui.add_space(8.0);
-                    ui.small(format!(
-                        "By default, the {} database `{db_name}` is preserved.",
-                        engine.display_name()
-                    ));
-                    ui.checkbox(
-                        &mut pending.also_drop_database,
-                        format!("Also drop database ({db_name})"),
-                    );
+    /// Returns a reference to the pending remove confirmation state, if open.
+    pub fn pending_remove(&self) -> Option<&PendingRemoveState> {
+        self.pending_remove.as_ref()
+    }
 
-                    if pending.also_drop_database {
-                        ui.colored_label(
-                            egui::Color32::from_rgb(218, 54, 51),
-                            format!(
-                                "Warning: Dropping `{db_name}` permanently deletes its tables and data. Project files on disk will still NOT be deleted."
-                            ),
-                        );
-                    }
-                }
-
-                ui.add_space(10.0);
-
-                ui.horizontal(|ui| {
-                    if theme::danger_button(ui, "Remove from Phlox").clicked() {
-                        confirm_remove = true;
-                    }
-
-                    if ui.button("Cancel").clicked() {
-                        cancel_remove = true;
-                    }
-                });
-            });
-
-        if confirm_remove {
-            if let Some(pending) = self.pending_remove.take() {
-                self.confirm_remove(pending, lifecycle, hosts, ipc_client);
-            }
-        } else if cancel_remove || !is_open {
-            self.pending_remove = None;
-        }
+    /// Returns a mutable reference to the pending remove confirmation state, if open.
+    pub fn pending_remove_mut(&mut self) -> Option<&mut PendingRemoveState> {
+        self.pending_remove.as_mut()
     }
 
     /// Validates whether an edit changes the project's database engine or version (requiring
     /// explicit confirmation) before persisting the active form.
-    fn submit_active_form(
+    pub fn submit_active_form(
         &mut self,
         downloads: &mut RuntimeDownloadController,
         lifecycle: &mut ProjectLifecycleController,
@@ -1465,7 +506,7 @@ impl ProjectsPanel {
 
     /// Persists the currently active add/edit form into SQLite, queues PHP and DB runtime downloads
     /// if needed, refreshes `/etc/hosts` sync status, and reloads routes if a running project was edited.
-    fn persist_active_form(
+    pub fn persist_active_form(
         &mut self,
         downloads: &mut RuntimeDownloadController,
         lifecycle: &mut ProjectLifecycleController,
@@ -1578,7 +619,7 @@ impl ProjectsPanel {
 
     /// Toggles `project_id` between HTTP and HTTPS in SQLite and reloads Caddy routes with
     /// zero downtime if the project is currently running.
-    fn toggle_project_protocol(
+    pub fn toggle_project_protocol(
         &mut self,
         project_id: i64,
         lifecycle: &mut ProjectLifecycleController,
@@ -1624,7 +665,7 @@ impl ProjectsPanel {
     ///
     /// Stops the project if running, and drops its managed database via `phloxd` ONLY when
     /// `pending.also_drop_database` is explicitly `true`.
-    fn confirm_remove(
+    pub fn confirm_remove(
         &mut self,
         pending: PendingRemoveState,
         lifecycle: &ProjectLifecycleController,
@@ -1748,6 +789,8 @@ fn normalize_optional_input(value: &str) -> Option<String> {
 mod tests {
     use std::fs;
     use std::sync::atomic::{AtomicU64, Ordering};
+
+    use phlox_core::PROTOCOL_HTTPS;
 
     use super::*;
 

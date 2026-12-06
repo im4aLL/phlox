@@ -159,7 +159,7 @@ jobs:
           VERSION="${VERSION#v}"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
 
-      - name: Install Linux GUI, tray, and packaging dependencies
+      - name: Install Linux GPUI, tray, and packaging dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y \
@@ -171,6 +171,17 @@ jobs:
             libxcb-shape0-dev \
             libxcb-xfixes0-dev \
             libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libxcb-xkb-dev \
+            libx11-xcb-dev \
+            libwayland-dev \
+            libvulkan-dev \
+            libfontconfig-dev \
+            libfreetype-dev \
+            libasound2-dev \
+            libssl-dev \
+            clang \
+            cmake \
             rpm \
             desktop-file-utils \
             appstream \

@@ -7,23 +7,11 @@
 
 use std::path::{Path, PathBuf};
 
-use eframe::egui;
 use phlox_core::{
     apply_uninstall_plan_to_root, build_uninstall_plan, execute_uninstall_plan, resolve_phlox_dir,
     resolve_socket_path, CommandRunner, SystemCommandRunner, UninstallChecklistItem,
-    UninstallConfig, UninstallPlan, UninstallReport, PROJECT_FILES_PRESERVED_NOTICE,
+    UninstallConfig, UninstallPlan, UninstallReport,
 };
-
-use crate::theme::{self, StatusTone};
-
-/// Color used for positive/safe reassurance and completed steps.
-const COLOR_OK: egui::Color32 = egui::Color32::from_rgb(46, 160, 67);
-
-/// Color used for detected items and warnings.
-const COLOR_WARN: egui::Color32 = egui::Color32::from_rgb(210, 153, 34);
-
-/// Color used for destructive action warnings and errors.
-const COLOR_DANGER: egui::Color32 = egui::Color32::from_rgb(218, 54, 51);
 
 /// High-level action emitted by [`UninstallModal::show`] for [`crate::app::PhloxApp`] to handle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -227,210 +215,29 @@ impl UninstallModal {
         }
     }
 
-    /// Renders the Clean Uninstall `egui` modal window when open and returns an optional action.
-    pub fn show(&mut self, ctx: &egui::Context) -> Option<UninstallModalAction> {
-        if !self.is_open {
-            return None;
-        }
-
-        let mut action = None;
-        let mut keep_open = self.is_open;
-        let mut cancel_clicked = false;
-
-        egui::Window::new("Clean Uninstall Phlox")
-            .collapsible(false)
-            .resizable(true)
-            .default_width(640.0)
-            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .open(&mut keep_open)
-            .show(ctx, |ui| {
-                theme::alert_banner(ui, StatusTone::Success, PROJECT_FILES_PRESERVED_NOTICE);
-
-                if let Some(err) = &self.plan_error {
-                    theme::alert_banner(
-                        ui,
-                        StatusTone::Danger,
-                        &format!("Could not inspect uninstall targets: {err}"),
-                    );
-                }
-
-                if let Some(report) = &self.report {
-                    self.render_completion_summary(ui, report, &mut action);
-                    return;
-                }
-
-                if let Some(plan) = self.plan.clone() {
-                    self.render_checklist(ui, &plan);
-                    ui.add_space(8.0);
-                    self.render_manual_guide_section(ctx, ui, &plan);
-                    ui.add_space(8.0);
-                    ui.separator();
-                    ui.add_space(6.0);
-
-                    ui.checkbox(
-                        &mut self.confirmed,
-                        "I understand this will stop Phlox services and permanently remove ~/.phlox, local DNS/hosts/CA config, and shell PATH entries (project source files are kept).",
-                    );
-
-                    if let Some(notice) = &self.last_notice {
-                        ui.add_space(4.0);
-                        ui.colored_label(COLOR_OK, notice);
-                    }
-
-                    if let Some(error) = &self.last_error {
-                        ui.add_space(4.0);
-                        ui.colored_label(COLOR_DANGER, error);
-                    }
-
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        if ui.button("Cancel").clicked() {
-                            self.confirmed = false;
-                            cancel_clicked = true;
-                        }
-
-                        if ui.button("Refresh").clicked() {
-                            self.refresh_plan();
-                        }
-
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui
-                                .add_enabled_ui(self.can_execute(), |ui| {
-                                    theme::danger_button(ui, "Run Clean Uninstall")
-                                })
-                                .inner
-                                .clicked()
-                            {
-                                action = Some(UninstallModalAction::ExecuteRequested);
-                            }
-                        });
-                    });
-                }
-            });
-
-        if !keep_open || cancel_clicked {
-            self.close();
-        }
-
-        action
+    /// Returns `true` when the manual uninstall guide section is expanded.
+    pub fn show_guide(&self) -> bool {
+        self.show_guide
     }
 
-    /// Renders the 6-item checklist of what Clean Uninstall will remove.
-    fn render_checklist(&self, ui: &mut egui::Ui, plan: &UninstallPlan) {
-        ui.strong("What will be removed:");
-        ui.add_space(4.0);
-
-        theme::subtle_frame(theme::palette(ui)).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-
-            for item in plan.checklist_items() {
-                ui.horizontal_wrapped(|ui| {
-                    let (badge, color) = if item.detected {
-                        ("[Detected]", COLOR_WARN)
-                    } else {
-                        ("[Clean]", COLOR_OK)
-                    };
-
-                    ui.colored_label(color, badge);
-                    ui.strong(format!("{}. {}", item.step_number, item.title));
-
-                    if item.requires_elevation {
-                        ui.small("(requires admin prompt)");
-                    }
-                });
-                ui.small(&item.summary);
-                ui.add_space(4.0);
-            }
-        });
+    /// Toggles visibility of the manual uninstall guide preview.
+    pub fn toggle_guide(&mut self) {
+        self.show_guide = !self.show_guide;
     }
 
-    /// Renders the collapsible, copyable manual Clean Uninstall Guide.
-    fn render_manual_guide_section(
-        &mut self,
-        ctx: &egui::Context,
-        ui: &mut egui::Ui,
-        plan: &UninstallPlan,
-    ) {
-        let guide = plan.render_uninstall_guide();
-
-        ui.horizontal(|ui| {
-            let toggle_label = if self.show_guide {
-                "Hide Manual Clean Uninstall Guide"
-            } else {
-                "Show Manual Clean Uninstall Guide"
-            };
-
-            if ui.button(toggle_label).clicked() {
-                self.show_guide = !self.show_guide;
-            }
-
-            if ui.button("Copy Manual Guide").clicked() {
-                ctx.copy_text(guide.clone());
-                self.last_notice =
-                    Some("Copied Clean Uninstall Guide (Markdown) to clipboard.".to_string());
-            }
-        });
-
-        if self.show_guide {
-            ui.add_space(4.0);
-            egui::ScrollArea::vertical()
-                .id_salt("clean_uninstall_guide_scroll")
-                .max_height(200.0)
-                .show(ui, |ui| {
-                    let mut guide_view = guide;
-                    ui.add(
-                        egui::TextEdit::multiline(&mut guide_view)
-                            .code_editor()
-                            .desired_width(f32::INFINITY)
-                            .interactive(false),
-                    );
-                });
-        }
+    /// Returns any error encountered while building the uninstall plan.
+    pub fn plan_error(&self) -> Option<&str> {
+        self.plan_error.as_deref()
     }
 
-    /// Renders the post-uninstall completion summary and Close / Quit buttons.
-    fn render_completion_summary(
-        &self,
-        ui: &mut egui::Ui,
-        report: &UninstallReport,
-        action: &mut Option<UninstallModalAction>,
-    ) {
-        ui.colored_label(COLOR_OK, "Clean Uninstall completed.");
-        ui.add_space(6.0);
+    /// Returns the latest informational notice banner text, if any.
+    pub fn last_notice(&self) -> Option<&str> {
+        self.last_notice.as_deref()
+    }
 
-        theme::subtle_frame(theme::palette(ui)).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-
-            for step in &report.steps {
-                let (badge, color) = if step.completed {
-                    ("[OK]", COLOR_OK)
-                } else {
-                    ("[WARN]", COLOR_WARN)
-                };
-
-                ui.horizontal_wrapped(|ui| {
-                    ui.colored_label(color, badge);
-                    ui.strong(format!("{}. {}", step.step_number, step.title));
-                });
-                ui.small(&step.detail);
-                ui.add_space(3.0);
-            }
-
-            if !report.warnings.is_empty() {
-                ui.add_space(4.0);
-                ui.colored_label(COLOR_WARN, "Warnings:");
-                for warning in &report.warnings {
-                    ui.small(format!("- {warning}"));
-                }
-            }
-        });
-
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            if ui.button("Quit Phlox").clicked() {
-                *action = Some(UninstallModalAction::QuitRequested);
-            }
-        });
+    /// Records a user-visible informational notice banner.
+    pub fn set_notice(&mut self, notice: impl Into<String>) {
+        self.last_notice = Some(notice.into());
     }
 }
 
@@ -443,7 +250,7 @@ mod tests {
     use phlox_core::{
         apply_shell_path_setup, caddy_local_ca_cert_path, render_macos_resolver_config,
         CaTrustPlatform, SetupError, SetupPlatform, ShellKind, CADDY_LOCAL_AUTHORITY_CN,
-        MACOS_RESOLVER_REL_PATH,
+        MACOS_RESOLVER_REL_PATH, PROJECT_FILES_PRESERVED_NOTICE,
     };
 
     use super::*;

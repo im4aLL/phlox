@@ -1320,9 +1320,7 @@ fn probe_shell_path_with_timeout(shell: &Path, timeout: Duration) -> Option<OsSt
         .unwrap_or_default();
 
     let script = if shell_name == "fish" {
-        format!(
-            "printf '{SHELL_PATH_START_MARKER}%s{SHELL_PATH_END_MARKER}' (string join : $PATH)"
-        )
+        format!("printf '{SHELL_PATH_START_MARKER}%s{SHELL_PATH_END_MARKER}' (string join : $PATH)")
     } else {
         format!("printf '{SHELL_PATH_START_MARKER}%s{SHELL_PATH_END_MARKER}' \"$PATH\"")
     };

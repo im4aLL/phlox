@@ -7,21 +7,15 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use eframe::egui;
 use phlox_core::{
     clear_log, list_log_sources, read_log_tail, resolve_phlox_dir, LogCategory, LogSource, LogTail,
     Project, DEFAULT_LOG_TAIL_MAX_BYTES, DEFAULT_LOG_TAIL_MAX_LINES,
 };
 
 use crate::php_ini::reveal_command_for_path;
-use crate::runtime_downloads::format_bytes;
-use crate::theme::{self, StatusTone};
 
 /// Automatic refresh interval while the Logs tab is visible and auto-refresh is enabled.
 const LOG_AUTO_REFRESH_INTERVAL: Duration = Duration::from_secs(2);
-
-/// Width of the left log-source selector sidebar in logical pixels.
-const SIDEBAR_WIDTH: f32 = 240.0;
 
 /// State and `egui` renderer for the dedicated Logs tab.
 pub struct LogsPanel {
@@ -166,28 +160,55 @@ impl LogsPanel {
         }
     }
 
-    /// Copies the currently displayed log text (or the file path if empty) to the clipboard.
-    pub fn copy_selected_log(&mut self, ctx: &egui::Context) {
+    /// Returns the initialization error if `~/.phlox` could not be resolved.
+    pub fn init_error(&self) -> Option<&str> {
+        self.init_error.as_deref()
+    }
+
+    /// Returns `true` when automatic periodic log tail refresh is enabled.
+    pub fn auto_refresh(&self) -> bool {
+        self.auto_refresh
+    }
+
+    /// Enables or disables automatic periodic log tail refresh.
+    pub fn set_auto_refresh(&mut self, enabled: bool) {
+        self.auto_refresh = enabled;
+    }
+
+    /// Refreshes log sources and tail if marked dirty or due for an automatic refresh.
+    pub fn ensure_fresh(&mut self, projects: &[Project]) {
+        if self.dirty
+            || (self.auto_refresh && self.last_refresh.elapsed() >= LOG_AUTO_REFRESH_INTERVAL)
+        {
+            self.refresh(projects);
+        }
+    }
+
+    /// Prepares the currently displayed log text (or the file path if empty) for clipboard copy
+    /// and updates the feedback notice.
+    pub fn prepare_selected_log_for_copy(&mut self) -> Option<String> {
         let Some(source) = self.selected_source().cloned() else {
             self.last_notice = None;
             self.last_error = Some("No log file is currently selected.".to_string());
-            return;
+            return None;
         };
 
         if self.tail.content.is_empty() {
-            ctx.copy_text(source.path.display().to_string());
+            let text = source.path.display().to_string();
             self.last_error = None;
             self.last_notice = Some(format!(
                 "Log is empty; copied path ({}) to clipboard.",
                 source.path.display()
             ));
+            Some(text)
         } else {
-            ctx.copy_text(self.tail.content.clone());
+            let text = self.tail.content.clone();
             self.last_error = None;
             self.last_notice = Some(format!(
                 "Copied {} log content ({} lines) to clipboard.",
                 source.label, self.tail.line_count
             ));
+            Some(text)
         }
     }
 
@@ -218,247 +239,6 @@ impl LogsPanel {
                 self.last_error = Some(format!("Failed to reveal {}: {err}", target.display()));
             }
         }
-    }
-
-    /// Renders the Logs view with selector sidebar, metadata header, actions, and monospace viewer.
-    pub fn show(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, projects: &[Project]) {
-        if let Some(err) = &self.init_error {
-            theme::alert_banner(ui, StatusTone::Danger, &format!("Logs unavailable: {err}"));
-            return;
-        }
-
-        if self.dirty
-            || (self.auto_refresh && self.last_refresh.elapsed() >= LOG_AUTO_REFRESH_INTERVAL)
-        {
-            self.refresh(projects);
-        }
-
-        let has_selection = self.selected_source().is_some();
-        let mut clear_clicked = false;
-        let mut reveal_clicked = false;
-        let mut copy_clicked = false;
-        let mut refresh_clicked = false;
-
-        theme::page_header(
-            ui,
-            "Logs",
-            "Inspect per-project PHP error logs and service diagnostics",
-            |ui| {
-                if ui
-                    .add_enabled(has_selection, egui::Button::new("Clear Log"))
-                    .clicked()
-                {
-                    clear_clicked = true;
-                }
-
-                if ui
-                    .add_enabled(has_selection, egui::Button::new("Reveal"))
-                    .clicked()
-                {
-                    reveal_clicked = true;
-                }
-
-                if ui
-                    .add_enabled(has_selection, egui::Button::new("Copy"))
-                    .clicked()
-                {
-                    copy_clicked = true;
-                }
-
-                if ui.button("Refresh").clicked() {
-                    refresh_clicked = true;
-                }
-
-                ui.checkbox(&mut self.auto_refresh, "Auto-refresh");
-            },
-        );
-
-        if clear_clicked {
-            self.clear_selected_log(projects);
-        }
-        if reveal_clicked {
-            self.reveal_selected_log();
-        }
-        if copy_clicked {
-            self.copy_selected_log(ctx);
-        }
-        if refresh_clicked {
-            self.refresh(projects);
-        }
-
-        if let Some(notice) = &self.last_notice {
-            theme::alert_banner(ui, StatusTone::Success, notice);
-        }
-
-        if let Some(err) = &self.last_error {
-            theme::alert_banner(ui, StatusTone::Danger, err);
-        }
-
-        let p = theme::palette(ui);
-        let available_height = ui.available_height().max(260.0);
-        let mut next_selection: Option<(LogCategory, String)> = None;
-
-        ui.horizontal_top(|ui| {
-            theme::card_frame(p).show(ui, |ui| {
-                ui.allocate_ui_with_layout(
-                    egui::vec2(SIDEBAR_WIDTH, (available_height - 28.0).max(200.0)),
-                    egui::Layout::top_down(egui::Align::Min),
-                    |ui| {
-                        egui::ScrollArea::vertical()
-                            .id_salt("phlox_logs_sidebar")
-                            .show(ui, |ui| {
-                                self.render_source_group(
-                                    ui,
-                                    "PROJECT PHP LOGS",
-                                    LogCategory::Project,
-                                    &mut next_selection,
-                                );
-
-                                ui.add_space(14.0);
-
-                                self.render_source_group(
-                                    ui,
-                                    "SERVICE LOGS",
-                                    LogCategory::Service,
-                                    &mut next_selection,
-                                );
-                            });
-                    },
-                );
-            });
-
-            ui.add_space(10.0);
-
-            theme::card_frame(p).show(ui, |ui| {
-                ui.set_min_size(egui::vec2(
-                    ui.available_width().max(220.0),
-                    (available_height - 28.0).max(200.0),
-                ));
-                ui.vertical(|ui| {
-                    self.render_log_viewer(ui);
-                });
-            });
-        });
-
-        if let Some((category, id)) = next_selection {
-            self.select_source(category, id);
-        }
-    }
-
-    /// Renders one category group of selectable log entries inside the left sidebar.
-    fn render_source_group(
-        &self,
-        ui: &mut egui::Ui,
-        heading: &str,
-        category: LogCategory,
-        next_selection: &mut Option<(LogCategory, String)>,
-    ) {
-        let p = theme::palette(ui);
-        ui.label(
-            egui::RichText::new(heading)
-                .size(10.5)
-                .strong()
-                .color(p.text_muted),
-        );
-        ui.add_space(6.0);
-
-        let group_sources: Vec<&LogSource> = self
-            .sources
-            .iter()
-            .filter(|source| source.category == category)
-            .collect();
-
-        if group_sources.is_empty() {
-            theme::muted_label(ui, "No logs available yet.");
-            return;
-        }
-
-        for source in group_sources {
-            let is_selected = self
-                .selected_key
-                .as_ref()
-                .is_some_and(|(cat, id)| *cat == source.category && *id == source.id);
-
-            let size_badge = (source.size_bytes > 0).then(|| format_bytes(source.size_bytes));
-            if theme::sidebar_nav_button(
-                ui,
-                &source.label,
-                is_selected,
-                size_badge
-                    .as_deref()
-                    .map(|text| (text, StatusTone::Neutral)),
-            )
-            .clicked()
-            {
-                *next_selection = Some((source.category, source.id.clone()));
-            }
-        }
-    }
-
-    /// Renders the selected log's metadata strip and scrollable monospace content viewer.
-    fn render_log_viewer(&self, ui: &mut egui::Ui) {
-        let p = theme::palette(ui);
-
-        let Some(source) = self.selected_source() else {
-            theme::muted_label(
-                ui,
-                "Select a project or service log on the left to inspect its output.",
-            );
-            return;
-        };
-
-        ui.horizontal_wrapped(|ui| {
-            ui.label(
-                egui::RichText::new(&source.label)
-                    .size(14.5)
-                    .strong()
-                    .color(p.text_primary),
-            );
-            theme::tag_pill(ui, &format_bytes(source.size_bytes));
-
-            if source.total_bytes > source.size_bytes {
-                theme::muted_label(
-                    ui,
-                    format!("Total with backups: {}", format_bytes(source.total_bytes)),
-                );
-            }
-
-            if self.tail.truncated {
-                theme::status_badge(
-                    ui,
-                    &format!("Last {} lines", self.tail.line_count),
-                    StatusTone::Warning,
-                );
-            }
-        });
-
-        theme::muted_label(ui, source.path.display().to_string());
-        ui.add_space(8.0);
-
-        if self.tail.content.is_empty() {
-            let empty_msg = if source.exists {
-                "Log file is currently empty."
-            } else {
-                "No log file created yet. Output will appear here once entries are written."
-            };
-            theme::muted_label(ui, empty_msg);
-            return;
-        }
-
-        let mut display_text = self.tail.content.as_str();
-
-        egui::ScrollArea::both()
-            .id_salt("phlox_logs_viewer")
-            .stick_to_bottom(true)
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.add(
-                    egui::TextEdit::multiline(&mut display_text)
-                        .font(egui::TextStyle::Monospace)
-                        .desired_width(f32::INFINITY)
-                        .frame(true),
-                );
-            });
     }
 
     /// Reads the bounded tail of the currently selected log file into `self.tail`.

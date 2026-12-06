@@ -1,15 +1,12 @@
 //! Runtime Manager view for inspecting, installing, and uninstalling managed Phlox runtimes.
 
-use eframe::egui;
 use phlox_core::{CustomPhpRuntime, Project, RuntimeKind, RuntimeProjectRef, RuntimeVersionInfo};
 
-use crate::project_actions::ProjectLifecycleController;
 use crate::runtime_downloads::{format_bytes, RuntimeDownloadController};
-use crate::theme::{self, StatusTone};
 
 /// Visual grouping of managed runtime kinds inside the Runtime Manager view.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RuntimeSection {
+pub enum RuntimeSection {
     /// PHP CLI + PHP-FPM runtimes.
     Php,
     /// Managed database engines (MySQL, MariaDB, PostgreSQL).
@@ -22,7 +19,7 @@ enum RuntimeSection {
 
 impl RuntimeSection {
     /// All Runtime Manager sections in display order.
-    const ALL: [Self; 4] = [
+    pub const ALL: [Self; 4] = [
         Self::Php,
         Self::Databases,
         Self::Composer,
@@ -30,7 +27,7 @@ impl RuntimeSection {
     ];
 
     /// Returns the heading title rendered for this section.
-    fn title(self) -> &'static str {
+    pub fn title(self) -> &'static str {
         match self {
             Self::Php => "PHP",
             Self::Databases => "Databases",
@@ -40,7 +37,7 @@ impl RuntimeSection {
     }
 
     /// Returns the runtime kinds belonging to this section.
-    fn kinds(self) -> &'static [RuntimeKind] {
+    pub fn kinds(self) -> &'static [RuntimeKind] {
         match self {
             Self::Php => &[RuntimeKind::Php],
             Self::Databases => &[
@@ -62,40 +59,39 @@ impl RuntimeSection {
 /// Fingerprint of project runtime references used to detect when cached inventory must refresh.
 type ProjectRuntimeFingerprint = (i64, String, Option<String>, Option<String>);
 
-/// Editable form state for adding a custom PHP runtime archive URL (e.g. PHP 7.4 or 5.6).
-#[derive(Debug, Clone, Default)]
-struct CustomPhpFormState {
-    open: bool,
-    version: String,
-    cli_url: String,
-    fpm_url: String,
-    cli_sha256: String,
-    fpm_sha256: String,
-}
-
-/// State and `egui` renderer for the dedicated Runtime Manager tab.
+/// State and renderer controller for the dedicated Runtime Manager tab.
 pub struct RuntimesPanel {
+    active_section: RuntimeSection,
     entries: Vec<RuntimeVersionInfo>,
     dirty: bool,
     catalog_changed: bool,
     last_projects_fingerprint: Vec<ProjectRuntimeFingerprint>,
     last_notice: Option<String>,
     last_error: Option<String>,
-    custom_php_form: CustomPhpFormState,
 }
 
 impl RuntimesPanel {
     /// Creates a new [`RuntimesPanel`] scheduled to inspect runtimes on first render.
     pub fn new() -> Self {
         Self {
+            active_section: RuntimeSection::Php,
             entries: Vec::new(),
             dirty: true,
             catalog_changed: false,
             last_projects_fingerprint: Vec::new(),
             last_notice: None,
             last_error: None,
-            custom_php_form: CustomPhpFormState::default(),
         }
+    }
+
+    /// Returns the currently selected runtime category tab.
+    pub fn active_section(&self) -> RuntimeSection {
+        self.active_section
+    }
+
+    /// Selects a runtime category tab by [`RuntimeSection`].
+    pub fn set_active_section(&mut self, section: RuntimeSection) {
+        self.active_section = section;
     }
 
     /// Returns `true` once if custom PHP URLs were added or removed since the previous check.
@@ -242,164 +238,84 @@ impl RuntimesPanel {
         }
     }
 
-    /// Renders the Runtime Manager tab inside `ui`.
-    pub fn show(
-        &mut self,
-        ui: &mut egui::Ui,
-        downloads: &mut RuntimeDownloadController,
-        projects: &[Project],
-        lifecycle: &ProjectLifecycleController,
-    ) {
-        if let Some(err) = downloads.init_error() {
-            theme::alert_banner(
-                ui,
-                StatusTone::Danger,
-                &format!("Runtime manager unavailable: {err}"),
-            );
-            return;
-        }
-
+    /// Refreshes the cached inventory if marked dirty or if project runtime assignments changed.
+    pub fn ensure_fresh(&mut self, downloads: &RuntimeDownloadController, projects: &[Project]) {
         let current_fingerprint = build_projects_fingerprint(projects);
 
         if self.dirty || current_fingerprint != self.last_projects_fingerprint {
             self.refresh(downloads, projects);
         }
+    }
 
-        let has_running_projects = lifecycle.has_running_projects();
-        let mut refresh_requested = false;
-        let mut install_request: Option<(RuntimeKind, String)> = None;
-        let mut uninstall_request: Option<(RuntimeKind, String)> = None;
-        let mut remove_custom_php_request: Option<String> = None;
-        let mut submit_custom_php: Option<bool> = None;
-
-        let subtitle = match downloads.target() {
-            Some(target) => format!(
-                "{} installed  |  {} on disk  |  {target}",
-                self.installed_count(),
-                format_bytes(self.total_disk_usage_bytes())
-            ),
-            None => format!(
-                "{} installed  |  {} on disk",
-                self.installed_count(),
-                format_bytes(self.total_disk_usage_bytes())
-            ),
-        };
-
-        theme::page_header(ui, "Runtimes", &subtitle, |ui| {
-            if ui.button("Refresh").clicked() {
-                refresh_requested = true;
-            }
-
-            let toggle_label = if self.custom_php_form.open {
-                "Close Custom PHP"
-            } else {
-                "+ Custom PHP URL"
-            };
-
-            if theme::primary_button(ui, toggle_label).clicked() {
-                self.custom_php_form.open = !self.custom_php_form.open;
-            }
-        });
-
-        if self.custom_php_form.open {
-            render_custom_php_form(ui, &mut self.custom_php_form, &mut submit_custom_php);
-            ui.add_space(10.0);
-        }
-
-        if let Some(notice) = &self.last_notice {
-            theme::alert_banner(ui, StatusTone::Success, notice);
-        }
-
-        if let Some(err) = &self.last_error {
-            theme::alert_banner(ui, StatusTone::Danger, err);
-        }
-
-        downloads.render_active_jobs(ui);
-
-        egui::ScrollArea::vertical()
-            .id_salt("phlox_runtimes_scroll")
-            .show(ui, |ui| {
-                for section in RuntimeSection::ALL {
-                    render_section_group(
-                        ui,
-                        section,
-                        &self.entries,
-                        downloads,
-                        has_running_projects,
-                        &mut install_request,
-                        &mut uninstall_request,
-                        &mut remove_custom_php_request,
-                    );
-                    ui.add_space(8.0);
-                }
-            });
-
-        if let Some(install_now) = submit_custom_php {
-            let entry = CustomPhpRuntime {
-                version: self.custom_php_form.version.clone(),
-                cli_url: self.custom_php_form.cli_url.clone(),
-                fpm_url: (!self.custom_php_form.fpm_url.trim().is_empty())
-                    .then(|| self.custom_php_form.fpm_url.clone()),
-                cli_sha256: (!self.custom_php_form.cli_sha256.trim().is_empty())
-                    .then(|| self.custom_php_form.cli_sha256.clone()),
-                fpm_sha256: (!self.custom_php_form.fpm_sha256.trim().is_empty())
-                    .then(|| self.custom_php_form.fpm_sha256.clone()),
-            };
-
-            match downloads.add_custom_php_runtime(entry) {
-                Ok(version) => {
-                    self.custom_php_form = CustomPhpFormState::default();
-                    self.catalog_changed = true;
-                    self.last_error = None;
-                    self.last_notice = Some(format!(
-                        "Added custom PHP {version}.{}",
-                        if install_now {
-                            " Starting download..."
-                        } else {
-                            ""
-                        }
-                    ));
-                    self.refresh(downloads, projects);
-
+    /// Registers a user-supplied custom PHP runtime URL and optionally starts downloading it.
+    ///
+    /// Returns `true` when the custom PHP entry was saved successfully.
+    pub fn submit_custom_php(
+        &mut self,
+        entry: CustomPhpRuntime,
+        install_now: bool,
+        downloads: &mut RuntimeDownloadController,
+        projects: &[Project],
+    ) -> bool {
+        match downloads.add_custom_php_runtime(entry) {
+            Ok(version) => {
+                self.catalog_changed = true;
+                self.last_error = None;
+                self.last_notice = Some(format!(
+                    "Added custom PHP {version}.{}",
                     if install_now {
-                        downloads.start_install(RuntimeKind::Php, version);
+                        " Starting download..."
+                    } else {
+                        ""
                     }
+                ));
+                self.refresh(downloads, projects);
+
+                if install_now {
+                    downloads.start_install(RuntimeKind::Php, version);
                 }
-                Err(err) => {
-                    self.last_error = Some(err);
-                    self.last_notice = None;
-                }
+
+                true
+            }
+            Err(err) => {
+                self.last_error = Some(err);
+                self.last_notice = None;
+                false
             }
         }
+    }
 
-        if refresh_requested {
-            self.refresh(downloads, projects);
-        }
-
-        if let Some((runtime, version)) = install_request {
-            self.last_error = None;
-            self.last_notice = None;
-            downloads.start_install(runtime, version);
-        }
-
-        if let Some((runtime, version)) = uninstall_request {
-            self.uninstall(runtime, &version, downloads, projects, has_running_projects);
-        }
-
-        if let Some(version) = remove_custom_php_request {
-            match downloads.remove_custom_php_runtime(&version) {
-                Ok(()) => {
-                    self.catalog_changed = true;
-                    self.last_error = None;
-                    self.last_notice = Some(format!("Removed custom PHP {version} URL."));
-                    self.refresh(downloads, projects);
-                }
-                Err(err) => {
-                    self.last_error = Some(err);
-                    self.last_notice = None;
-                }
+    /// Removes a user-defined custom PHP runtime URL by `version` and refreshes the catalog.
+    pub fn remove_custom_php(
+        &mut self,
+        version: &str,
+        downloads: &mut RuntimeDownloadController,
+        projects: &[Project],
+    ) {
+        match downloads.remove_custom_php_runtime(version) {
+            Ok(()) => {
+                self.catalog_changed = true;
+                self.last_error = None;
+                self.last_notice = Some(format!("Removed custom PHP {version} URL."));
+                self.refresh(downloads, projects);
+            }
+            Err(err) => {
+                self.last_error = Some(err);
+                self.last_notice = None;
             }
         }
+    }
+
+    /// Clears feedback banners and starts installing `(runtime, version)`.
+    pub fn start_install(
+        &mut self,
+        runtime: RuntimeKind,
+        version: String,
+        downloads: &mut RuntimeDownloadController,
+    ) {
+        self.last_error = None;
+        self.last_notice = None;
+        downloads.start_install(runtime, version);
     }
 }
 
@@ -409,262 +325,8 @@ impl Default for RuntimesPanel {
     }
 }
 
-/// Renders the inline form for registering a custom PHP runtime archive URL (e.g. PHP 7.4 or 5.6).
-fn render_custom_php_form(
-    ui: &mut egui::Ui,
-    form: &mut CustomPhpFormState,
-    submit_custom_php: &mut Option<bool>,
-) {
-    let p = theme::palette(ui);
-
-    theme::card_frame(p).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        theme::section_heading(ui, "Add Custom PHP Runtime by URL (e.g. PHP 7.4, 7.3, 5.6)");
-        theme::muted_label(
-            ui,
-            "Provide a .tar.gz, .tar.xz, or .zip archive containing `php` and `php-fpm`. Leave the PHP-FPM URL blank if the CLI archive contains both binaries.",
-        );
-        ui.add_space(8.0);
-
-        egui::Grid::new("phlox_custom_php_form_grid")
-            .num_columns(2)
-            .spacing([10.0, 6.0])
-            .show(ui, |ui| {
-                ui.label("Version:");
-                ui.add(
-                    egui::TextEdit::singleline(&mut form.version)
-                        .hint_text("e.g. 7.4.33 or 5.6.40")
-                        .desired_width(220.0),
-                );
-                ui.end_row();
-
-                ui.label("PHP CLI Archive URL:");
-                ui.add(
-                    egui::TextEdit::singleline(&mut form.cli_url)
-                        .hint_text("https://example.com/php-7.4.33-cli.tar.gz")
-                        .desired_width(440.0),
-                );
-                ui.end_row();
-
-                ui.label("PHP-FPM Archive URL (optional):");
-                ui.add(
-                    egui::TextEdit::singleline(&mut form.fpm_url)
-                        .hint_text("Leave blank if CLI archive includes both php and php-fpm")
-                        .desired_width(440.0),
-                );
-                ui.end_row();
-
-                ui.label("CLI SHA-256 (optional):");
-                ui.add(
-                    egui::TextEdit::singleline(&mut form.cli_sha256)
-                        .hint_text("64-char hex digest (optional)")
-                        .desired_width(440.0),
-                );
-                ui.end_row();
-
-                ui.label("FPM SHA-256 (optional):");
-                ui.add(
-                    egui::TextEdit::singleline(&mut form.fpm_sha256)
-                        .hint_text("64-char hex digest (optional)")
-                        .desired_width(440.0),
-                );
-                ui.end_row();
-            });
-
-        ui.add_space(10.0);
-        ui.horizontal(|ui| {
-            if theme::primary_button(ui, "Add & Install").clicked() {
-                *submit_custom_php = Some(true);
-            }
-            if ui.button("Add to List").clicked() {
-                *submit_custom_php = Some(false);
-            }
-            if ui.button("Cancel").clicked() {
-                *form = CustomPhpFormState::default();
-            }
-        });
-    });
-}
-
-/// Renders one categorized runtime section card (e.g., PHP, Databases, Composer, Core & Tools).
-#[allow(clippy::too_many_arguments)]
-fn render_section_group(
-    ui: &mut egui::Ui,
-    section: RuntimeSection,
-    entries: &[RuntimeVersionInfo],
-    downloads: &RuntimeDownloadController,
-    has_running_projects: bool,
-    install_request: &mut Option<(RuntimeKind, String)>,
-    uninstall_request: &mut Option<(RuntimeKind, String)>,
-    remove_custom_php_request: &mut Option<String>,
-) {
-    let p = theme::palette(ui);
-
-    theme::card_frame(p).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        theme::section_heading(ui, section.title());
-        ui.add_space(6.0);
-
-        for &kind in section.kinds() {
-            let matching: Vec<&RuntimeVersionInfo> = entries
-                .iter()
-                .filter(|entry| entry.runtime == kind)
-                .collect();
-
-            if matching.is_empty() {
-                ui.horizontal(|ui| {
-                    ui.label(kind.display_name());
-                    theme::muted_label(ui, "No upstream builds available for this platform.");
-                });
-                continue;
-            }
-
-            for entry in matching {
-                render_runtime_row(
-                    ui,
-                    entry,
-                    downloads,
-                    has_running_projects,
-                    install_request,
-                    uninstall_request,
-                    remove_custom_php_request,
-                );
-                ui.add_space(2.0);
-            }
-        }
-    });
-}
-
-/// Renders a single runtime version row with install state, disk usage, in-use indicator, and actions.
-fn render_runtime_row(
-    ui: &mut egui::Ui,
-    entry: &RuntimeVersionInfo,
-    downloads: &RuntimeDownloadController,
-    has_running_projects: bool,
-    install_request: &mut Option<(RuntimeKind, String)>,
-    uninstall_request: &mut Option<(RuntimeKind, String)>,
-    remove_custom_php_request: &mut Option<String>,
-) {
-    let p = theme::palette(ui);
-    let is_downloading = downloads.is_downloading(entry.runtime, &entry.version);
-    let is_custom_php = entry.runtime == RuntimeKind::Php
-        && downloads.is_custom_php_version(&entry.version);
-    let block_reason =
-        RuntimesPanel::uninstall_block_reason(entry, is_downloading, has_running_projects);
-
-    ui.horizontal(|ui| {
-        let dot_tone = if is_downloading {
-            StatusTone::Info
-        } else if entry.installed {
-            StatusTone::Success
-        } else {
-            StatusTone::Neutral
-        };
-        theme::status_dot(ui, dot_tone, 3.5);
-
-        let name_color = if entry.installed {
-            p.text_primary
-        } else {
-            p.text_secondary
-        };
-        ui.label(
-            egui::RichText::new(format!(
-                "{} {}",
-                entry.runtime.display_name(),
-                entry.version
-            ))
-            .size(13.0)
-            .strong()
-            .color(name_color),
-        );
-
-        if is_custom_php {
-            theme::tag_pill(ui, "Custom URL");
-        }
-
-        if is_downloading {
-            let phase_label = downloads
-                .progress(entry.runtime, &entry.version)
-                .map(|progress| progress.phase.label())
-                .unwrap_or("Downloading");
-            theme::status_badge(ui, phase_label, StatusTone::Info);
-        } else if entry.installed {
-            theme::meta_separator(ui);
-            theme::muted_label(ui, format_bytes(entry.disk_usage_bytes));
-        }
-
-        render_in_use_badge(ui, entry, has_running_projects);
-
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if is_downloading {
-                ui.add_enabled_ui(false, |ui| theme::compact_button(ui, "Installing..."));
-            } else if entry.installed {
-                let can_uninstall = block_reason.is_none();
-                let mut button = ui
-                    .add_enabled_ui(can_uninstall, |ui| theme::compact_button(ui, "Uninstall"))
-                    .inner;
-
-                if let Some(reason) = &block_reason {
-                    button = button.on_disabled_hover_text(reason);
-                }
-
-                if can_uninstall && button.clicked() {
-                    *uninstall_request = Some((entry.runtime, entry.version.clone()));
-                }
-            } else if entry.available_in_catalog {
-                let label = if downloads
-                    .failed_download_error(entry.runtime, &entry.version)
-                    .is_some()
-                {
-                    "Retry"
-                } else {
-                    "Install"
-                };
-
-                if theme::tonal_button(ui, label, StatusTone::Accent).clicked() {
-                    *install_request = Some((entry.runtime, entry.version.clone()));
-                }
-
-                if is_custom_php
-                    && entry.referencing_projects.is_empty()
-                    && theme::ghost_danger_button(ui, "Remove URL").clicked()
-                {
-                    *remove_custom_php_request = Some(entry.version.clone());
-                }
-            }
-        });
-    });
-}
-
-/// Renders the project usage indicator for a runtime version row.
-fn render_in_use_badge(ui: &mut egui::Ui, entry: &RuntimeVersionInfo, has_running_projects: bool) {
-    let count = entry.referencing_projects.len();
-
-    if count > 0 {
-        let label = format!(
-            "In use by {count} project{}",
-            if count == 1 { "" } else { "s" }
-        );
-        let response = theme::status_badge(ui, &label, StatusTone::Warning);
-        response.on_hover_text(format_project_ref_list(&entry.referencing_projects));
-        return;
-    }
-
-    if matches!(entry.runtime, RuntimeKind::Caddy | RuntimeKind::Httpd)
-        && has_running_projects
-        && entry.installed
-    {
-        theme::status_badge(ui, "In use by running sites", StatusTone::Warning);
-        return;
-    }
-
-    if entry.installed {
-        theme::muted_label(ui, "Unused");
-    }
-}
-
 /// Formats a comma-separated list of project names from [`RuntimeProjectRef`] entries.
-fn format_project_ref_list(refs: &[RuntimeProjectRef]) -> String {
+pub fn format_project_ref_list(refs: &[RuntimeProjectRef]) -> String {
     refs.iter()
         .map(|project_ref| project_ref.project_name.as_str())
         .collect::<Vec<_>>()

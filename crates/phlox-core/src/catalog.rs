@@ -1549,7 +1549,10 @@ mod tests {
             .resolve_download_plan(RuntimeKind::Php, "5.6.40", "macos-aarch64")
             .expect("resolve 5.6.40 plan");
         assert_eq!(combined_plan.artifacts.len(), 1);
-        assert_eq!(combined_plan.artifacts[0].archive_format, ArchiveFormat::Zip);
+        assert_eq!(
+            combined_plan.artifacts[0].archive_format,
+            ArchiveFormat::Zip
+        );
         assert_eq!(combined_plan.expected_binaries(), vec!["php", "php-fpm"]);
 
         // Removing 5.6.40 removes it from the merged catalog.

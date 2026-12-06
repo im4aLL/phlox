@@ -1,10 +1,7 @@
 //! System tray integration, embedded monochrome icon generation, and close/tray/quit state machine.
 
-use eframe::egui;
 use tray_icon::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tray_icon::{BadIcon, Icon, TrayIcon, TrayIconBuilder};
-
-use crate::theme;
 
 /// Width and height in pixels of the embedded RGBA system tray icon.
 pub const TRAY_ICON_SIZE: u32 = 32;
@@ -381,71 +378,6 @@ impl SystemTray {
     }
 }
 
-/// Renders the quit confirmation modal dialog listing currently active projects.
-///
-/// Returns `Some(QuitDialogChoice)` when the user clicks one of the dialog actions.
-pub fn render_quit_confirmation_dialog(
-    ctx: &egui::Context,
-    confirmation: &QuitConfirmationState,
-    tray_active: bool,
-) -> Option<QuitDialogChoice> {
-    let mut choice = None;
-
-    egui::Window::new("Quit Phlox?")
-        .collapsible(false)
-        .resizable(false)
-        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-        .show(ctx, |ui| {
-            ui.set_min_width(380.0);
-
-            let count = confirmation.running_projects.len();
-            let heading = match count {
-                0 => String::from("No projects are currently running."),
-                1 => String::from("1 project is currently running:"),
-                n => format!("{n} projects are currently running:"),
-            };
-
-            ui.strong(heading);
-            ui.add_space(6.0);
-
-            let p = theme::palette(ui);
-
-            if !confirmation.running_projects.is_empty() {
-                theme::subtle_frame(p).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    for project in &confirmation.running_projects {
-                        ui.label(format!("- {} ({})", project.name, project.domain));
-                    }
-                });
-                ui.add_space(10.0);
-            }
-
-            theme::muted_label(
-                ui,
-                "Quitting Phlox will cleanly stop phloxd and all active PHP, web server, and database services.",
-            );
-            ui.add_space(14.0);
-
-            ui.horizontal(|ui| {
-                if ui.button("Cancel").clicked() {
-                    choice = Some(QuitDialogChoice::Cancel);
-                }
-
-                if tray_active && ui.button("Minimize to Tray").clicked() {
-                    choice = Some(QuitDialogChoice::MinimizeToTray);
-                }
-
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if theme::danger_button(ui, "Stop Services & Quit").clicked() {
-                        choice = Some(QuitDialogChoice::ConfirmShutdown);
-                    }
-                });
-            });
-        });
-
-    choice
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -594,8 +526,18 @@ mod tests {
         assert_eq!(height, TRAY_ICON_SIZE);
         assert_eq!(rgba.len(), (TRAY_ICON_SIZE * TRAY_ICON_SIZE * 4) as usize);
 
-        let opaque_pixels = rgba.chunks_exact(4).filter(|px| px[3] == 255).count();
-        let transparent_pixels = rgba.chunks_exact(4).filter(|px| px[3] == 0).count();
+        let opaque_pixels = rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|px| px[3] == 255)
+            .count();
+        let transparent_pixels = rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|px| px[3] == 0)
+            .count();
         assert!(opaque_pixels > 0);
         assert!(transparent_pixels > 0);
 

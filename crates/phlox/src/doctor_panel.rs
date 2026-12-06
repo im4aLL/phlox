@@ -5,24 +5,11 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::time::Instant;
 
-use eframe::egui;
 use phlox_core::{
     is_certutil_available, resolve_phlox_dir, run_doctor, CommandRunner, DaemonStatus,
-    DiagnosticCheck, DiagnosticReport, DiagnosticStatus, DoctorContext, Project,
-    SystemCommandRunner, CHECK_ID_CA_TRUST, CHECK_ID_DAEMON_SERVICES, CHECK_ID_PATH_SHIMS,
-    CHECK_ID_WILDCARD_DNS,
+    DiagnosticCheck, DiagnosticReport, DoctorContext, Project, SystemCommandRunner,
+    CHECK_ID_CA_TRUST, CHECK_ID_DAEMON_SERVICES, CHECK_ID_PATH_SHIMS, CHECK_ID_WILDCARD_DNS,
 };
-
-use crate::theme::{self, StatusTone};
-
-/// Color used for passing diagnostic badges and status indicators.
-const COLOR_PASS: egui::Color32 = egui::Color32::from_rgb(46, 160, 67);
-
-/// Color used for warning diagnostic badges and status indicators.
-const COLOR_WARN: egui::Color32 = egui::Color32::from_rgb(210, 153, 34);
-
-/// Color used for failing diagnostic badges and status indicators.
-const COLOR_FAIL: egui::Color32 = egui::Color32::from_rgb(218, 54, 51);
 
 /// Navigation action requested by quick-action buttons inside [`DoctorPanel`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -177,18 +164,25 @@ impl DoctorPanel {
         self.run_with_context(&ctx, &SystemCommandRunner);
     }
 
-    /// Renders the Diagnostics / Doctor tab and returns an optional navigation action.
-    #[allow(clippy::too_many_arguments)]
-    pub fn show(
+    /// Returns the initialization error if `~/.phlox` could not be resolved.
+    pub fn init_error(&self) -> Option<&str> {
+        self.init_error.as_deref()
+    }
+
+    /// Records a user-visible informational notice banner (for example after copying a report).
+    pub fn set_notice(&mut self, notice: impl Into<String>) {
+        self.last_notice = Some(notice.into());
+    }
+
+    /// Runs fresh diagnostics against the host runtime when the panel is marked dirty.
+    pub fn ensure_fresh(
         &mut self,
-        ctx: &egui::Context,
-        ui: &mut egui::Ui,
         daemon_connected: bool,
         daemon_status: Option<&DaemonStatus>,
         daemon_error: Option<&str>,
         running_project_count: usize,
         projects: &[Project],
-    ) -> Option<DoctorPanelAction> {
+    ) {
         if self.dirty {
             self.refresh_host(
                 daemon_connected,
@@ -198,252 +192,6 @@ impl DoctorPanel {
                 projects,
             );
         }
-
-        if let Some(error) = &self.init_error {
-            ui.colored_label(COLOR_FAIL, format!("Doctor could not initialize: {error}"));
-            return None;
-        }
-
-        let mut action = None;
-
-        if self.render_header(
-            ctx,
-            ui,
-            daemon_connected,
-            daemon_status,
-            daemon_error,
-            running_project_count,
-            projects,
-        ) {
-            action = Some(DoctorPanelAction::OpenCleanUninstall);
-        }
-
-        if let Some(notice) = &self.last_notice {
-            ui.add_space(4.0);
-            ui.colored_label(COLOR_PASS, notice);
-        }
-
-        ui.add_space(8.0);
-        ui.separator();
-        ui.add_space(8.0);
-
-        let Some(report) = self.report.clone() else {
-            ui.label("Click \"Run Checks\" to run Phlox diagnostics.");
-            return None;
-        };
-
-        egui::ScrollArea::vertical()
-            .id_salt("doctor_checks_scroll")
-            .show(ui, |ui| {
-                for check in &report.checks {
-                    if let Some(check_action) = self.render_check_card(ui, check) {
-                        action = Some(check_action);
-                    }
-                    ui.add_space(8.0);
-                }
-            });
-
-        action
-    }
-
-    /// Renders the Doctor header bar with overall health counts and toolbar buttons.
-    ///
-    /// Returns `true` when the user clicks the "Clean Uninstall..." button.
-    #[allow(clippy::too_many_arguments)]
-    fn render_header(
-        &mut self,
-        ctx: &egui::Context,
-        ui: &mut egui::Ui,
-        daemon_connected: bool,
-        daemon_status: Option<&DaemonStatus>,
-        daemon_error: Option<&str>,
-        running_project_count: usize,
-        projects: &[Project],
-    ) -> bool {
-        let mut open_uninstall = false;
-        let mut run_checks_clicked = false;
-        let mut copy_md_clicked = false;
-        let mut copy_txt_clicked = false;
-
-        let subtitle = match self.last_run {
-            Some(last_run) => format!(
-                "System health checks  |  Last checked {}s ago",
-                last_run.elapsed().as_secs()
-            ),
-            None => "Verify ports, DNS, CA trust, CLI shims, and daemon health".to_string(),
-        };
-
-        theme::page_header(ui, "Doctor", &subtitle, |ui| {
-            if theme::primary_button(ui, "Run Checks").clicked() {
-                run_checks_clicked = true;
-            }
-
-            if self.report.is_some() {
-                if ui.button("Copy Report").clicked() {
-                    copy_md_clicked = true;
-                }
-                if ui.button("Copy Plain Text").clicked() {
-                    copy_txt_clicked = true;
-                }
-            }
-
-            if ui.button("Clean Uninstall...").clicked() {
-                open_uninstall = true;
-            }
-        });
-
-        if run_checks_clicked {
-            self.refresh_host(
-                daemon_connected,
-                daemon_status,
-                daemon_error,
-                running_project_count,
-                projects,
-            );
-        }
-        if copy_md_clicked {
-            if let Some(report) = &self.report {
-                ctx.copy_text(report.to_markdown());
-                self.last_notice =
-                    Some("Copied diagnostic report (Markdown) to clipboard.".to_string());
-            }
-        }
-        if copy_txt_clicked {
-            if let Some(report) = &self.report {
-                ctx.copy_text(report.to_plain_text());
-                self.last_notice =
-                    Some("Copied diagnostic report (plain text) to clipboard.".to_string());
-            }
-        }
-
-        if let Some(report) = &self.report {
-            let p = theme::palette(ui);
-            theme::subtle_frame(p)
-                .inner_margin(egui::Margin::symmetric(12, 7))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal_wrapped(|ui| {
-                        let overall = report.overall_status();
-                        theme::status_badge(
-                            ui,
-                            &format!("Overall: {}", overall.label()),
-                            status_tone(overall),
-                        );
-                        theme::meta_separator(ui);
-                        theme::status_badge(
-                            ui,
-                            &format!("{} Pass", report.pass_count),
-                            StatusTone::Success,
-                        );
-                        theme::meta_separator(ui);
-                        theme::status_badge(
-                            ui,
-                            &format!("{} Warn", report.warn_count),
-                            StatusTone::Warning,
-                        );
-                        theme::meta_separator(ui);
-                        theme::status_badge(
-                            ui,
-                            &format!("{} Fail", report.fail_count),
-                            StatusTone::Danger,
-                        );
-                    });
-                });
-            ui.add_space(10.0);
-        }
-
-        open_uninstall
-    }
-
-    /// Renders a single [`DiagnosticCheck`] card with badge, summary, details, and fix hints.
-    fn render_check_card(
-        &mut self,
-        ui: &mut egui::Ui,
-        check: &DiagnosticCheck,
-    ) -> Option<DoctorPanelAction> {
-        let p = theme::palette(ui);
-        let mut action = None;
-        let tone = status_tone(check.status);
-        let (fg, _) = p.tone_colors(tone);
-        let expanded = self.is_details_expanded(&check.id);
-
-        theme::card_frame(p).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-
-            ui.horizontal(|ui| {
-                theme::status_badge(ui, check.status.badge(), tone);
-                ui.label(
-                    egui::RichText::new(&check.title)
-                        .size(13.5)
-                        .strong()
-                        .color(p.text_primary),
-                );
-
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let toggle_label = if expanded {
-                        "Hide Details"
-                    } else {
-                        "Show Details"
-                    };
-
-                    if theme::ghost_button(ui, toggle_label).clicked() {
-                        self.toggle_details(&check.id);
-                    }
-
-                    if let Some((btn_label, btn_action)) = quick_action_for_check(check) {
-                        if theme::tonal_button(ui, btn_label, StatusTone::Accent).clicked() {
-                            action = Some(btn_action);
-                        }
-                    }
-                });
-            });
-
-            ui.add_space(6.0);
-            ui.label(
-                egui::RichText::new(&check.summary)
-                    .size(13.0)
-                    .color(p.text_secondary),
-            );
-
-            if let Some(hint) = &check.fix_hint {
-                ui.add_space(4.0);
-                ui.label(
-                    egui::RichText::new(format!("Fix hint: {hint}"))
-                        .size(12.0)
-                        .color(fg),
-                );
-            }
-
-            if expanded && !check.details.is_empty() {
-                ui.add_space(8.0);
-                ui.separator();
-                ui.add_space(4.0);
-
-                for detail in &check.details {
-                    theme::muted_label(ui, format!("- {detail}"));
-                }
-            }
-        });
-
-        action
-    }
-}
-
-/// Maps a [`DiagnosticStatus`] to its semantic [`StatusTone`].
-fn status_tone(status: DiagnosticStatus) -> StatusTone {
-    match status {
-        DiagnosticStatus::Pass => StatusTone::Success,
-        DiagnosticStatus::Warn => StatusTone::Warning,
-        DiagnosticStatus::Fail => StatusTone::Danger,
-    }
-}
-
-/// Maps a [`DiagnosticStatus`] to its display badge color.
-pub fn status_color(status: DiagnosticStatus) -> egui::Color32 {
-    match status {
-        DiagnosticStatus::Pass => COLOR_PASS,
-        DiagnosticStatus::Warn => COLOR_WARN,
-        DiagnosticStatus::Fail => COLOR_FAIL,
     }
 }
 
@@ -465,6 +213,8 @@ pub fn quick_action_for_check(
 
 #[cfg(test)]
 mod tests {
+    use phlox_core::DiagnosticStatus;
+
     use super::*;
     use std::ffi::OsString;
     use std::fs;

@@ -121,9 +121,19 @@ impl ProjectLifecycleController {
         self.last_error.as_deref()
     }
 
+    /// Clears the latest lifecycle error message.
+    pub fn clear_last_error(&mut self) {
+        self.last_error = None;
+    }
+
     /// Returns the latest lifecycle success notice, if any.
     pub fn last_notice(&self) -> Option<&str> {
         self.last_notice.as_deref()
+    }
+
+    /// Clears the latest lifecycle success notice.
+    pub fn clear_last_notice(&mut self) {
+        self.last_notice = None;
     }
 
     /// Dispatches a Start, Stop, or Restart IPC request on a background thread.
@@ -248,5 +258,19 @@ mod tests {
 
         controller.clear_running_states();
         assert!(!controller.is_running(1));
+    }
+
+    #[test]
+    fn clears_last_notice_and_error_independently() {
+        let mut controller = ProjectLifecycleController::new();
+        controller.last_notice = Some("Started blog".to_string());
+        controller.last_error = Some("Failed to stop shop".to_string());
+
+        controller.clear_last_notice();
+        assert!(controller.last_notice().is_none());
+        assert_eq!(controller.last_error(), Some("Failed to stop shop"));
+
+        controller.clear_last_error();
+        assert!(controller.last_error().is_none());
     }
 }

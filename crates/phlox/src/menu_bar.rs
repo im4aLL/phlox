@@ -2,9 +2,7 @@
 
 use std::sync::{mpsc, Arc, Mutex};
 
-use eframe::egui;
-use muda::accelerator::{Accelerator, Code, Modifiers};
-use muda::{AboutMetadata, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
+use muda::MenuEvent;
 
 use crate::app::ActiveTab;
 use crate::tray::{MENU_ID_QUIT as TRAY_MENU_ID_QUIT, MENU_ID_SHOW as TRAY_MENU_ID_SHOW};
@@ -71,57 +69,32 @@ pub fn action_from_menu_id(id: &str) -> Option<NativeMenuAction> {
     }
 }
 
-/// Owns the native OS menu bar and the unified `muda::MenuEvent` receiver channel.
+/// Owns the unified `muda::MenuEvent` receiver channel for system tray menu clicks.
+///
+/// The native OS application menu bar is managed directly by GPUI (`cx.set_menus`), while
+/// `tray-icon` continues to emit `muda::MenuEvent`s routed through this receiver.
 pub struct NativeMenuBar {
-    #[cfg(target_os = "macos")]
-    _menu: Menu,
-    minimize_to_tray_item: MenuItem,
     action_rx: mpsc::Receiver<NativeMenuAction>,
 }
 
 impl NativeMenuBar {
-    /// Initializes the unified menu event handler and, on macOS, installs the native OS menu bar.
-    ///
-    /// Always registers the single `muda::MenuEvent` handler so both the OS menu bar and the
-    /// system tray menu route events cleanly without overwriting each other.
-    pub fn init(ctx: &egui::Context, tray_active: bool) -> Self {
+    /// Initializes the unified `muda::MenuEvent` handler for system tray actions.
+    pub fn init() -> Self {
         let (action_tx, action_rx) = mpsc::channel();
         let sender = Arc::new(Mutex::new(action_tx));
-        let repaint_ctx = ctx.clone();
 
         MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
             if let Some(action) = action_from_menu_id(event.id().as_ref()) {
                 if let Ok(tx) = sender.lock() {
                     let _ = tx.send(action);
                 }
-                repaint_ctx.request_repaint();
             }
         })));
 
-        let (menu, minimize_to_tray_item) = build_os_menu_bar(tray_active);
-
-        #[cfg(target_os = "macos")]
-        {
-            menu.init_for_nsapp();
-        }
-
-        #[cfg(not(target_os = "macos"))]
-        let _ = menu;
-
-        Self {
-            #[cfg(target_os = "macos")]
-            _menu: menu,
-            minimize_to_tray_item,
-            action_rx,
-        }
+        Self { action_rx }
     }
 
-    /// Updates whether the **Minimize to Tray** menu item is enabled.
-    pub fn set_tray_active(&self, tray_active: bool) {
-        self.minimize_to_tray_item.set_enabled(tray_active);
-    }
-
-    /// Drains all pending [`NativeMenuAction`] events from both the OS menu bar and system tray.
+    /// Drains all pending [`NativeMenuAction`] events from the system tray menu.
     pub fn poll_actions(&self) -> Vec<NativeMenuAction> {
         let mut actions = Vec::new();
         while let Ok(action) = self.action_rx.try_recv() {
@@ -135,170 +108,6 @@ impl Drop for NativeMenuBar {
     fn drop(&mut self) {
         MenuEvent::set_event_handler(None);
     }
-}
-
-/// Builds the complete native application menu bar hierarchy (`Phlox`, `File`, `Edit`, `View`, `Tools`, `Window`).
-fn build_os_menu_bar(tray_active: bool) -> (Menu, MenuItem) {
-    let primary_mod = if cfg!(target_os = "macos") {
-        Modifiers::META
-    } else {
-        Modifiers::CONTROL
-    };
-
-    let menu = Menu::new();
-
-    // App menu (macOS displays the first submenu under the application name).
-    let app_menu = Submenu::new("Phlox", true);
-    let about_meta = AboutMetadata {
-        name: Some(String::from("Phlox")),
-        version: Some(env!("CARGO_PKG_VERSION").to_string()),
-        comments: Some(String::from("Fast, native local PHP development environment.")),
-        ..Default::default()
-    };
-    let setup_wizard_app = MenuItem::with_id(
-        MENU_ID_SETUP_WIZARD,
-        "Setup Wizard...",
-        true,
-        Some(Accelerator::new(primary_mod, Code::Comma)),
-    );
-    let clean_uninstall_app = MenuItem::with_id(
-        MENU_ID_CLEAN_UNINSTALL,
-        "Clean Uninstall...",
-        true,
-        None,
-    );
-    let quit_item = MenuItem::with_id(
-        MENU_ID_QUIT,
-        "Quit Phlox",
-        true,
-        Some(Accelerator::new(primary_mod, Code::KeyQ)),
-    );
-
-    let _ = app_menu.append_items(&[
-        &PredefinedMenuItem::about(Some("About Phlox"), Some(about_meta)),
-        &PredefinedMenuItem::separator(),
-        &setup_wizard_app,
-        &clean_uninstall_app,
-        &PredefinedMenuItem::separator(),
-        &PredefinedMenuItem::services(None),
-        &PredefinedMenuItem::separator(),
-        &PredefinedMenuItem::hide(Some("Hide Phlox")),
-        &PredefinedMenuItem::hide_others(None),
-        &PredefinedMenuItem::show_all(None),
-        &PredefinedMenuItem::separator(),
-        &quit_item,
-    ]);
-
-    // File menu
-    let file_menu = Submenu::new("File", true);
-    let new_project = MenuItem::with_id(
-        MENU_ID_NEW_PROJECT,
-        "New Project...",
-        true,
-        Some(Accelerator::new(primary_mod, Code::KeyN)),
-    );
-    let refresh_all = MenuItem::with_id(
-        MENU_ID_REFRESH_ALL,
-        "Refresh",
-        true,
-        Some(Accelerator::new(primary_mod, Code::KeyR)),
-    );
-    let _ = file_menu.append_items(&[
-        &new_project,
-        &PredefinedMenuItem::separator(),
-        &refresh_all,
-    ]);
-
-    // Edit menu (enables native Cut/Copy/Paste/Select All shortcuts in text inputs)
-    let edit_menu = Submenu::new("Edit", true);
-    let _ = edit_menu.append_items(&[
-        &PredefinedMenuItem::undo(None),
-        &PredefinedMenuItem::redo(None),
-        &PredefinedMenuItem::separator(),
-        &PredefinedMenuItem::cut(None),
-        &PredefinedMenuItem::copy(None),
-        &PredefinedMenuItem::paste(None),
-        &PredefinedMenuItem::select_all(None),
-    ]);
-
-    // View menu
-    let view_menu = Submenu::new("View", true);
-    let view_projects = MenuItem::with_id(
-        MENU_ID_VIEW_PROJECTS,
-        "Projects",
-        true,
-        Some(Accelerator::new(primary_mod, Code::Digit1)),
-    );
-    let view_runtimes = MenuItem::with_id(
-        MENU_ID_VIEW_RUNTIMES,
-        "Runtimes",
-        true,
-        Some(Accelerator::new(primary_mod, Code::Digit2)),
-    );
-    let view_logs = MenuItem::with_id(
-        MENU_ID_VIEW_LOGS,
-        "Logs",
-        true,
-        Some(Accelerator::new(primary_mod, Code::Digit3)),
-    );
-    let view_doctor = MenuItem::with_id(
-        MENU_ID_VIEW_DOCTOR,
-        "Doctor",
-        true,
-        Some(Accelerator::new(primary_mod, Code::Digit4)),
-    );
-    let _ = view_menu.append_items(&[
-        &view_projects,
-        &view_runtimes,
-        &view_logs,
-        &view_doctor,
-    ]);
-
-    // Tools menu
-    let tools_menu = Submenu::new("Tools", true);
-    let tools_setup = MenuItem::with_id(MENU_ID_SETUP_WIZARD, "Setup Wizard...", true, None);
-    let tools_doctor = MenuItem::with_id(MENU_ID_VIEW_DOCTOR, "Run Diagnostics", true, None);
-    let tools_uninstall = MenuItem::with_id(
-        MENU_ID_CLEAN_UNINSTALL,
-        "Clean Uninstall...",
-        true,
-        None,
-    );
-    let _ = tools_menu.append_items(&[
-        &tools_setup,
-        &tools_doctor,
-        &PredefinedMenuItem::separator(),
-        &tools_uninstall,
-    ]);
-
-    // Window menu
-    let window_menu = Submenu::new("Window", true);
-    let minimize_to_tray = MenuItem::with_id(
-        MENU_ID_MINIMIZE_TO_TRAY,
-        "Minimize to Tray",
-        tray_active,
-        None,
-    );
-    let show_window = MenuItem::with_id(MENU_ID_SHOW_WINDOW, "Show Phlox", true, None);
-    let _ = window_menu.append_items(&[
-        &PredefinedMenuItem::minimize(None),
-        &minimize_to_tray,
-        &show_window,
-    ]);
-
-    let _ = menu.append_items(&[
-        &app_menu,
-        &file_menu,
-        &edit_menu,
-        &view_menu,
-        &tools_menu,
-        &window_menu,
-    ]);
-
-    #[cfg(target_os = "macos")]
-    window_menu.set_as_windows_menu_for_nsapp();
-
-    (menu, minimize_to_tray)
 }
 
 #[cfg(test)]

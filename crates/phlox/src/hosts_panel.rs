@@ -4,14 +4,11 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
-use eframe::egui;
 use phlox_core::{
     build_hosts_sync_plan, desired_hosts_domains, execute_privileged_hosts_plan,
     inspect_hosts_status, CommandRunner, HostsSyncPlan, HostsSyncStatus, Project, SetupPlatform,
     SystemCommandRunner, DEFAULT_HOSTS_PATH,
 };
-
-use crate::theme::{self, StatusTone};
 
 /// Manages `/etc/hosts` fallback status checks and explicit elevated syncs for non-`.test` TLDs.
 pub struct HostsController {
@@ -172,148 +169,65 @@ impl HostsController {
         execute_privileged_hosts_plan(&plan, runner).map_err(|err| err.to_string())
     }
 
-    /// Renders the `/etc/hosts` fallback banner when custom non-`.test` TLDs or stale entries exist.
-    pub fn render_section(&mut self, ui: &mut egui::Ui, projects: &[Project]) {
-        let should_show = self.inspect_error.is_some()
+    /// Returns `true` when the `/etc/hosts` status banner should be displayed.
+    pub fn should_show(&self) -> bool {
+        self.inspect_error.is_some()
             || self.last_error.is_some()
             || self.last_notice.is_some()
             || self
                 .status
                 .as_ref()
-                .is_some_and(|status| status.needs_sync || !status.desired_domains.is_empty());
-
-        if !should_show {
-            return;
-        }
-
-        let p = theme::palette(ui);
-
-        theme::card_frame(p).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal_wrapped(|ui| {
-                ui.label(
-                    egui::RichText::new("Custom TLD (/etc/hosts)")
-                        .size(13.0)
-                        .strong()
-                        .color(p.text_primary),
-                );
-
-                if let Some(err) = &self.inspect_error {
-                    theme::status_badge(
-                        ui,
-                        &format!("Inspection error: {err}"),
-                        StatusTone::Danger,
-                    );
-                } else if let Some(status) = &self.status {
-                    if status.needs_sync {
-                        let summary = format_sync_delta(status);
-                        theme::status_badge(
-                            ui,
-                            &format!("Sync Required ({summary})"),
-                            StatusTone::Warning,
-                        );
-                    } else {
-                        theme::status_badge(
-                            ui,
-                            &format!(
-                                "Synced ({} custom domain{})",
-                                status.desired_domains.len(),
-                                if status.desired_domains.len() == 1 {
-                                    ""
-                                } else {
-                                    "s"
-                                }
-                            ),
-                            StatusTone::Success,
-                        );
-                    }
-                }
-
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let details_label = if self.show_details {
-                        "Hide Details"
-                    } else {
-                        "Details"
-                    };
-
-                    if ui.button(details_label).clicked() {
-                        self.show_details = !self.show_details;
-                    }
-
-                    if ui.button("Recheck").clicked() {
-                        self.refresh(projects);
-                    }
-
-                    let needs_sync = self.status.as_ref().is_some_and(|status| status.needs_sync);
-                    let sync_label = if self.is_syncing {
-                        "Syncing /etc/hosts..."
-                    } else if needs_sync {
-                        "Sync /etc/hosts..."
-                    } else {
-                        "Re-sync /etc/hosts..."
-                    };
-
-                    let btn = if needs_sync {
-                        ui.add_enabled_ui(!self.is_syncing, |ui| {
-                            theme::primary_button(ui, sync_label)
-                        })
-                        .inner
-                    } else {
-                        ui.add_enabled(!self.is_syncing, egui::Button::new(sync_label))
-                    };
-
-                    if btn.clicked() {
-                        self.trigger_sync(projects);
-                    }
-                });
-            });
-
-            if let Some(notice) = &self.last_notice {
-                ui.add_space(6.0);
-                theme::alert_banner(ui, StatusTone::Success, notice);
-            }
-
-            if let Some(err) = &self.last_error {
-                ui.add_space(6.0);
-                theme::alert_banner(ui, StatusTone::Danger, err);
-            }
-
-            if self.show_details {
-                ui.add_space(6.0);
-                ui.separator();
-                self.render_details(ui, projects);
-            }
-        });
-        ui.add_space(10.0);
+                .is_some_and(|status| status.needs_sync || !status.desired_domains.is_empty())
     }
 
-    /// Renders the expandable `/etc/hosts` sync preview showing the planned privileged script.
-    fn render_details(&self, ui: &mut egui::Ui, projects: &[Project]) {
-        ui.small(format!("Hosts File: {}", self.hosts_path.display()));
-        ui.small("Phlox only updates entries inside `# BEGIN PHLOX MANAGED HOSTS` ... `# END PHLOX MANAGED HOSTS`.");
-        ui.add_space(4.0);
+    /// Returns the configured hosts file path.
+    pub fn hosts_path(&self) -> &std::path::Path {
+        &self.hosts_path
+    }
 
-        match self.current_plan(projects) {
-            Ok(plan) => {
-                ui.small("Planned privileged script:");
-                let mut preview = plan.render_shell_script();
-                ui.add(
-                    egui::TextEdit::multiline(&mut preview)
-                        .font(egui::TextStyle::Monospace)
-                        .desired_rows(6)
-                        .desired_width(f32::INFINITY)
-                        .interactive(false),
-                );
-            }
-            Err(err) => {
-                ui.colored_label(egui::Color32::from_rgb(218, 54, 51), err);
-            }
-        }
+    /// Returns the latest hosts file inspection error, if any.
+    pub fn inspect_error(&self) -> Option<&str> {
+        self.inspect_error.as_deref()
+    }
+
+    /// Returns the latest sync notice message, if any.
+    pub fn last_notice(&self) -> Option<&str> {
+        self.last_notice.as_deref()
+    }
+
+    /// Clears the latest sync notice message.
+    pub fn clear_last_notice(&mut self) {
+        self.last_notice = None;
+    }
+
+    /// Returns the latest sync error message, if any.
+    pub fn last_error(&self) -> Option<&str> {
+        self.last_error.as_deref()
+    }
+
+    /// Clears the latest sync error message.
+    pub fn clear_last_error(&mut self) {
+        self.last_error = None;
+    }
+
+    /// Returns `true` while an elevated `/etc/hosts` sync is in progress.
+    pub fn is_syncing(&self) -> bool {
+        self.is_syncing
+    }
+
+    /// Returns `true` when the expandable `/etc/hosts` script details preview is open.
+    pub fn show_details(&self) -> bool {
+        self.show_details
+    }
+
+    /// Toggles the expandable `/etc/hosts` script details preview.
+    pub fn toggle_details(&mut self) {
+        self.show_details = !self.show_details;
     }
 }
 
 /// Formats a compact summary of missing and stale domains for the `/etc/hosts` status banner.
-fn format_sync_delta(status: &HostsSyncStatus) -> String {
+pub fn format_sync_delta(status: &HostsSyncStatus) -> String {
     let mut parts = Vec::new();
 
     if !status.missing_domains.is_empty() {
@@ -418,6 +332,13 @@ mod tests {
         let synced = controller.status().expect("synced status");
         assert!(!synced.needs_sync);
         assert!(controller.is_domain_synced("shop.local"));
+
+        controller.last_notice = Some("Hosts synced".to_string());
+        controller.last_error = Some("Hosts error".to_string());
+        controller.clear_last_notice();
+        controller.clear_last_error();
+        assert!(controller.last_notice().is_none());
+        assert!(controller.last_error().is_none());
 
         let _ = fs::remove_dir_all(&dir);
     }

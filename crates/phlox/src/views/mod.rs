@@ -1,0 +1,9 @@
+//! GPUI view modules for Phlox primary screens and modal workflows.
+
+pub mod doctor;
+pub mod logs;
+pub mod modal_shell;
+pub mod project_modals;
+pub mod projects;
+pub mod runtimes;
+pub mod system_modals;

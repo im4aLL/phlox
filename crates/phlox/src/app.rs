@@ -1,13 +1,26 @@
-//! Primary `egui` desktop application state and rendering for Phlox.
+//! Primary GPUI desktop application state, native menu bar, shell layout, and lifecycle routing.
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use eframe::egui;
+use gpui_kit::assets::IconName as LucideIcon;
+use gpui_kit::component::{
+    button::{Button, ButtonVariants as _},
+    h_flex,
+    sidebar::{
+        Sidebar, SidebarFooter, SidebarGroup, SidebarHeader, SidebarMenu, SidebarMenuItem,
+        SidebarToggleButton,
+    },
+    status_bar::StatusBar,
+    theme::ActiveTheme as _,
+    v_flex, Disableable as _, Icon, IconName, Sizable as _, StyledExt as _, TitleBar,
+};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
 use phlox_core::{DaemonStatus, DnsResponderStatus, IpcClient, PortConflict};
 
 use crate::db_webui_actions::DbWebUiController;
-use crate::doctor_panel::{DoctorPanel, DoctorPanelAction};
+use crate::doctor_panel::DoctorPanel;
 use crate::hosts_panel::HostsController;
 use crate::logs_panel::LogsPanel;
 use crate::menu_bar::{NativeMenuAction, NativeMenuBar};
@@ -20,20 +33,35 @@ use crate::runtimes_panel::RuntimesPanel;
 use crate::setup_panel::SetupController;
 use crate::sidecar::SidecarDaemon;
 use crate::theme::{self, StatusTone};
-use crate::tray::{
-    render_quit_confirmation_dialog, ActiveProjectSummary, QuitDialogChoice, SystemTray,
-    TrayQuitStateMachine, WindowLifecycleEffect,
-};
-use crate::uninstall_modal::{UninstallModal, UninstallModalAction};
+use crate::tray::{ActiveProjectSummary, SystemTray, TrayQuitStateMachine, WindowLifecycleEffect};
+use crate::uninstall_modal::UninstallModal;
 
 /// Interval between automatic daemon status refreshes in the GUI.
 const STATUS_POLL_INTERVAL: Duration = Duration::from_secs(1);
 
-/// Fast repaint interval while one or more runtime downloads are actively progressing.
-const DOWNLOAD_REPAINT_INTERVAL: Duration = Duration::from_millis(50);
+/// Fast UI tick interval for polling background channels, downloads, and tray events.
+const TICK_POLL_INTERVAL: Duration = Duration::from_millis(75);
+
+actions!(
+    phlox,
+    [
+        NewProject,
+        RefreshAll,
+        SwitchToProjects,
+        SwitchToRuntimes,
+        SwitchToLogs,
+        SwitchToDoctor,
+        OpenSetupWizard,
+        OpenCleanUninstall,
+        MinimizeToTray,
+        ShowWindow,
+        QuitPhlox,
+        AboutPhlox,
+    ]
+);
 
 /// Active daemon connection state displayed by [`PhloxApp`].
-enum DaemonState {
+pub(crate) enum DaemonState {
     /// Sidecar daemon is running and managed by the GUI.
     Running {
         sidecar: SidecarDaemon,
@@ -57,31 +85,141 @@ pub enum ActiveTab {
     Doctor,
 }
 
-/// Root `eframe::App` implementation for the Phlox desktop window.
+/// Configures native OS application menus (`Phlox`, `File`, `Edit`, `View`, `Tools`, `Window`)
+/// and standard keyboard shortcuts in GPUI.
+pub fn configure_app_menus_and_keybindings(cx: &mut App) {
+    #[cfg(target_os = "macos")]
+    cx.bind_keys([
+        KeyBinding::new("cmd-n", NewProject, None),
+        KeyBinding::new("cmd-r", RefreshAll, None),
+        KeyBinding::new("cmd-1", SwitchToProjects, None),
+        KeyBinding::new("cmd-2", SwitchToRuntimes, None),
+        KeyBinding::new("cmd-3", SwitchToLogs, None),
+        KeyBinding::new("cmd-4", SwitchToDoctor, None),
+        KeyBinding::new("cmd-,", OpenSetupWizard, None),
+        KeyBinding::new("cmd-q", QuitPhlox, None),
+    ]);
+
+    #[cfg(not(target_os = "macos"))]
+    cx.bind_keys([
+        KeyBinding::new("ctrl-n", NewProject, None),
+        KeyBinding::new("ctrl-r", RefreshAll, None),
+        KeyBinding::new("ctrl-1", SwitchToProjects, None),
+        KeyBinding::new("ctrl-2", SwitchToRuntimes, None),
+        KeyBinding::new("ctrl-3", SwitchToLogs, None),
+        KeyBinding::new("ctrl-4", SwitchToDoctor, None),
+        KeyBinding::new("ctrl-,", OpenSetupWizard, None),
+        KeyBinding::new("ctrl-q", QuitPhlox, None),
+    ]);
+
+    cx.set_menus(vec![
+        Menu {
+            name: "Phlox".into(),
+            items: vec![
+                MenuItem::action("About Phlox", AboutPhlox),
+                MenuItem::separator(),
+                MenuItem::action("Setup Wizard...", OpenSetupWizard),
+                MenuItem::action("Clean Uninstall...", OpenCleanUninstall),
+                MenuItem::separator(),
+                MenuItem::os_submenu("Services", SystemMenuType::Services),
+                MenuItem::separator(),
+                MenuItem::action("Quit Phlox", QuitPhlox),
+            ],
+            disabled: false,
+        },
+        Menu {
+            name: "File".into(),
+            items: vec![
+                MenuItem::action("New Project...", NewProject),
+                MenuItem::separator(),
+                MenuItem::action("Refresh", RefreshAll),
+            ],
+            disabled: false,
+        },
+        Menu {
+            name: "Edit".into(),
+            items: vec![
+                MenuItem::os_action("Undo", gpui_kit::component::input::Undo, OsAction::Undo),
+                MenuItem::os_action("Redo", gpui_kit::component::input::Redo, OsAction::Redo),
+                MenuItem::separator(),
+                MenuItem::os_action("Cut", gpui_kit::component::input::Cut, OsAction::Cut),
+                MenuItem::os_action("Copy", gpui_kit::component::input::Copy, OsAction::Copy),
+                MenuItem::os_action("Paste", gpui_kit::component::input::Paste, OsAction::Paste),
+                MenuItem::os_action(
+                    "Select All",
+                    gpui_kit::component::input::SelectAll,
+                    OsAction::SelectAll,
+                ),
+            ],
+            disabled: false,
+        },
+        Menu {
+            name: "View".into(),
+            items: vec![
+                MenuItem::action("Projects", SwitchToProjects),
+                MenuItem::action("Runtimes", SwitchToRuntimes),
+                MenuItem::action("Logs", SwitchToLogs),
+                MenuItem::action("Doctor", SwitchToDoctor),
+            ],
+            disabled: false,
+        },
+        Menu {
+            name: "Tools".into(),
+            items: vec![
+                MenuItem::action("Setup Wizard...", OpenSetupWizard),
+                MenuItem::action("Run Diagnostics", SwitchToDoctor),
+                MenuItem::separator(),
+                MenuItem::action("Clean Uninstall...", OpenCleanUninstall),
+            ],
+            disabled: false,
+        },
+        Menu {
+            name: "Window".into(),
+            items: vec![
+                MenuItem::action("Minimize to Tray", MinimizeToTray),
+                MenuItem::action("Show Phlox", ShowWindow),
+            ],
+            disabled: false,
+        },
+    ]);
+}
+
+/// Root GPUI view for the Phlox desktop window.
 pub struct PhloxApp {
-    state: DaemonState,
-    active_tab: ActiveTab,
-    projects: ProjectsPanel,
-    runtimes: RuntimesPanel,
-    logs: LogsPanel,
-    doctor: DoctorPanel,
-    runtime_downloads: RuntimeDownloadController,
-    lifecycle: ProjectLifecycleController,
-    db_webui: DbWebUiController,
-    php_ini: PhpIniController,
-    setup: SetupController,
-    hosts: HostsController,
-    onboarding: OnboardingWizard,
-    uninstall: UninstallModal,
+    pub(crate) state: DaemonState,
+    pub(crate) active_tab: ActiveTab,
+    pub(crate) sidebar_collapsed: bool,
+    pub(crate) projects: ProjectsPanel,
+    pub(crate) runtimes: RuntimesPanel,
+    pub(crate) custom_php_inputs: crate::views::runtimes::CustomPhpFormInputs,
+    pub(crate) project_inputs: crate::views::project_modals::ProjectFormInputs,
+    pub(crate) logs: LogsPanel,
+    pub(crate) doctor: DoctorPanel,
+    pub(crate) runtime_downloads: RuntimeDownloadController,
+    pub(crate) lifecycle: ProjectLifecycleController,
+    pub(crate) db_webui: DbWebUiController,
+    pub(crate) php_ini: PhpIniController,
+    pub(crate) setup: SetupController,
+    pub(crate) hosts: HostsController,
+    pub(crate) onboarding: OnboardingWizard,
+    pub(crate) uninstall: UninstallModal,
     tray: Option<SystemTray>,
     menu_bar: Option<NativeMenuBar>,
-    tray_state: TrayQuitStateMachine,
+    pub(crate) tray_state: TrayQuitStateMachine,
     last_poll: Instant,
+    focus_handle: FocusHandle,
+    _poll_task: Option<Task<()>>,
+    _appearance_sub: Option<Subscription>,
 }
 
 impl PhloxApp {
     /// Creates a [`PhloxApp`] connected to a running [`SidecarDaemon`].
-    pub fn connected(sidecar: SidecarDaemon, status: DaemonStatus) -> Self {
+    pub fn connected(
+        sidecar: SidecarDaemon,
+        status: DaemonStatus,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let mut lifecycle = ProjectLifecycleController::new();
         let mut setup = SetupController::open_default();
         setup.sync_dns_status(&status.dns);
@@ -93,15 +231,66 @@ impl PhloxApp {
         let projects = ProjectsPanel::open_default();
         let hosts = HostsController::open_default(projects.projects());
 
-        Self {
-            state: DaemonState::Running {
+        let mut app = Self::build(
+            DaemonState::Running {
                 sidecar,
                 status: Box::new(status),
                 last_error: None,
             },
+            projects,
+            hosts,
+            lifecycle,
+            setup,
+            window,
+            cx,
+        );
+        app.init_runtime_hooks(window, cx);
+        app
+    }
+
+    /// Creates a [`PhloxApp`] showing a sidecar startup failure so the user can inspect it.
+    pub fn startup_failed(
+        socket_path: PathBuf,
+        error: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let projects = ProjectsPanel::open_default();
+        let hosts = HostsController::open_default(projects.projects());
+
+        let mut app = Self::build(
+            DaemonState::StartupFailed { socket_path, error },
+            projects,
+            hosts,
+            ProjectLifecycleController::new(),
+            SetupController::open_default(),
+            window,
+            cx,
+        );
+        app.init_runtime_hooks(window, cx);
+        app
+    }
+
+    /// Constructs the internal [`PhloxApp`] state prior to attaching window/background hooks.
+    fn build(
+        state: DaemonState,
+        projects: ProjectsPanel,
+        hosts: HostsController,
+        lifecycle: ProjectLifecycleController,
+        setup: SetupController,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let custom_php_inputs = crate::views::runtimes::CustomPhpFormInputs::new(window, cx);
+        let project_inputs = crate::views::project_modals::ProjectFormInputs::new(window, cx);
+        Self {
+            state,
             active_tab: ActiveTab::Projects,
+            sidebar_collapsed: false,
             projects,
             runtimes: RuntimesPanel::new(),
+            custom_php_inputs,
+            project_inputs,
             logs: LogsPanel::open_default(),
             doctor: DoctorPanel::open_default(),
             runtime_downloads: RuntimeDownloadController::open_default(),
@@ -116,49 +305,126 @@ impl PhloxApp {
             menu_bar: None,
             tray_state: TrayQuitStateMachine::new(false),
             last_poll: Instant::now(),
+            focus_handle: cx.focus_handle(),
+            _poll_task: None,
+            _appearance_sub: None,
         }
     }
 
-    /// Creates a [`PhloxApp`] showing a sidecar startup failure so the user can inspect it.
-    pub fn startup_failed(socket_path: PathBuf, error: String) -> Self {
-        let projects = ProjectsPanel::open_default();
-        let hosts = HostsController::open_default(projects.projects());
+    /// Initializes system tray, OS appearance subscription, window close guard, and poll timer.
+    fn init_runtime_hooks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Sync adaptive OS Light/Dark theme now and on live OS appearance changes.
+        theme::sync_system_theme(window, cx);
+        self._appearance_sub = Some(cx.observe_window_appearance(window, |_, window, cx| {
+            theme::sync_system_theme(window, cx);
+            cx.notify();
+        }));
 
-        Self {
-            state: DaemonState::StartupFailed { socket_path, error },
-            active_tab: ActiveTab::Projects,
-            projects,
-            runtimes: RuntimesPanel::new(),
-            logs: LogsPanel::open_default(),
-            doctor: DoctorPanel::open_default(),
-            runtime_downloads: RuntimeDownloadController::open_default(),
-            lifecycle: ProjectLifecycleController::new(),
-            db_webui: DbWebUiController::new(),
-            php_ini: PhpIniController::open_default(),
-            setup: SetupController::open_default(),
-            hosts,
-            onboarding: OnboardingWizard::open_default(),
-            uninstall: UninstallModal::open_default(),
-            tray: None,
-            menu_bar: None,
-            tray_state: TrayQuitStateMachine::new(false),
-            last_poll: Instant::now(),
-        }
-    }
-
-    /// Initializes the native OS menu bar and system tray icon on the active `eframe` UI thread.
-    ///
-    /// Falls back cleanly to standard window close behavior when tray initialization fails.
-    pub fn init_native_chrome(&mut self, ctx: &egui::Context) {
+        // Initialize native system tray + unified tray menu event receiver.
         let tray = SystemTray::try_init(self.lifecycle.running_count());
         let tray_active = tray.is_some();
         self.tray_state.set_tray_active(tray_active);
         self.tray = tray;
-        self.menu_bar = Some(NativeMenuBar::init(ctx, tray_active));
+        self.menu_bar = Some(NativeMenuBar::init());
+
+        // Intercept OS window close button so close-to-tray and quit confirmation work cleanly.
+        let weak_close = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            let mut allow_close = true;
+            if let Some(entity) = weak_close.upgrade() {
+                entity.update(cx, |this, cx| {
+                    let running = this.active_project_summaries();
+                    let effects = this.tray_state.on_window_close_requested(&running);
+                    let canceled = effects
+                        .iter()
+                        .any(|e| matches!(e, WindowLifecycleEffect::CancelClose));
+                    this.apply_lifecycle_effects(effects, window, cx);
+                    allow_close = !canceled;
+                });
+            }
+            allow_close
+        });
+
+        // Start periodic background ticker for daemon polling, downloads, IPC, and tray actions.
+        let window_handle = window.window_handle();
+        let weak = cx.weak_entity();
+        self._poll_task = Some(cx.spawn(async move |_, cx| loop {
+            cx.background_executor().timer(TICK_POLL_INTERVAL).await;
+            let keep_going = cx
+                .update_window(window_handle, |_, window, cx| {
+                    if let Some(entity) = weak.upgrade() {
+                        entity.update(cx, |this, cx| {
+                            this.tick(window, cx);
+                        });
+                        true
+                    } else {
+                        false
+                    }
+                })
+                .unwrap_or(false);
+
+            if !keep_going {
+                break;
+            }
+        }));
+    }
+
+    /// Periodic UI tick polling sidecar status, async controllers, DB web UIs, and tray events.
+    fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut changed = false;
+
+        if self.last_poll.elapsed() >= STATUS_POLL_INTERVAL {
+            self.refresh_status();
+            changed = true;
+        }
+
+        let has_active_downloads = self.runtime_downloads.poll();
+        if self.runtime_downloads.take_completed_flag() {
+            self.runtimes.mark_dirty();
+            changed = true;
+        }
+        let has_pending_actions = self.lifecycle.poll();
+        let has_pending_db_webui = self.db_webui.poll(&self.runtime_downloads);
+        let has_pending_reloads = self.php_ini.poll();
+        let has_pending_setup = self.setup.poll();
+        let has_pending_hosts = self.hosts.poll(self.projects.projects());
+
+        for url in self.db_webui.drain_ready_urls() {
+            cx.open_url(&url);
+            changed = true;
+        }
+
+        let running = self.active_project_summaries();
+        if let Some(tray) = &mut self.tray {
+            tray.update_status(running.len());
+        }
+        self.tray_state.sync_confirmation_projects(&running);
+
+        let menu_actions = self
+            .menu_bar
+            .as_ref()
+            .map(NativeMenuBar::poll_actions)
+            .unwrap_or_default();
+
+        for action in menu_actions {
+            self.handle_menu_action(action, window, cx);
+            changed = true;
+        }
+
+        if changed
+            || has_active_downloads
+            || has_pending_actions
+            || has_pending_db_webui
+            || has_pending_reloads
+            || has_pending_setup
+            || has_pending_hosts
+        {
+            cx.notify();
+        }
     }
 
     /// Returns a cloned [`DnsResponderStatus`] snapshot when the sidecar daemon is connected.
-    fn dns_status(&self) -> Option<DnsResponderStatus> {
+    pub(crate) fn dns_status(&self) -> Option<DnsResponderStatus> {
         match &self.state {
             DaemonState::Running {
                 status,
@@ -170,7 +436,7 @@ impl PhloxApp {
     }
 
     /// Returns active port conflicts reported by the connected sidecar daemon, if any.
-    fn port_conflicts(&self) -> Vec<PortConflict> {
+    pub(crate) fn port_conflicts(&self) -> Vec<PortConflict> {
         match &self.state {
             DaemonState::Running {
                 status,
@@ -182,7 +448,7 @@ impl PhloxApp {
     }
 
     /// Returns a cloned [`IpcClient`] when the sidecar daemon is currently connected.
-    fn ipc_client(&self) -> Option<IpcClient> {
+    pub(crate) fn ipc_client(&self) -> Option<IpcClient> {
         match &self.state {
             DaemonState::Running {
                 sidecar,
@@ -194,7 +460,7 @@ impl PhloxApp {
     }
 
     /// Queries the sidecar for fresh [`DaemonStatus`], running project states, and project disk health.
-    fn refresh_status(&mut self) {
+    pub(crate) fn refresh_status(&mut self) {
         self.last_poll = Instant::now();
         self.projects.refresh_path_health();
 
@@ -222,15 +488,37 @@ impl PhloxApp {
         }
     }
 
+    /// Handles actions emitted by the Clean Uninstall modal.
+    pub(crate) fn handle_uninstall_action(
+        &mut self,
+        action: crate::uninstall_modal::UninstallModalAction,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::uninstall_modal::UninstallModalAction;
+        match action {
+            UninstallModalAction::ExecuteRequested => {
+                self.shutdown_sidecar();
+                self.lifecycle.clear_running_states();
+                self.uninstall.execute_confirmed_on_host();
+                self.doctor.mark_dirty();
+            }
+            UninstallModalAction::QuitRequested => {
+                self.shutdown_sidecar();
+                cx.quit();
+            }
+        }
+        cx.notify();
+    }
+
     /// Shuts down the managed sidecar daemon if one is running.
-    fn shutdown_sidecar(&mut self) {
+    pub(crate) fn shutdown_sidecar(&mut self) {
         if let DaemonState::Running { sidecar, .. } = &mut self.state {
             sidecar.shutdown();
         }
     }
 
     /// Collects human-readable summaries of all projects currently running under `phloxd`.
-    fn active_project_summaries(&self) -> Vec<ActiveProjectSummary> {
+    pub(crate) fn active_project_summaries(&self) -> Vec<ActiveProjectSummary> {
         let registered = self.projects.projects();
 
         self.lifecycle
@@ -251,35 +539,33 @@ impl PhloxApp {
             .collect()
     }
 
-    /// Executes viewport and daemon lifecycle effects emitted by [`TrayQuitStateMachine`].
-    fn apply_lifecycle_effects(
+    /// Executes window and daemon lifecycle effects emitted by [`TrayQuitStateMachine`].
+    pub(crate) fn apply_lifecycle_effects(
         &mut self,
-        ctx: &egui::Context,
         effects: Vec<WindowLifecycleEffect>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) {
         for effect in effects {
             match effect {
-                WindowLifecycleEffect::CancelClose => {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                }
+                WindowLifecycleEffect::CancelClose => {}
                 WindowLifecycleEffect::HideWindow => {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                    cx.hide();
                 }
                 WindowLifecycleEffect::ShowWindow => {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    cx.activate(true);
+                    window.activate_window();
                 }
                 WindowLifecycleEffect::ShutdownAndClose => {
                     self.shutdown_sidecar();
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    cx.quit();
                 }
             }
         }
     }
 
     /// Switches to the requested [`ActiveTab`] and marks lazy panels dirty when entering them.
-    fn select_tab(&mut self, tab: ActiveTab) {
+    pub(crate) fn select_tab(&mut self, tab: ActiveTab) {
         self.active_tab = tab;
         match tab {
             ActiveTab::Projects => {}
@@ -290,7 +576,7 @@ impl PhloxApp {
     }
 
     /// Refreshes daemon status, projects, hosts, runtimes, logs, and diagnostics in one pass.
-    fn refresh_all(&mut self) {
+    pub(crate) fn refresh_all(&mut self) {
         self.refresh_status();
         self.setup.refresh_status();
         self.projects.reload();
@@ -301,7 +587,12 @@ impl PhloxApp {
     }
 
     /// Dispatches a [`NativeMenuAction`] emitted by the OS menu bar, system tray, or shortcut.
-    fn handle_menu_action(&mut self, ctx: &egui::Context, action: NativeMenuAction) {
+    pub(crate) fn handle_menu_action(
+        &mut self,
+        action: NativeMenuAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let running = self.active_project_summaries();
 
         match action {
@@ -324,545 +615,502 @@ impl PhloxApp {
             }
             NativeMenuAction::MinimizeToTray => {
                 let effects = self.tray_state.on_minimize_to_tray();
-                self.apply_lifecycle_effects(ctx, effects);
+                self.apply_lifecycle_effects(effects, window, cx);
             }
             NativeMenuAction::ShowWindow => {
                 let effects = self.tray_state.on_tray_show();
-                self.apply_lifecycle_effects(ctx, effects);
+                self.apply_lifecycle_effects(effects, window, cx);
             }
             NativeMenuAction::Quit => {
                 let effects = self.tray_state.on_quit_requested(&running);
-                self.apply_lifecycle_effects(ctx, effects);
+                self.apply_lifecycle_effects(effects, window, cx);
             }
         }
+
+        cx.notify();
     }
 
-    /// Polls native menu/tray events, syncs tray status text, and intercepts window close events.
-    fn poll_tray_and_window_lifecycle(&mut self, ctx: &egui::Context) {
-        let running = self.active_project_summaries();
+    /// Renders the native [`TitleBar`] with sidebar toggle, app title, and quick actions.
+    fn render_title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let collapsed = self.sidebar_collapsed;
 
-        if let Some(tray) = &mut self.tray {
-            tray.update_status(running.len());
-        }
-        if let Some(menu_bar) = &self.menu_bar {
-            menu_bar.set_tray_active(self.tray_state.is_tray_active());
-        }
-
-        self.tray_state.sync_confirmation_projects(&running);
-
-        let menu_actions = self
-            .menu_bar
-            .as_ref()
-            .map(NativeMenuBar::poll_actions)
-            .unwrap_or_default();
-
-        for action in menu_actions {
-            self.handle_menu_action(ctx, action);
-        }
-
-        #[cfg(not(target_os = "macos"))]
-        {
-            if let Some(shortcut_action) = poll_fallback_shortcuts(ctx) {
-                self.handle_menu_action(ctx, shortcut_action);
-            }
-        }
-
-        if ctx.input(|input| input.viewport().close_requested()) {
-            let effects = self.tray_state.on_window_close_requested(&running);
-            self.apply_lifecycle_effects(ctx, effects);
-        }
+        TitleBar::new().child(
+            h_flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .pr_2()
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            SidebarToggleButton::new()
+                                .collapsed(collapsed)
+                                .accessibility_label("Toggle navigation sidebar")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.sidebar_collapsed = !this.sidebar_collapsed;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_medium()
+                                .text_color(cx.theme().muted_foreground)
+                                .child("Phlox"),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            Button::new("titlebar-refresh")
+                                .ghost()
+                                .xsmall()
+                                .icon(Icon::new(LucideIcon::RefreshCw))
+                                .tooltip("Refresh All")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.refresh_all();
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("titlebar-wizard")
+                                .ghost()
+                                .xsmall()
+                                .icon(Icon::new(LucideIcon::WandSparkles))
+                                .tooltip("Setup Wizard")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.setup.refresh_status();
+                                    this.onboarding.open();
+                                    cx.notify();
+                                })),
+                        ),
+                ),
+        )
     }
 
-    /// Renders the quit confirmation modal if a quit was requested while services are running.
-    fn render_quit_confirmation_if_open(&mut self, ctx: &egui::Context) {
-        let Some(confirmation) = self.tray_state.quit_confirmation().cloned() else {
-            return;
-        };
-
-        let Some(choice) =
-            render_quit_confirmation_dialog(ctx, &confirmation, self.tray_state.is_tray_active())
-        else {
-            return;
-        };
-
-        match choice {
-            QuitDialogChoice::Cancel => {
-                self.tray_state.on_quit_cancelled();
-            }
-            QuitDialogChoice::MinimizeToTray => {
-                let effects = self.tray_state.on_minimize_to_tray();
-                self.apply_lifecycle_effects(ctx, effects);
-            }
-            QuitDialogChoice::ConfirmShutdown => {
-                let effects = self.tray_state.on_quit_confirmed();
-                self.apply_lifecycle_effects(ctx, effects);
-            }
-        }
-    }
-
-    /// Renders the left navigation sidebar with brand emblem, view tabs, and daemon status card.
-    fn render_sidebar(&mut self, ctx: &egui::Context) {
-        let p = theme::palette_for_ctx(ctx);
+    /// Renders the collapsible left [`Sidebar`] with brand emblem, navigation, and daemon footer.
+    fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let running_count = self.lifecycle.running_count();
         let total_projects = self.projects.projects().len();
+        let collapsed = self.sidebar_collapsed;
 
-        let sidebar_frame = egui::Frame::new()
-            .fill(p.sidebar_bg)
-            .stroke(egui::Stroke::NONE)
-            .inner_margin(egui::Margin::symmetric(12, 16));
+        let version_text = match &self.state {
+            DaemonState::Running { status, .. } => format!("v{}", status.version),
+            DaemonState::StartupFailed { .. } => format!("v{}", env!("CARGO_PKG_VERSION")),
+        };
 
-        egui::SidePanel::left("phlox_sidebar")
-            .resizable(false)
-            .exact_width(214.0)
-            .frame(sidebar_frame)
-            .show(ctx, |ui| {
-                // Draw subtle right divider line separating sidebar from main canvas.
-                let panel_rect = ui.max_rect();
-                ui.painter().line_segment(
-                    [
-                        egui::pos2(panel_rect.right() + 12.0, panel_rect.top() - 16.0),
-                        egui::pos2(panel_rect.right() + 12.0, panel_rect.bottom() + 16.0),
-                    ],
-                    egui::Stroke::new(1.0, p.border),
-                );
-
-                // Brand header
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 10.0;
-                    theme::draw_brand_emblem(ui, 30.0);
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        ui.label(
-                            egui::RichText::new("Phlox")
-                                .size(16.0)
-                                .strong()
-                                .color(p.text_primary),
-                        );
-                        let version_text = match &self.state {
-                            DaemonState::Running { status, .. } => format!("v{}", status.version),
-                            DaemonState::StartupFailed { .. } => {
-                                format!("v{}", env!("CARGO_PKG_VERSION"))
-                            }
-                        };
-                        ui.label(
-                            egui::RichText::new(version_text)
-                                .size(11.0)
-                                .color(p.text_muted),
-                        );
-                    });
-                });
-
-                ui.add_space(20.0);
-
-                // Primary navigation
-                ui.label(
-                    egui::RichText::new("WORKSPACE")
-                        .size(10.5)
-                        .strong()
-                        .color(p.text_muted),
-                );
-                ui.add_space(6.0);
-
-                let project_badge_text = if running_count > 0 {
-                    Some(format!("{running_count} on"))
-                } else if total_projects > 0 {
-                    Some(total_projects.to_string())
-                } else {
-                    None
-                };
-                let project_badge_tone = if running_count > 0 {
-                    StatusTone::Success
-                } else {
-                    StatusTone::Neutral
-                };
-
-                if theme::sidebar_nav_button(
-                    ui,
-                    "Projects",
-                    self.active_tab == ActiveTab::Projects,
-                    project_badge_text
-                        .as_deref()
-                        .map(|text| (text, project_badge_tone)),
-                )
-                .clicked()
-                {
-                    self.select_tab(ActiveTab::Projects);
-                }
-
-                if theme::sidebar_nav_button(
-                    ui,
-                    "Runtimes",
-                    self.active_tab == ActiveTab::Runtimes,
-                    None,
-                )
-                .clicked()
-                {
-                    self.select_tab(ActiveTab::Runtimes);
-                }
-
-                if theme::sidebar_nav_button(
-                    ui,
-                    "Logs",
-                    self.active_tab == ActiveTab::Logs,
-                    None,
-                )
-                .clicked()
-                {
-                    self.select_tab(ActiveTab::Logs);
-                }
-
-                if theme::sidebar_nav_button(
-                    ui,
-                    "Doctor",
-                    self.active_tab == ActiveTab::Doctor,
-                    None,
-                )
-                .clicked()
-                {
-                    self.select_tab(ActiveTab::Doctor);
-                }
-
-                // Bottom-anchored daemon status & quick actions
-                ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-                    ui.spacing_mut().item_spacing.y = 8.0;
-
-                    ui.horizontal(|ui| {
-                        let refresh_btn = egui::Button::new(
-                            egui::RichText::new("Refresh")
-                                .size(12.0)
-                                .color(p.text_secondary),
-                        )
-                        .fill(p.card_bg)
-                        .stroke(egui::Stroke::new(1.0, p.border))
-                        .corner_radius(egui::CornerRadius::same(6));
-
-                        if ui.add_sized([ui.available_width(), 28.0], refresh_btn).clicked() {
-                            self.refresh_all();
-                        }
-                    });
-
-                    // Compact daemon health card
-                    theme::card_frame(p)
-                        .inner_margin(egui::Margin::symmetric(10, 9))
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.spacing_mut().item_spacing.y = 4.0;
-
-                            match &self.state {
-                                DaemonState::Running {
-                                    status,
-                                    last_error: None,
-                                    ..
-                                } => {
-                                    theme::status_badge(ui, "Daemon Active", StatusTone::Success);
-                                    ui.label(
-                                        egui::RichText::new(format!(
-                                            "PID {} | {}",
-                                            status.pid,
-                                            format_uptime(status.uptime_secs),
-                                        ))
-                                        .size(11.0)
-                                        .color(p.text_muted),
-                                    );
-                                }
-                                DaemonState::Running {
-                                    last_error: Some(_),
-                                    ..
-                                } => {
-                                    theme::status_badge(
-                                        ui,
-                                        "Disconnected",
-                                        StatusTone::Danger,
-                                    );
-                                    ui.label(
-                                        egui::RichText::new("phloxd unreachable")
-                                            .size(11.0)
-                                            .color(p.text_muted),
-                                    );
-                                }
-                                DaemonState::StartupFailed { .. } => {
-                                    theme::status_badge(
-                                        ui,
-                                        "Startup Failed",
-                                        StatusTone::Danger,
-                                    );
-                                    ui.label(
-                                        egui::RichText::new("Check daemon error")
-                                            .size(11.0)
-                                            .color(p.text_muted),
-                                    );
-                                }
-                            }
-                        });
-                });
-            });
-    }
-}
-
-impl eframe::App for PhloxApp {
-    /// Renders the Phlox desktop window and periodically refreshes daemon status.
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        if self.last_poll.elapsed() >= STATUS_POLL_INTERVAL {
-            self.refresh_status();
-        }
-
-        let has_active_downloads = self.runtime_downloads.poll();
-        if self.runtime_downloads.take_completed_flag() {
-            self.runtimes.mark_dirty();
-        }
-        let has_pending_actions = self.lifecycle.poll();
-        let has_pending_db_webui = self.db_webui.poll(&self.runtime_downloads);
-        let has_pending_reloads = self.php_ini.poll();
-        let has_pending_setup = self.setup.poll();
-        let has_pending_hosts = self.hosts.poll(self.projects.projects());
-
-        for url in self.db_webui.drain_ready_urls() {
-            ctx.open_url(egui::OpenUrl::new_tab(url));
-        }
-
-        self.poll_tray_and_window_lifecycle(ctx);
-
-        if has_active_downloads
-            || has_pending_actions
-            || has_pending_db_webui
-            || has_pending_reloads
-            || has_pending_setup
-            || has_pending_hosts
-        {
-            ctx.request_repaint_after(DOWNLOAD_REPAINT_INTERVAL);
+        let project_badge = if running_count > 0 {
+            Some((format!("{running_count} on"), StatusTone::Success))
+        } else if total_projects > 0 {
+            Some((total_projects.to_string(), StatusTone::Neutral))
         } else {
-            ctx.request_repaint_after(STATUS_POLL_INTERVAL);
+            None
+        };
+
+        let mut projects_item = SidebarMenuItem::new("Projects")
+            .icon(Icon::new(LucideIcon::FolderCode))
+            .active(self.active_tab == ActiveTab::Projects)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.select_tab(ActiveTab::Projects);
+                cx.notify();
+            }));
+
+        if let Some((label, tone)) = project_badge {
+            projects_item =
+                projects_item.suffix(move |_, _| theme::status_tag(label.clone(), tone));
         }
 
-        let ipc_client = self.ipc_client();
-        let dns_status = self.dns_status();
-        let port_conflicts = self.port_conflicts();
+        let runtimes_item = SidebarMenuItem::new("Runtimes")
+            .icon(Icon::new(LucideIcon::Cpu))
+            .active(self.active_tab == ActiveTab::Runtimes)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.select_tab(ActiveTab::Runtimes);
+                cx.notify();
+            }));
 
-        self.render_sidebar(ctx);
+        let logs_item = SidebarMenuItem::new("Logs")
+            .icon(Icon::new(LucideIcon::ScrollText))
+            .active(self.active_tab == ActiveTab::Logs)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.select_tab(ActiveTab::Logs);
+                cx.notify();
+            }));
 
-        let p = theme::palette_for_ctx(ctx);
-        let central_frame = egui::Frame::new()
-            .fill(p.canvas_bg)
-            .inner_margin(egui::Margin::symmetric(24, 20));
+        let doctor_item = SidebarMenuItem::new("Doctor")
+            .icon(Icon::new(LucideIcon::Stethoscope))
+            .active(self.active_tab == ActiveTab::Doctor)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.select_tab(ActiveTab::Doctor);
+                cx.notify();
+            }));
 
-        egui::CentralPanel::default()
-            .frame(central_frame)
-            .show(ctx, |ui| {
-                match &self.state {
-                    DaemonState::Running {
-                        last_error: Some(err),
-                        ..
-                    } => {
-                        theme::alert_banner(
-                            ui,
-                            StatusTone::Danger,
-                            &format!("Daemon connection error: {err}"),
-                        );
-                    }
-                    DaemonState::StartupFailed { socket_path, error } => {
-                        theme::alert_banner(
-                            ui,
-                            StatusTone::Danger,
-                            &format!(
-                                "Daemon failed to start on {}: {error}",
-                                socket_path.display()
-                            ),
-                        );
-                    }
-                    DaemonState::Running {
-                        last_error: None, ..
-                    } => {}
-                }
+        let (daemon_label, daemon_tone, daemon_sub) = match &self.state {
+            DaemonState::Running {
+                status,
+                last_error: None,
+                ..
+            } => (
+                "Daemon Active",
+                StatusTone::Success,
+                format!("PID {} | {}", status.pid, format_uptime(status.uptime_secs)),
+            ),
+            DaemonState::Running {
+                last_error: Some(_),
+                ..
+            } => (
+                "Disconnected",
+                StatusTone::Danger,
+                "phloxd unreachable".to_string(),
+            ),
+            DaemonState::StartupFailed { .. } => (
+                "Startup Failed",
+                StatusTone::Danger,
+                "Check daemon error".to_string(),
+            ),
+        };
 
-                render_port_conflicts_banner(ui, &port_conflicts);
+        Sidebar::new("phlox-sidebar")
+            .collapsed(collapsed)
+            .header(
+                SidebarHeader::new().child(
+                    h_flex()
+                        .items_center()
+                        .gap_2p5()
+                        .child(theme::brand_emblem(cx))
+                        .when(!collapsed, |el| {
+                            el.child(
+                                v_flex()
+                                    .gap_0()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_semibold()
+                                            .text_color(cx.theme().foreground)
+                                            .child("Phlox"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(version_text),
+                                    ),
+                            )
+                        }),
+                ),
+            )
+            .child(
+                SidebarGroup::new("WORKSPACE").child(
+                    SidebarMenu::new()
+                        .child(projects_item)
+                        .child(runtimes_item)
+                        .child(logs_item)
+                        .child(doctor_item),
+                ),
+            )
+            .footer(
+                SidebarFooter::new().child(
+                    v_flex()
+                        .w_full()
+                        .gap_1p5()
+                        .when(!collapsed, |el| {
+                            el.items_start()
+                                .child(theme::status_tag(daemon_label, daemon_tone))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(daemon_sub),
+                                )
+                        })
+                        .when(collapsed, |el| {
+                            el.items_center().child(
+                                Icon::new(match daemon_tone {
+                                    StatusTone::Success => IconName::CircleCheck,
+                                    _ => IconName::CircleX,
+                                })
+                                .text_color(match daemon_tone {
+                                    StatusTone::Success => cx.theme().success,
+                                    _ => cx.theme().danger,
+                                }),
+                            )
+                        }),
+                ),
+            )
+    }
 
-            match self.active_tab {
-                ActiveTab::Projects => {
-                    self.projects.render_header(ui);
-                    self.setup.render_section(ui, dns_status.as_ref());
-                    self.hosts.render_section(ui, self.projects.projects());
-                    self.runtime_downloads.render_section(ui);
-                    self.projects.show(
-                        ctx,
-                        ui,
-                        &mut self.runtime_downloads,
-                        &mut self.lifecycle,
-                        &mut self.db_webui,
-                        &mut self.php_ini,
-                        &mut self.hosts,
-                        ipc_client.as_ref(),
-                    );
-                }
-                ActiveTab::Runtimes => {
-                    self.runtimes.show(
-                        ui,
-                        &mut self.runtime_downloads,
-                        self.projects.projects(),
-                        &self.lifecycle,
-                    );
-                    if self.runtimes.take_catalog_changed_flag() {
-                        self.projects.reload_available_php_versions();
-                    }
-                }
-                ActiveTab::Logs => {
-                    self.logs.show(ctx, ui, self.projects.projects());
-                }
-                ActiveTab::Doctor => {
-                    let (daemon_connected, daemon_status, daemon_error) = match &self.state {
-                        DaemonState::Running {
-                            status,
-                            last_error: None,
-                            ..
-                        } => (true, Some(status.as_ref()), None),
-                        DaemonState::Running {
-                            last_error: Some(err),
-                            ..
-                        } => (false, None, Some(err.as_str())),
-                        DaemonState::StartupFailed { error, .. } => {
-                            (false, None, Some(error.as_str()))
-                        }
-                    };
+    /// Renders the bottom [`StatusBar`] showing live daemon, DNS, CA, and active project counts.
+    fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let running_count = self.lifecycle.running_count();
+        let dns_ready =
+            self.setup.status().is_dns_ready() && self.dns_status().is_some_and(|dns| dns.running);
+        let ca_trusted = self.setup.ca_status().is_fully_trusted();
 
-                    if let Some(action) = self.doctor.show(
-                        ctx,
-                        ui,
-                        daemon_connected,
-                        daemon_status,
-                        daemon_error,
-                        self.lifecycle.running_count(),
-                        self.projects.projects(),
-                    ) {
-                        match action {
-                            DoctorPanelAction::OpenLogsTab => {
-                                self.active_tab = ActiveTab::Logs;
-                                self.logs.mark_dirty();
-                            }
-                            DoctorPanelAction::OpenProjectsTab => {
-                                self.active_tab = ActiveTab::Projects;
-                            }
-                            DoctorPanelAction::OpenSetupWizard => {
-                                self.setup.refresh_status();
-                                self.onboarding.open();
-                            }
-                            DoctorPanelAction::OpenCleanUninstall => {
-                                self.uninstall.open();
-                            }
-                        }
-                    }
-                }
+        let projects_text = match running_count {
+            0 => "All sites stopped".to_string(),
+            1 => "1 site running".to_string(),
+            n => format!("{n} sites running"),
+        };
+
+        StatusBar::new()
+            .px_3()
+            .left(
+                h_flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("statusbar-dns-status")
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.setup.refresh_status();
+                                this.onboarding.open();
+                                cx.notify();
+                            }))
+                            .child(theme::status_tag(
+                                if dns_ready { "DNS *.test" } else { "DNS Setup" },
+                                if dns_ready {
+                                    StatusTone::Success
+                                } else {
+                                    StatusTone::Warning
+                                },
+                            )),
+                    )
+                    .child(
+                        div()
+                            .id("statusbar-ca-status")
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.setup.refresh_status();
+                                this.onboarding.open();
+                                cx.notify();
+                            }))
+                            .child(theme::status_tag(
+                                if ca_trusted {
+                                    "HTTPS CA Trusted"
+                                } else {
+                                    "HTTPS CA Pending"
+                                },
+                                if ca_trusted {
+                                    StatusTone::Success
+                                } else {
+                                    StatusTone::Neutral
+                                },
+                            )),
+                    ),
+            )
+            .right(
+                h_flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(projects_text),
+                    )
+                    .child(
+                        Button::new("statusbar-uninstall")
+                            .ghost()
+                            .xsmall()
+                            .label("Clean Uninstall")
+                            .disabled(self.uninstall.is_open())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.uninstall.open();
+                                cx.notify();
+                            })),
+                    ),
+            )
+    }
+
+    /// Renders daemon error or port conflict alerts at the top of the main canvas when present.
+    fn render_global_alerts(&self) -> Option<AnyElement> {
+        let mut alerts = v_flex().w_full().gap_2();
+        let mut any = false;
+
+        match &self.state {
+            DaemonState::Running {
+                last_error: Some(err),
+                ..
+            } => {
+                any = true;
+                alerts = alerts.child(theme::status_alert(
+                    "daemon-conn-error",
+                    StatusTone::Danger,
+                    format!("Daemon connection error: {err}"),
+                ));
             }
-        });
-
-        if self
-            .onboarding
-            .show(ctx, &mut self.setup, dns_status.as_ref())
-        {
-            self.doctor.mark_dirty();
-        }
-
-        if let Some(uninstall_action) = self.uninstall.show(ctx) {
-            match uninstall_action {
-                UninstallModalAction::ExecuteRequested => {
-                    self.shutdown_sidecar();
-                    self.lifecycle.clear_running_states();
-                    self.uninstall.execute_confirmed_on_host();
-                    self.doctor.mark_dirty();
-                }
-                UninstallModalAction::QuitRequested => {
-                    self.shutdown_sidecar();
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                }
+            DaemonState::StartupFailed { socket_path, error } => {
+                any = true;
+                alerts = alerts.child(theme::status_alert(
+                    "daemon-startup-error",
+                    StatusTone::Danger,
+                    format!(
+                        "Daemon failed to start on {}: {error}",
+                        socket_path.display()
+                    ),
+                ));
             }
+            DaemonState::Running {
+                last_error: None, ..
+            } => {}
         }
 
-        self.render_quit_confirmation_if_open(ctx);
-    }
+        let conflicts = self.port_conflicts();
+        if !conflicts.is_empty() {
+            any = true;
+            let details = conflicts
+                .iter()
+                .map(|c| {
+                    format!(
+                        "Port {} ({}) - {} ({})",
+                        c.port, c.service, c.detail, c.guidance
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(" | ");
 
-    /// Ensures `phloxd` is shut down cleanly before the GUI exits.
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        self.shutdown_sidecar();
-    }
-}
-
-/// Renders an actionable warning banner when required Caddy ports (`80`, `443`, `2019`) are occupied.
-fn render_port_conflicts_banner(ui: &mut egui::Ui, conflicts: &[PortConflict]) {
-    if conflicts.is_empty() {
-        return;
-    }
-
-    let p = theme::palette(ui);
-    theme::banner_frame(p, StatusTone::Danger).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.label(
-            egui::RichText::new(format!(
-                "Port Conflict Detected ({} port{} occupied by another service):",
-                conflicts.len(),
-                if conflicts.len() == 1 { "" } else { "s" }
-            ))
-            .size(13.0)
-            .strong()
-            .color(p.danger),
-        );
-
-        for conflict in conflicts {
-            ui.add_space(2.0);
-            ui.label(
-                egui::RichText::new(format!("- {}", conflict.summary()))
-                    .size(12.0)
-                    .color(p.danger),
+            alerts = alerts.child(
+                theme::status_alert(
+                    "port-conflicts-alert",
+                    StatusTone::Danger,
+                    format!("Port conflict detected: {details}"),
+                )
+                .title("Port Conflict Detected"),
             );
         }
-    });
-    ui.add_space(10.0);
+
+        any.then(|| alerts.into_any_element())
+    }
 }
 
-/// Fallback keyboard shortcut polling for platforms where `muda` does not attach a global menu bar.
-#[cfg(not(target_os = "macos"))]
-fn poll_fallback_shortcuts(ctx: &egui::Context) -> Option<NativeMenuAction> {
-    ctx.input(|input| {
-        if !input.modifiers.command {
-            return None;
-        }
-        if input.key_pressed(egui::Key::N) {
-            return Some(NativeMenuAction::NewProject);
-        }
-        if input.key_pressed(egui::Key::R) {
-            return Some(NativeMenuAction::RefreshAll);
-        }
-        if input.key_pressed(egui::Key::Num1) {
-            return Some(NativeMenuAction::SwitchTab(ActiveTab::Projects));
-        }
-        if input.key_pressed(egui::Key::Num2) {
-            return Some(NativeMenuAction::SwitchTab(ActiveTab::Runtimes));
-        }
-        if input.key_pressed(egui::Key::Num3) {
-            return Some(NativeMenuAction::SwitchTab(ActiveTab::Logs));
-        }
-        if input.key_pressed(egui::Key::Num4) {
-            return Some(NativeMenuAction::SwitchTab(ActiveTab::Doctor));
-        }
-        if input.key_pressed(egui::Key::Comma) {
-            return Some(NativeMenuAction::OpenSetupWizard);
-        }
-        None
-    })
+impl Focusable for PhloxApp {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
 }
 
-/// Formats an elapsed duration in seconds into a compact human-readable string.
-pub fn format_uptime(total_secs: u64) -> String {
-    let hours = total_secs / 3600;
-    let minutes = (total_secs % 3600) / 60;
-    let seconds = total_secs % 60;
+impl Render for PhloxApp {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let bg = cx.theme().background;
+        let fg = cx.theme().foreground;
+
+        let active_body = match self.active_tab {
+            ActiveTab::Projects => {
+                crate::views::projects::render_projects_view(self, cx).into_any_element()
+            }
+            ActiveTab::Runtimes => {
+                crate::views::runtimes::render_runtimes_view(self, cx).into_any_element()
+            }
+            ActiveTab::Logs => crate::views::logs::render_logs_view(self, cx).into_any_element(),
+            ActiveTab::Doctor => {
+                crate::views::doctor::render_doctor_view(self, cx).into_any_element()
+            }
+        };
+
+        v_flex()
+            .id("phlox-root")
+            .relative()
+            .track_focus(&self.focus_handle)
+            .size_full()
+            .bg(bg)
+            .text_color(fg)
+            .on_action(cx.listener(|this, _: &NewProject, window, cx| {
+                this.handle_menu_action(NativeMenuAction::NewProject, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &RefreshAll, window, cx| {
+                this.handle_menu_action(NativeMenuAction::RefreshAll, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SwitchToProjects, window, cx| {
+                this.handle_menu_action(
+                    NativeMenuAction::SwitchTab(ActiveTab::Projects),
+                    window,
+                    cx,
+                );
+            }))
+            .on_action(cx.listener(|this, _: &SwitchToRuntimes, window, cx| {
+                this.handle_menu_action(
+                    NativeMenuAction::SwitchTab(ActiveTab::Runtimes),
+                    window,
+                    cx,
+                );
+            }))
+            .on_action(cx.listener(|this, _: &SwitchToLogs, window, cx| {
+                this.handle_menu_action(NativeMenuAction::SwitchTab(ActiveTab::Logs), window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SwitchToDoctor, window, cx| {
+                this.handle_menu_action(NativeMenuAction::SwitchTab(ActiveTab::Doctor), window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenSetupWizard, window, cx| {
+                this.handle_menu_action(NativeMenuAction::OpenSetupWizard, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenCleanUninstall, window, cx| {
+                this.handle_menu_action(NativeMenuAction::OpenCleanUninstall, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &MinimizeToTray, window, cx| {
+                this.handle_menu_action(NativeMenuAction::MinimizeToTray, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ShowWindow, window, cx| {
+                this.handle_menu_action(NativeMenuAction::ShowWindow, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &QuitPhlox, window, cx| {
+                this.handle_menu_action(NativeMenuAction::Quit, window, cx);
+            }))
+            .on_action(cx.listener(|_this, _: &AboutPhlox, window, cx| {
+                use gpui_kit::component::WindowExt as _;
+                window.open_alert_dialog(cx, |alert, _, _| {
+                    alert
+                        .title(format!("About Phlox v{}", env!("CARGO_PKG_VERSION")))
+                        .description(
+                            "Fast, native local PHP development environment with isolated \
+                             PHP-FPM, Apache httpd, Caddy, MySQL, MariaDB, and PostgreSQL.",
+                        )
+                        .show_cancel(false)
+                });
+            }))
+            .child(self.render_title_bar(cx))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(self.render_sidebar(cx))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .p_5()
+                            .gap_4()
+                            .overflow_hidden()
+                            .when_some(self.render_global_alerts(), |el, alerts| el.child(alerts))
+                            .child(active_body),
+                    ),
+            )
+            .child(self.render_status_bar(cx))
+            .children(crate::views::project_modals::render_project_modals(
+                self, window, cx,
+            ))
+            .children(crate::views::system_modals::render_system_modals(self, cx))
+    }
+}
+
+/// Formats daemon uptime seconds into a concise human-readable duration string.
+pub fn format_uptime(seconds: u64) -> String {
+    let hours = seconds / 3600;
+    let minutes = (seconds % 3600) / 60;
+    let secs = seconds % 60;
 
     if hours > 0 {
-        return format!("{hours}h {minutes:02}m {seconds:02}s");
+        format!("{hours}h {minutes}m")
+    } else if minutes > 0 {
+        format!("{minutes}m {secs}s")
+    } else {
+        format!("{secs}s")
     }
-
-    if minutes > 0 {
-        return format!("{minutes}m {seconds:02}s");
-    }
-
-    format!("{seconds}s")
 }
 
 #[cfg(test)]
@@ -873,7 +1121,7 @@ mod tests {
     fn formats_uptime_across_units() {
         assert_eq!(format_uptime(0), "0s");
         assert_eq!(format_uptime(45), "45s");
-        assert_eq!(format_uptime(65), "1m 05s");
-        assert_eq!(format_uptime(3661), "1h 01m 01s");
+        assert_eq!(format_uptime(125), "2m 5s");
+        assert_eq!(format_uptime(7320), "2h 2m");
     }
 }

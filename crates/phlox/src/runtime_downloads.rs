@@ -1,4 +1,4 @@
-//! Background runtime download orchestration and live `egui` progress rendering.
+//! Background runtime download orchestration and progress tracking.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -6,15 +6,12 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::Arc;
 use std::thread;
 
-use eframe::egui;
 use phlox_core::{
     current_target, discover_installed_php_fpm_versions, ensure_php_ini, load_custom_php_runtimes,
     remove_custom_php_runtime, resolve_phlox_dir, select_compatible_php_version,
     upsert_custom_php_runtime, ChecksumPolicy, CustomPhpRuntime, DownloadPhase, DownloadProgress,
     PhpSelection, RuntimeCatalog, RuntimeKind, RuntimeManager,
 };
-
-use crate::theme::{self, StatusTone};
 
 /// State of a single runtime download job tracked by [`RuntimeDownloadController`].
 struct DownloadJob {
@@ -157,8 +154,8 @@ impl RuntimeDownloadController {
             return Err("Runtime manager is unavailable.".to_string());
         };
 
-        let catalog =
-            RuntimeCatalog::embedded_for_phlox_dir(phlox_dir, target).map_err(|err| err.to_string())?;
+        let catalog = RuntimeCatalog::embedded_for_phlox_dir(phlox_dir, target)
+            .map_err(|err| err.to_string())?;
         let updated = RuntimeManager::new(existing.runtimes_root().to_path_buf(), catalog)
             .with_checksum_policy(existing.checksum_policy());
         self.manager = Some(Arc::new(updated));
@@ -379,211 +376,30 @@ impl RuntimeDownloadController {
         );
     }
 
-    /// Renders core runtime status (Caddy, Apache `httpd`) and any active/recent download progress bars.
-    pub fn render_section(&mut self, ui: &mut egui::Ui) {
-        if let Some(err) = &self.init_error {
-            theme::alert_banner(
-                ui,
-                StatusTone::Danger,
-                &format!("Runtime manager unavailable: {err}"),
-            );
-            return;
-        }
-
-        self.render_core_runtimes_bar(ui);
-        self.render_active_jobs(ui);
+    /// Returns `true` when both Caddy and Apache `httpd` are installed for the current target.
+    pub fn are_core_runtimes_ready(&self) -> bool {
+        [RuntimeKind::Caddy, RuntimeKind::Httpd]
+            .iter()
+            .all(|&kind| {
+                self.latest_available_version(kind)
+                    .map(|v| self.is_installed(kind, &v))
+                    .unwrap_or(true)
+            })
     }
 
-    /// Renders compact install status and one-click install buttons for Caddy and Apache `httpd`
-    /// only when a required core runtime is missing or currently downloading.
-    fn render_core_runtimes_bar(&mut self, ui: &mut egui::Ui) {
-        let all_core_ready = [RuntimeKind::Caddy, RuntimeKind::Httpd].iter().all(|&kind| {
-            self.latest_available_version(kind)
-                .map(|v| self.is_installed(kind, &v))
-                .unwrap_or(true)
-        });
-
-        if all_core_ready {
-            return;
-        }
-
-        let mut install_request: Option<(RuntimeKind, String)> = None;
-        let p = theme::palette(ui);
-
-        theme::card_frame(p).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal_wrapped(|ui| {
-                ui.label(
-                    egui::RichText::new("Core Web Runtimes")
-                        .size(13.0)
-                        .strong()
-                        .color(p.text_primary),
-                );
-
-                for kind in [RuntimeKind::Caddy, RuntimeKind::Httpd] {
-                    theme::meta_separator(ui);
-
-                    let Some(version) = self.latest_available_version(kind) else {
-                        theme::muted_label(
-                            ui,
-                            format!("{}: unavailable on this target", kind.display_name()),
-                        );
-                        continue;
-                    };
-
-                    ui.label(
-                        egui::RichText::new(format!("{} {}", kind.display_name(), version))
-                            .size(12.5)
-                            .color(p.text_secondary),
-                    );
-
-                    if self.is_installed(kind, &version) {
-                        theme::status_badge(ui, "Installed", StatusTone::Success);
-                    } else if let Some(progress) = self.progress(kind, &version) {
-                        if self.is_downloading(kind, &version) {
-                            theme::status_badge(ui, progress.phase.label(), StatusTone::Info);
-                        } else if theme::compact_button(ui, "Retry").clicked() {
-                            install_request = Some((kind, version));
-                        }
-                    } else if theme::tonal_button(ui, "Install", StatusTone::Accent).clicked() {
-                        install_request = Some((kind, version));
-                    }
-                }
-            });
-        });
-
-        ui.add_space(10.0);
-
-        if let Some((kind, version)) = install_request {
-            self.start_install(kind, version);
-        }
+    /// Returns `true` when there is at least one active, completed, or failed download job.
+    pub fn has_jobs(&self) -> bool {
+        !self.jobs.is_empty()
     }
 
-    /// Renders progress cards for every active, completed, or failed runtime installation job.
-    pub fn render_active_jobs(&mut self, ui: &mut egui::Ui) {
-        if self.jobs.is_empty() {
-            return;
-        }
+    /// Returns snapshots of all tracked download jobs for rendering in the UI.
+    pub fn tracked_jobs(&self) -> Vec<DownloadProgress> {
+        self.jobs.values().map(|job| job.latest.clone()).collect()
+    }
 
-        let p = theme::palette(ui);
-        let mut dismiss_keys: Vec<(RuntimeKind, String)> = Vec::new();
-        let mut retry_keys: Vec<(RuntimeKind, String)> = Vec::new();
-
-        for (key, job) in &self.jobs {
-            let progress = &job.latest;
-
-            theme::card_frame(p).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-
-                ui.horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "{} {}",
-                            progress.runtime.display_name(),
-                            progress.version
-                        ))
-                        .size(13.0)
-                        .strong()
-                        .color(p.text_primary),
-                    );
-
-                    if progress.artifact_count > 1 {
-                        theme::muted_label(
-                            ui,
-                            format!(
-                                "({} {}/{})",
-                                progress.artifact_label,
-                                progress.artifact_index,
-                                progress.artifact_count
-                            ),
-                        );
-                    }
-
-                    let phase_tone = match progress.phase {
-                        DownloadPhase::Ready => StatusTone::Success,
-                        DownloadPhase::Failed => StatusTone::Danger,
-                        _ => StatusTone::Info,
-                    };
-
-                    theme::status_badge(ui, progress.phase.label(), phase_tone);
-
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if matches!(progress.phase, DownloadPhase::Ready | DownloadPhase::Failed)
-                            && theme::ghost_button(ui, "Dismiss").clicked()
-                        {
-                            dismiss_keys.push(key.clone());
-                        }
-
-                        if progress.phase == DownloadPhase::Failed
-                            && theme::compact_button(ui, "Retry").clicked()
-                        {
-                            retry_keys.push(key.clone());
-                        }
-                    });
-                });
-
-                ui.add_space(4.0);
-
-                match progress.phase {
-                    DownloadPhase::Downloading => {
-                        let (fraction, text) = match progress.total_bytes {
-                            Some(total) if total > 0 => {
-                                let ratio = (progress.bytes_downloaded as f32 / total as f32)
-                                    .clamp(0.0, 1.0);
-                                (
-                                    ratio,
-                                    format!(
-                                        "{} / {} ({:.0}%)",
-                                        format_bytes(progress.bytes_downloaded),
-                                        format_bytes(total),
-                                        ratio * 100.0
-                                    ),
-                                )
-                            }
-                            _ => (
-                                0.0,
-                                format!("{} downloaded", format_bytes(progress.bytes_downloaded)),
-                            ),
-                        };
-
-                        ui.add(
-                            egui::ProgressBar::new(fraction)
-                                .fill(p.accent)
-                                .text(text)
-                                .animate(progress.total_bytes.is_none()),
-                        );
-                    }
-                    DownloadPhase::Verifying | DownloadPhase::Extracting => {
-                        ui.add(
-                            egui::ProgressBar::new(1.0)
-                                .fill(p.accent)
-                                .text(progress.phase.label())
-                                .animate(true),
-                        );
-                    }
-                    DownloadPhase::Ready => {
-                        if let Some(msg) = &progress.message {
-                            theme::muted_label(ui, msg);
-                        }
-                    }
-                    DownloadPhase::Failed => {
-                        if let Some(msg) = &progress.message {
-                            ui.label(egui::RichText::new(msg).size(12.0).color(p.danger));
-                        }
-                    }
-                }
-            });
-
-            ui.add_space(6.0);
-        }
-
-        for key in dismiss_keys {
-            self.jobs.remove(&key);
-        }
-
-        for (kind, version) in retry_keys {
-            self.start_install(kind, version);
-        }
+    /// Dismisses a completed or failed download job card from the active list.
+    pub fn dismiss_job(&mut self, runtime: RuntimeKind, version: &str) {
+        self.jobs.remove(&(runtime, version.to_string()));
     }
 }
 

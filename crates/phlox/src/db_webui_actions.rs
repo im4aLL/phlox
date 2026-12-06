@@ -70,9 +70,19 @@ impl DbWebUiController {
         self.last_error.as_deref()
     }
 
+    /// Clears the latest DB web UI error message.
+    pub fn clear_last_error(&mut self) {
+        self.last_error = None;
+    }
+
     /// Returns the latest status notice from launching a DB web UI, if any.
     pub fn last_notice(&self) -> Option<&str> {
         self.last_notice.as_deref()
+    }
+
+    /// Clears the latest DB web UI status notice.
+    pub fn clear_last_notice(&mut self) {
+        self.last_notice = None;
     }
 
     /// Returns and clears any browser URLs ready to be opened after `StartDbWebUi` succeeded.
@@ -380,6 +390,13 @@ mod tests {
         let notice = controller.last_notice().expect("download notice");
         assert!(notice.contains("phpMyAdmin 5.2.3"));
         assert!(notice.contains("PHP 8.4.23"));
+
+        controller.clear_last_notice();
+        assert!(controller.last_notice().is_none());
+
+        controller.last_error = Some("Failed to launch phpMyAdmin".to_string());
+        controller.clear_last_error();
+        assert!(controller.last_error().is_none());
 
         let _ = fs::remove_dir_all(&root);
     }

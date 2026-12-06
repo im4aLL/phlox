@@ -66,18 +66,18 @@ fn unique_socket_path(label: &str) -> PathBuf {
     std::env::temp_dir().join(format!("phlox-sidecar-{label}-{pid}-{id}.sock"))
 }
 
-/// Locates the workspace `phloxd` binary in `target/<profile>/phloxd`.
+/// Locates the workspace `phloxd` binary in the `target/<profile>` directory.
+///
+/// Walks up from the test executable so both the classic `target/<profile>/deps` layout and
+/// Cargo's newer `target/<profile>/build/...` build-dir layout resolve the same binary.
 fn workspace_phloxd_binary() -> Option<PathBuf> {
     let current_exe = std::env::current_exe().ok()?;
-    let deps_dir = current_exe.parent()?;
-    let target_profile_dir = deps_dir.parent()?;
-    let candidate = target_profile_dir.join("phloxd");
 
-    if candidate.is_file() {
-        Some(candidate)
-    } else {
-        None
-    }
+    current_exe
+        .ancestors()
+        .skip(1)
+        .map(|dir| dir.join("phloxd"))
+        .find(|candidate| candidate.is_file())
 }
 
 #[test]

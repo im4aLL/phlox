@@ -133,7 +133,7 @@ Section: devel
 Priority: optional
 Architecture: ${DEB_ARCH}
 Installed-Size: ${INSTALLED_SIZE}
-Depends: libc6, libgtk-3-0 | libgtk-3-0t64, libayatana-appindicator3-1 | libappindicator3-1, libxcb1, libxkbcommon0
+Depends: libc6, libgtk-3-0 | libgtk-3-0t64, libayatana-appindicator3-1 | libappindicator3-1, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libvulkan1, libfontconfig1
 Maintainer: Phlox Contributors <maintainers@phlox.dev>
 Homepage: https://github.com/phlox-dev/phlox
 Description: Native local PHP development environment without Docker or containers

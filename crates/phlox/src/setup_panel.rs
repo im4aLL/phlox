@@ -5,7 +5,6 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
-use eframe::egui;
 use phlox_core::{
     build_ca_trust_plan, build_setup_plan, caddy_local_ca_cert_path, check_ca_trust_status,
     check_setup_status, execute_ca_trust_plan, execute_privileged_plan, is_certutil_available,
@@ -13,8 +12,6 @@ use phlox_core::{
     CaTrustStatus, CommandRunner, DnsResponderStatus, SetupConfig, SetupPlan, SetupPlatform,
     SetupStatus, SystemCommandRunner,
 };
-
-use crate::theme::{self, StatusTone};
 
 /// Manages one-time wildcard `*.test` DNS setup and local CA trust status checks and execution.
 pub struct SetupController {
@@ -181,9 +178,19 @@ impl SetupController {
         self.last_notice.as_deref()
     }
 
+    /// Clears the latest one-time setup success notice.
+    pub fn clear_last_notice(&mut self) {
+        self.last_notice = None;
+    }
+
     /// Returns the latest one-time setup error message, if any.
     pub fn last_error(&self) -> Option<&str> {
         self.last_error.as_deref()
+    }
+
+    /// Clears the latest one-time setup error message.
+    pub fn clear_last_error(&mut self) {
+        self.last_error = None;
     }
 
     /// Returns the latest local CA trust success notice, if any.
@@ -191,9 +198,19 @@ impl SetupController {
         self.ca_last_notice.as_deref()
     }
 
+    /// Clears the latest local CA trust success notice.
+    pub fn clear_ca_last_notice(&mut self) {
+        self.ca_last_notice = None;
+    }
+
     /// Returns the latest local CA trust error message, if any.
     pub fn ca_last_error(&self) -> Option<&str> {
         self.ca_last_error.as_deref()
+    }
+
+    /// Clears the latest local CA trust error message.
+    pub fn clear_ca_last_error(&mut self) {
+        self.ca_last_error = None;
     }
 
     /// Builds the current [`SetupPlan`] for inspection or execution.
@@ -320,291 +337,19 @@ impl SetupController {
         execute_ca_trust_plan(&plan, runner).map_err(|err| err.to_string())
     }
 
-    /// Renders the One-Time Setup & embedded DNS status strip or expanded configuration card.
-    pub fn render_section(&mut self, ui: &mut egui::Ui, dns: Option<&DnsResponderStatus>) {
-        let p = theme::palette(ui);
-
-        let dns_running = dns.is_some_and(|d| d.running);
-        let needs_dns_setup = !self.status.is_dns_ready() || !dns_running;
-        let needs_ca_trust = self.ca_status.ca_cert_exists && !self.ca_status.is_fully_trusted();
-        let has_feedback = self.last_notice.is_some()
-            || self.last_error.is_some()
-            || self.ca_last_notice.is_some()
-            || self.ca_last_error.is_some();
-
-        // When everything is healthy and the user has not expanded details, show a single
-        // quiet status strip so the Projects list remains the visual focus.
-        if !needs_dns_setup && !needs_ca_trust && !has_feedback && !self.show_details {
-            theme::subtle_frame(p)
-                .inner_margin(egui::Margin::symmetric(12, 7))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        theme::status_badge(ui, "DNS *.test Ready", StatusTone::Success);
-                        theme::meta_separator(ui);
-
-                        if !self.ca_status.ca_cert_exists {
-                            theme::status_badge(ui, "HTTPS CA: Pending first HTTPS site", StatusTone::Neutral);
-                        } else {
-                            theme::status_badge(ui, "HTTPS CA Trusted", StatusTone::Success);
-                        }
-
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if theme::ghost_button(ui, "Configure").clicked() {
-                                self.show_details = true;
-                            }
-                        });
-                    });
-                });
-            ui.add_space(10.0);
-            return;
-        }
-
-        theme::card_frame(p).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-
-            ui.horizontal_wrapped(|ui| {
-                ui.label(
-                    egui::RichText::new("Wildcard DNS (*.test)")
-                        .size(13.0)
-                        .strong()
-                        .color(p.text_primary),
-                );
-
-                match dns {
-                    Some(dns_status) if dns_status.running => {
-                        let addr = dns_status.listen_addr.as_deref().unwrap_or("unknown");
-                        theme::status_badge(
-                            ui,
-                            &format!("Running ({addr})"),
-                            StatusTone::Success,
-                        );
-                    }
-                    Some(dns_status) => {
-                        let msg = dns_status.error.as_deref().unwrap_or("Stopped");
-                        theme::status_badge(ui, &format!("Error: {msg}"), StatusTone::Danger);
-                    }
-                    None => {
-                        theme::status_badge(ui, "Daemon Offline", StatusTone::Neutral);
-                    }
-                }
-
-                theme::meta_separator(ui);
-
-                if self.status.is_dns_ready() {
-                    theme::status_badge(ui, "System Configured", StatusTone::Success);
-                } else {
-                    theme::status_badge(ui, "Setup Required", StatusTone::Warning);
-                }
-
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let details_label = if self.show_details { "Collapse" } else { "Details" };
-                    if theme::ghost_button(ui, details_label).clicked() {
-                        self.show_details = !self.show_details;
-                    }
-
-                    if theme::compact_button(ui, "Recheck").clicked() {
-                        self.refresh_status();
-                    }
-
-                    let setup_label = if self.is_running {
-                        "Running Setup..."
-                    } else if self.status.is_dns_ready() {
-                        "Re-run Setup"
-                    } else {
-                        "Run One-Time Setup"
-                    };
-
-                    let btn = if self.status.is_dns_ready() {
-                        ui.add_enabled_ui(!self.is_running, |ui| {
-                            theme::compact_button(ui, setup_label)
-                        })
-                        .inner
-                    } else {
-                        ui.add_enabled_ui(!self.is_running, |ui| {
-                            theme::primary_button(ui, setup_label)
-                        })
-                        .inner
-                    };
-
-                    if btn.clicked() {
-                        self.trigger_setup();
-                    }
-                });
-            });
-
-            ui.add_space(6.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.label(
-                    egui::RichText::new("Local CA Trust (HTTPS)")
-                        .size(13.0)
-                        .strong()
-                        .color(p.text_primary),
-                );
-
-                if !self.ca_status.ca_cert_exists {
-                    theme::status_badge(
-                        ui,
-                        "Pending (start an HTTPS site first)",
-                        StatusTone::Neutral,
-                    );
-                } else if self.ca_status.is_fully_trusted() {
-                    let trust_summary = if self.ca_status.firefox_profiles_found > 0 {
-                        format!(
-                            "Trusted (OS + {} Firefox profile{})",
-                            self.ca_status.firefox_profiles_found,
-                            if self.ca_status.firefox_profiles_found == 1 {
-                                ""
-                            } else {
-                                "s"
-                            }
-                        )
-                    } else {
-                        "Trusted (OS)".to_string()
-                    };
-
-                    theme::status_badge(ui, &trust_summary, StatusTone::Success);
-                } else {
-                    let os_label = if self.ca_status.os_trusted {
-                        "OS: Trusted"
-                    } else {
-                        "OS: Not Trusted"
-                    };
-                    let ff_label = if self.ca_status.firefox_profiles_found == 0 {
-                        "Firefox: No Profiles".to_string()
-                    } else if self.ca_status.firefox_policy_fallback_configured {
-                        "Firefox: Policy Configured".to_string()
-                    } else {
-                        format!(
-                            "Firefox: {}/{} Trusted",
-                            self.ca_status.firefox_profiles_trusted,
-                            self.ca_status.firefox_profiles_found
-                        )
-                    };
-
-                    theme::status_badge(
-                        ui,
-                        &format!("Action Required ({os_label}, {ff_label})"),
-                        StatusTone::Warning,
-                    );
-                }
-
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let ca_label = if self.ca_is_running {
-                        "Trusting CA..."
-                    } else if self.ca_status.is_fully_trusted() {
-                        "Re-trust Local CA"
-                    } else {
-                        "Trust Local CA"
-                    };
-                    let can_trust_ca = self.ca_status.ca_cert_exists && !self.ca_is_running;
-
-                    let btn = if needs_ca_trust {
-                        ui.add_enabled_ui(can_trust_ca, |ui| theme::primary_button(ui, ca_label))
-                            .inner
-                    } else {
-                        ui.add_enabled_ui(can_trust_ca, |ui| theme::compact_button(ui, ca_label))
-                            .inner
-                    };
-
-                    if btn.clicked() {
-                        self.trigger_ca_trust();
-                    }
-                });
-            });
-
-            if let Some(notice) = &self.last_notice {
-                ui.add_space(6.0);
-                theme::alert_banner(ui, StatusTone::Success, notice);
-            }
-
-            if let Some(err) = &self.last_error {
-                ui.add_space(6.0);
-                theme::alert_banner(ui, StatusTone::Danger, err);
-            }
-
-            if let Some(notice) = &self.ca_last_notice {
-                ui.add_space(6.0);
-                theme::alert_banner(ui, StatusTone::Success, notice);
-            }
-
-            if let Some(err) = &self.ca_last_error {
-                ui.add_space(6.0);
-                theme::alert_banner(ui, StatusTone::Danger, err);
-            }
-
-            if self.show_details {
-                ui.add_space(6.0);
-                ui.separator();
-                self.render_details(ui);
-            }
-        });
-        ui.add_space(10.0);
+    /// Returns `true` when the expandable setup & CA details drawer is open.
+    pub fn show_details(&self) -> bool {
+        self.show_details
     }
 
-    /// Renders the expandable setup details preview showing target config files and notes.
-    fn render_details(&self, ui: &mut egui::Ui) {
-        let plan = self.current_plan();
+    /// Toggles the expandable setup & CA details drawer.
+    pub fn toggle_details(&mut self) {
+        self.show_details = !self.show_details;
+    }
 
-        ui.small(format!("Platform: {}", self.status.platform.display_name()));
-        ui.small(format!(
-            "DNS Config Path: {}",
-            self.status.dns_config_path.display()
-        ));
-        ui.small(format!("Ports 80/443: {}", self.status.port_binding_note));
-        ui.add_space(4.0);
-
-        ui.small("Planned privileged script:");
-        let mut script_preview = plan.render_shell_script();
-        ui.add(
-            egui::TextEdit::multiline(&mut script_preview)
-                .font(egui::TextStyle::Monospace)
-                .desired_rows(5)
-                .desired_width(f32::INFINITY)
-                .interactive(false),
-        );
-
-        ui.add_space(6.0);
-        ui.separator();
-        ui.add_space(4.0);
-
-        ui.small(format!(
-            "CA Trust Store: {}",
-            self.ca_status.platform.display_name()
-        ));
-        ui.small(format!(
-            "Caddy Local CA Path: {}",
-            self.ca_status.ca_cert_path.display()
-        ));
-        ui.small(format!(
-            "Firefox Profiles: {} found, {} trusted via NSS (certutil: {})",
-            self.ca_status.firefox_profiles_found,
-            self.ca_status.firefox_profiles_trusted,
-            if self.ca_status.certutil_available {
-                "available"
-            } else {
-                "not found - using policies.json fallback"
-            }
-        ));
-
-        match self.current_ca_trust_plan() {
-            Ok(ca_plan) => {
-                ui.add_space(4.0);
-                ui.small("Planned CA trust commands:");
-                let mut ca_preview = ca_plan.render_full_script_preview();
-                ui.add(
-                    egui::TextEdit::multiline(&mut ca_preview)
-                        .font(egui::TextStyle::Monospace)
-                        .desired_rows(4)
-                        .desired_width(f32::INFINITY)
-                        .interactive(false),
-                );
-            }
-            Err(err) => {
-                ui.add_space(2.0);
-                ui.small(format!("CA trust plan pending: {err}"));
-            }
-        }
+    /// Sets whether the expandable setup & CA details drawer is open.
+    pub fn set_show_details(&mut self, show: bool) {
+        self.show_details = show;
     }
 }
 
@@ -753,6 +498,21 @@ mod tests {
         assert_eq!(calls.len(), 2);
         assert_eq!(calls[0].0, "pkexec");
         assert_eq!(calls[1].0, "certutil");
+
+        controller.last_notice = Some("DNS ready".to_string());
+        controller.last_error = Some("DNS error".to_string());
+        controller.ca_last_notice = Some("CA trusted".to_string());
+        controller.ca_last_error = Some("CA error".to_string());
+
+        controller.clear_last_notice();
+        controller.clear_last_error();
+        controller.clear_ca_last_notice();
+        controller.clear_ca_last_error();
+
+        assert!(controller.last_notice().is_none());
+        assert!(controller.last_error().is_none());
+        assert!(controller.ca_last_notice().is_none());
+        assert!(controller.ca_last_error().is_none());
 
         let _ = fs::remove_dir_all(&ws);
     }

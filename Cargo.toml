@@ -11,12 +11,11 @@ members = [
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-authors = ["Phlox Contributors"]
 
 [workspace.dependencies]
 ctrlc = { version = "3.4", features = ["termination"] }
-eframe = "0.31"
 flate2 = "1.0"
+gpui-kit = "0.12.0"
 libc = "0.2"
 lzma-rs = "0.3"
 muda = "0.22"

@@ -1,45 +1,65 @@
-//! Entry point for the Phlox `egui` desktop application.
+//! Entry point for the Phlox GPUI desktop application.
 
 use std::process::ExitCode;
 
-use eframe::egui;
-use phlox::app::PhloxApp;
+use gpui_kit::assets::AllAssets;
+use gpui_kit::component::TitleBar;
+use gpui_kit::*;
+use phlox::app::{configure_app_menus_and_keybindings, PhloxApp};
 use phlox::sidecar::SidecarDaemon;
-use phlox::theme;
 use phlox_core::paths::resolve_socket_path;
 
-/// Default initial window dimensions for the Phlox desktop window.
-const WINDOW_SIZE: [f32; 2] = [1040.0, 680.0];
+/// Default initial window width in logical pixels.
+const WINDOW_WIDTH: f32 = 1120.0;
 
-/// Minimum window dimensions so the sidebar, project list, and modals remain readable.
-const MIN_WINDOW_SIZE: [f32; 2] = [760.0, 500.0];
+/// Default initial window height in logical pixels.
+const WINDOW_HEIGHT: f32 = 720.0;
 
-/// Starts the `phloxd` sidecar and runs the native `eframe` window.
+/// Minimum window width so the sidebar, project list, and modals remain readable.
+const MIN_WINDOW_WIDTH: f32 = 800.0;
+
+/// Minimum window height so the sidebar, project list, and modals remain readable.
+const MIN_WINDOW_HEIGHT: f32 = 540.0;
+
+/// Starts the `phloxd` sidecar and runs the native GPUI application window.
 fn run() -> Result<(), String> {
     let socket_path = resolve_socket_path(None).map_err(|err| err.to_string())?;
+    let sidecar_boot = SidecarDaemon::spawn(socket_path.clone());
 
-    let mut app = match SidecarDaemon::spawn(socket_path.clone()) {
-        Ok((sidecar, status)) => PhloxApp::connected(sidecar, status),
-        Err(err) => PhloxApp::startup_failed(socket_path, err.to_string()),
-    };
+    gpui_kit::application()
+        .with_assets(AllAssets)
+        .run(move |cx| {
+            gpui_kit::init(cx);
+            configure_app_menus_and_keybindings(cx);
 
-    let native_options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size(WINDOW_SIZE)
-            .with_min_inner_size(MIN_WINDOW_SIZE),
-        ..Default::default()
-    };
+            let bounds = Bounds::centered(None, size(px(WINDOW_WIDTH), px(WINDOW_HEIGHT)), cx);
 
-    eframe::run_native(
-        "Phlox",
-        native_options,
-        Box::new(move |cc| {
-            theme::configure_theme(&cc.egui_ctx);
-            app.init_native_chrome(&cc.egui_ctx);
-            Ok(Box::new(app))
-        }),
-    )
-    .map_err(|err| format!("failed to start Phlox GUI: {err}"))
+            let window_options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT))),
+                ..TitleBar::window_options()
+            };
+
+            let mut boot = Some(sidecar_boot);
+            let sock = socket_path.clone();
+
+            let _ = gpui_kit::open_window(window_options, cx, move |window, cx| {
+                cx.new(|cx| match boot.take() {
+                    Some(Ok((sidecar, status))) => PhloxApp::connected(sidecar, status, window, cx),
+                    Some(Err(err)) => PhloxApp::startup_failed(sock, err.to_string(), window, cx),
+                    None => PhloxApp::startup_failed(
+                        sock,
+                        "Phlox sidecar bootstrap already consumed.".to_string(),
+                        window,
+                        cx,
+                    ),
+                })
+            });
+
+            cx.activate(true);
+        });
+
+    Ok(())
 }
 
 /// Process entry point for the `phlox` desktop application.

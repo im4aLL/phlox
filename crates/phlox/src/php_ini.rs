@@ -8,7 +8,6 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
-use eframe::egui;
 use phlox_core::{
     ensure_php_ini, php_ini_path_from_phlox_dir, resolve_phlox_dir, IpcClient, PhpReloadStatus,
 };
@@ -93,22 +92,24 @@ impl PhpIniController {
         ensure_php_ini(phlox_dir, php_version).map_err(|err| err.to_string())
     }
 
-    /// Provisions `php.ini` if missing, copies its exact path to the system clipboard, and records
-    /// user feedback.
-    pub fn copy_path(&mut self, ctx: &egui::Context, php_version: &str) {
+    /// Provisions `php.ini` if missing, records user feedback, and returns the exact path string
+    /// for the UI layer to place on the system clipboard.
+    pub fn prepare_path_for_copy(&mut self, php_version: &str) -> Option<String> {
         match self.ensure_ini_file(php_version) {
             Ok(path) => {
-                ctx.copy_text(path.display().to_string());
+                let text = path.display().to_string();
                 self.last_error = None;
                 self.last_notice = Some(format!(
                     "Copied PHP {php_version} php.ini path to clipboard."
                 ));
+                Some(text)
             }
             Err(err) => {
                 self.last_notice = None;
                 self.last_error = Some(format!(
                     "Failed to prepare php.ini for PHP {php_version}: {err}"
                 ));
+                None
             }
         }
     }
@@ -204,9 +205,19 @@ impl PhpIniController {
         self.last_notice.as_deref()
     }
 
+    /// Clears the latest `php.ini` notice message.
+    pub fn clear_last_notice(&mut self) {
+        self.last_notice = None;
+    }
+
     /// Returns the latest error message from `php.ini` actions, if any.
     pub fn last_error(&self) -> Option<&str> {
         self.last_error.as_deref()
+    }
+
+    /// Clears the latest `php.ini` error message.
+    pub fn clear_last_error(&mut self) {
+        self.last_error = None;
     }
 }
 
@@ -343,6 +354,13 @@ mod tests {
             controller.last_notice(),
             Some("Reloaded PHP 8.4.23 (php-fpm).")
         );
+        assert!(controller.last_error().is_none());
+
+        controller.clear_last_notice();
+        assert!(controller.last_notice().is_none());
+
+        controller.last_error = Some("Reload failed".to_string());
+        controller.clear_last_error();
         assert!(controller.last_error().is_none());
 
         let _ = fs::remove_dir_all(&dir);

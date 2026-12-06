@@ -10,6 +10,10 @@ URL:            https://github.com/phlox-dev/phlox
 Requires:       gtk3
 Requires:       libxcb
 Requires:       libxkbcommon
+Requires:       libxkbcommon-x11
+Requires:       libwayland-client
+Requires:       vulkan-loader
+Requires:       fontconfig
 
 %description
 Phlox is a pure-Rust desktop application and CLI shim suite for running PHP

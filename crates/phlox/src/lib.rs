@@ -18,3 +18,4 @@ pub mod sidecar;
 pub mod theme;
 pub mod tray;
 pub mod uninstall_modal;
+pub mod views;
