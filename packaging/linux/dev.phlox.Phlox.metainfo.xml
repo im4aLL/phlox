@@ -14,7 +14,8 @@
     <category>Development</category>
     <category>WebDevelopment</category>
   </categories>
-  <url type="homepage">https://github.com/phlox-dev/phlox</url>
+  <url type="homepage">https://phlox.habibhadi.com</url>
+  <url type="vcs-browser">https://github.com/im4aLL/phlox</url>
   <provides>
     <binary>phlox</binary>
     <binary>phloxd</binary>
@@ -22,7 +23,7 @@
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>
-    <release version="0.1.0" date="2026-01-01">
+    <release version="1.0.0" date="2026-12-06">
       <description>
         <p>Initial v1 release of Phlox.</p>
       </description>

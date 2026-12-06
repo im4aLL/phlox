@@ -35,12 +35,19 @@ use crate::sidecar::SidecarDaemon;
 use crate::theme::{self, StatusTone};
 use crate::tray::{ActiveProjectSummary, SystemTray, TrayQuitStateMachine, WindowLifecycleEffect};
 use crate::uninstall_modal::UninstallModal;
+use crate::update_check::UpdateChecker;
 
 /// Interval between automatic daemon status refreshes in the GUI.
 const STATUS_POLL_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Fast UI tick interval for polling background channels, downloads, and tray events.
 const TICK_POLL_INTERVAL: Duration = Duration::from_millis(75);
+
+/// Official Phlox website URL displayed in the About dialog.
+pub const PHLOX_WEBSITE_URL: &str = "https://phlox.habibhadi.com";
+
+/// Official Phlox GitHub repository URL displayed in the About dialog.
+pub const PHLOX_GITHUB_URL: &str = "https://github.com/im4aLL/phlox";
 
 actions!(
     phlox,
@@ -203,6 +210,7 @@ pub struct PhloxApp {
     pub(crate) hosts: HostsController,
     pub(crate) onboarding: OnboardingWizard,
     pub(crate) uninstall: UninstallModal,
+    update_checker: UpdateChecker,
     tray: Option<SystemTray>,
     menu_bar: Option<NativeMenuBar>,
     pub(crate) tray_state: TrayQuitStateMachine,
@@ -301,6 +309,7 @@ impl PhloxApp {
             hosts,
             onboarding: OnboardingWizard::open_default(),
             uninstall: UninstallModal::open_default(),
+            update_checker: UpdateChecker::idle(),
             tray: None,
             menu_bar: None,
             tray_state: TrayQuitStateMachine::new(false),
@@ -326,6 +335,7 @@ impl PhloxApp {
         self.tray_state.set_tray_active(tray_active);
         self.tray = tray;
         self.menu_bar = Some(NativeMenuBar::init());
+        self.update_checker = UpdateChecker::spawn_once(env!("CARGO_PKG_VERSION"));
 
         // Intercept OS window close button so close-to-tray and quit confirmation work cleanly.
         let weak_close = cx.weak_entity();
@@ -388,6 +398,9 @@ impl PhloxApp {
         let has_pending_reloads = self.php_ini.poll();
         let has_pending_setup = self.setup.poll();
         let has_pending_hosts = self.hosts.poll(self.projects.projects());
+        if self.update_checker.poll() {
+            changed = true;
+        }
 
         for url in self.db_webui.drain_ready_urls() {
             cx.open_url(&url);
@@ -845,6 +858,7 @@ impl PhloxApp {
     /// Renders the bottom [`StatusBar`] showing live daemon, DNS, CA, and active project counts.
     fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let running_count = self.lifecycle.running_count();
+        let available_update = self.update_checker.available().cloned();
         let dns_ready =
             self.setup.status().is_dns_ready() && self.dns_status().is_some_and(|dns| dns.running);
         let ca_trusted = self.setup.ca_status().is_fully_trusted();
@@ -906,6 +920,19 @@ impl PhloxApp {
                 h_flex()
                     .items_center()
                     .gap_2()
+                    .when_some(available_update, |el, update| {
+                        let url = update.url;
+                        let label = format!("Update v{}", update.version);
+                        el.child(
+                            div()
+                                .id("statusbar-update-available")
+                                .cursor_pointer()
+                                .on_click(move |_, _, cx| {
+                                    cx.open_url(&url);
+                                })
+                                .child(theme::status_tag(label, StatusTone::Accent)),
+                        )
+                    })
                     .child(
                         div()
                             .text_xs()
@@ -1059,16 +1086,145 @@ impl Render for PhloxApp {
             .on_action(cx.listener(|this, _: &QuitPhlox, window, cx| {
                 this.handle_menu_action(NativeMenuAction::Quit, window, cx);
             }))
-            .on_action(cx.listener(|_this, _: &AboutPhlox, window, cx| {
+            .on_action(cx.listener(|this, _: &AboutPhlox, window, cx| {
                 use gpui_kit::component::WindowExt as _;
-                window.open_alert_dialog(cx, |alert, _, _| {
-                    alert
-                        .title(format!("About Phlox v{}", env!("CARGO_PKG_VERSION")))
-                        .description(
-                            "Fast, native local PHP development environment with isolated \
-                             PHP-FPM, Apache httpd, Caddy, MySQL, MariaDB, and PostgreSQL.",
+                let available_update = this.update_checker.available().cloned();
+                window.open_dialog(cx, move |dialog, _, cx| {
+                    let version = format!("v{}", env!("CARGO_PKG_VERSION"));
+                    let update_row = available_update.clone();
+                    dialog
+                        .title("About Phlox")
+                        .w(px(440.0))
+                        .child(
+                            v_flex()
+                                .gap_4()
+                                .child(
+                                    h_flex()
+                                        .items_center()
+                                        .gap_3()
+                                        .child(theme::brand_icon(px(48.0)))
+                                        .child(
+                                            v_flex()
+                                                .gap_0p5()
+                                                .child(
+                                                    h_flex()
+                                                        .items_center()
+                                                        .gap_2()
+                                                        .child(
+                                                            div()
+                                                                .text_lg()
+                                                                .font_semibold()
+                                                                .text_color(cx.theme().foreground)
+                                                                .child("Phlox"),
+                                                        )
+                                                        .child(theme::status_tag(
+                                                            version,
+                                                            StatusTone::Accent,
+                                                        )),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(cx.theme().muted_foreground)
+                                                        .child("Local PHP development environment"),
+                                                ),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(
+                                            "Fast, native local PHP development environment with \
+                                             isolated PHP-FPM, Apache httpd, Caddy, MySQL, \
+                                             MariaDB, and PostgreSQL.",
+                                        ),
+                                )
+                                .child(
+                                    v_flex()
+                                        .gap_1p5()
+                                        .pt_1()
+                                        .border_t_1()
+                                        .border_color(cx.theme().border)
+                                        .when_some(update_row, |el, update| {
+                                            let url = update.url;
+                                            let label = format!("v{} on GitHub", update.version);
+                                            el.child(
+                                                h_flex()
+                                                    .items_center()
+                                                    .justify_between()
+                                                    .gap_2()
+                                                    .child(theme::status_tag(
+                                                        "Update available",
+                                                        StatusTone::Accent,
+                                                    ))
+                                                    .child(
+                                                        Button::new("about-update-link")
+                                                            .link()
+                                                            .small()
+                                                            .label(label)
+                                                            .on_click(move |_, _, cx| {
+                                                                cx.open_url(&url);
+                                                            }),
+                                                    ),
+                                            )
+                                        })
+                                        .child(
+                                            h_flex()
+                                                .items_center()
+                                                .justify_between()
+                                                .gap_2()
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .font_medium()
+                                                        .text_color(cx.theme().muted_foreground)
+                                                        .child("Website"),
+                                                )
+                                                .child(
+                                                    Button::new("about-website-link")
+                                                        .link()
+                                                        .small()
+                                                        .label(PHLOX_WEBSITE_URL)
+                                                        .on_click(|_, _, cx| {
+                                                            cx.open_url(PHLOX_WEBSITE_URL);
+                                                        }),
+                                                ),
+                                        )
+                                        .child(
+                                            h_flex()
+                                                .items_center()
+                                                .justify_between()
+                                                .gap_2()
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .font_medium()
+                                                        .text_color(cx.theme().muted_foreground)
+                                                        .child("GitHub"),
+                                                )
+                                                .child(
+                                                    Button::new("about-github-link")
+                                                        .link()
+                                                        .small()
+                                                        .label(PHLOX_GITHUB_URL)
+                                                        .on_click(|_, _, cx| {
+                                                            cx.open_url(PHLOX_GITHUB_URL);
+                                                        }),
+                                                ),
+                                        ),
+                                ),
                         )
-                        .show_cancel(false)
+                        .footer(
+                            h_flex().w_full().justify_end().child(
+                                Button::new("about-close-btn")
+                                    .primary()
+                                    .label("Close")
+                                    .on_click(|_, window, cx| {
+                                        window.close_dialog(cx);
+                                    }),
+                            ),
+                        )
                 });
             }))
             .child(self.render_title_bar(cx))

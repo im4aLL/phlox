@@ -5566,19 +5566,22 @@ dependencies = [
 
 [[package]]
 name = "phlox"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "gpui-kit",
  "muda",
  "phlox-core",
  "rfd",
+ "serde",
+ "serde_json",
  "thiserror 2.0.21",
  "tray-icon",
+ "ureq",
 ]
 
 [[package]]
 name = "phlox-core"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "flate2",
  "lzma-rs",
@@ -5594,14 +5597,14 @@ dependencies = [
 
 [[package]]
 name = "phlox-shim"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "phlox-core",
 ]
 
 [[package]]
 name = "phloxd"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "ctrlc",
  "libc",

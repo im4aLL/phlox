@@ -1,5 +1,7 @@
 //! GPUI theme helpers, semantic status tags, and brand emblem for Phlox.
 
+use std::sync::{Arc, OnceLock};
+
 use gpui_kit::component::{
     alert::Alert,
     h_flex,
@@ -8,6 +10,19 @@ use gpui_kit::component::{
     ColorName, Sizable as _, StyledExt as _,
 };
 use gpui_kit::*;
+
+/// Embedded PNG bytes of the Phlox application icon shared with desktop packaging.
+const PHLOX_ICON_PNG: &[u8] = include_bytes!("../../../packaging/icons/phlox.png");
+
+/// Cached GPUI [`Image`] handle for the embedded Phlox application icon.
+static PHLOX_ICON_IMAGE: OnceLock<Arc<Image>> = OnceLock::new();
+
+/// Returns a shared [`Arc<Image>`] handle for the embedded Phlox application icon.
+pub fn brand_icon_image() -> Arc<Image> {
+    PHLOX_ICON_IMAGE
+        .get_or_init(|| Arc::new(Image::from_bytes(ImageFormat::Png, PHLOX_ICON_PNG.to_vec())))
+        .clone()
+}
 
 /// Semantic tone for status tags and alert banners across the Phlox desktop UI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,21 +80,17 @@ pub fn status_alert(
     }
 }
 
-/// Renders the crisp Phlox `P` brand emblem badge used in the sidebar header.
-pub fn brand_emblem(cx: &App) -> impl IntoElement {
-    let theme = cx.theme();
-    div()
-        .flex()
-        .items_center()
-        .justify_center()
-        .size(px(28.0))
-        .rounded(theme.radius)
-        .bg(theme.primary)
-        .text_color(theme.primary_foreground)
-        .text_sm()
-        .font_semibold()
+/// Renders the Phlox application icon at the requested square pixel size.
+pub fn brand_icon(size: Pixels) -> impl IntoElement {
+    img(brand_icon_image())
+        .size(size)
+        .object_fit(ObjectFit::Contain)
         .flex_shrink_0()
-        .child("P")
+}
+
+/// Renders the Phlox application icon badge used in the sidebar header.
+pub fn brand_emblem(_cx: &App) -> impl IntoElement {
+    brand_icon(px(28.0))
 }
 
 /// Renders a consistent page header with title, muted subtitle, and right-aligned action controls.
@@ -131,12 +142,19 @@ pub fn page_header(
 
 #[cfg(test)]
 mod tests {
-    use super::StatusTone;
+    use super::{brand_icon_image, StatusTone};
 
     #[test]
     fn status_tones_map_to_distinct_variants() {
         assert_ne!(StatusTone::Success, StatusTone::Danger);
         assert_ne!(StatusTone::Warning, StatusTone::Info);
         assert_ne!(StatusTone::Neutral, StatusTone::Accent);
+    }
+
+    #[test]
+    fn embedded_brand_icon_is_valid_png() {
+        let image = brand_icon_image();
+        assert!(!image.bytes().is_empty());
+        assert_eq!(&image.bytes()[..8], b"\x89PNG\r\n\x1a\n");
     }
 }
