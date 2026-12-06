@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#312E81"/>
+      <stop offset="50%" stop-color="#4F46E5"/>
+      <stop offset="100%" stop-color="#7C3AED"/>
+    </linearGradient>
+    <linearGradient id="petal" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#F5F3FF"/>
+      <stop offset="100%" stop-color="#DDD6FE"/>
+    </linearGradient>
+  </defs>
+  <rect x="24" y="24" width="464" height="464" rx="108" fill="url(#bg)"/>
+  <g transform="translate(256 256)">
+    <ellipse cx="0" cy="-98" rx="46" ry="74" fill="url(#petal)" transform="rotate(0)"/>
+    <ellipse cx="0" cy="-98" rx="46" ry="74" fill="url(#petal)" transform="rotate(72)"/>
+    <ellipse cx="0" cy="-98" rx="46" ry="74" fill="url(#petal)" transform="rotate(144)"/>
+    <ellipse cx="0" cy="-98" rx="46" ry="74" fill="url(#petal)" transform="rotate(216)"/>
+    <ellipse cx="0" cy="-98" rx="46" ry="74" fill="url(#petal)" transform="rotate(288)"/>
+    <circle cx="0" cy="0" r="44" fill="#F59E0B"/>
+    <circle cx="0" cy="0" r="22" fill="#FEF3C7"/>
+  </g>
+</svg>

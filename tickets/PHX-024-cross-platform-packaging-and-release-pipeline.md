@@ -1,6 +1,6 @@
 # PHX-024 - Cross-Platform Packaging & Release Pipeline
 
-- **Status:** `Todo`
+- **Status:** `Done`
 - **Milestone:** Milestone 6 - Onboarding, Uninstall, Tests & Packaging
 
 ## Summary

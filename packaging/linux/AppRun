@@ -1,0 +1,10 @@
+#!/usr/bin/env sh
+# AppImage entrypoint that launches Phlox with sibling phloxd and phlox-shim paths.
+set -eu
+
+HERE="$(dirname "$(readlink -f "$0")")"
+export PATH="$HERE/usr/bin:$PATH"
+export PHLOX_DAEMON_BIN="$HERE/usr/bin/phloxd"
+export PHLOX_SHIM_BIN="$HERE/usr/bin/phlox-shim"
+
+exec "$HERE/usr/bin/phlox" "$@"

@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>dev.phlox.Phlox</id>
+  <name>Phlox</name>
+  <summary>Native local PHP development environment without Docker or containers</summary>
+  <metadata_license>MIT</metadata_license>
+  <project_license>MIT</project_license>
+  <description>
+    <p>Phlox is a pure-Rust desktop application and CLI shim suite for running PHP projects locally on Linux and macOS using native OS processes without Docker or containers.</p>
+    <p>Point Phlox at any project directory, choose a PHP version and optional database engine (SQLite, MySQL, MariaDB, or PostgreSQL), and serve sites over local .test domains with Caddy, Apache httpd, and PHP-FPM.</p>
+  </description>
+  <launchable type="desktop-id">phlox.desktop</launchable>
+  <categories>
+    <category>Development</category>
+    <category>WebDevelopment</category>
+  </categories>
+  <url type="homepage">https://github.com/phlox-dev/phlox</url>
+  <provides>
+    <binary>phlox</binary>
+    <binary>phloxd</binary>
+    <binary>phlox-shim</binary>
+  </provides>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.0" date="2026-01-01">
+      <description>
+        <p>Initial v1 release of Phlox.</p>
+      </description>
+    </release>
+  </releases>
+</component>

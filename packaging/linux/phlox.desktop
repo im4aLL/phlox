@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Phlox
+GenericName=Local PHP Development Environment
+Comment=Run local PHP projects with native processes (Caddy, Apache, PHP-FPM, MySQL, PostgreSQL)
+Exec=phlox %u
+Icon=phlox
+Terminal=false
+Categories=Development;WebDevelopment;
+Keywords=php;laravel;symfony;mysql;mariadb;postgresql;caddy;apache;local;
+StartupWMClass=phlox
