@@ -6,9 +6,9 @@ Tracks all v1 work derived from [product.md](../product.md), sequenced in observ
 
 | Status | Count |
 | --- | --- |
-| Done | 12 |
+| Done | 13 |
 | In Progress | 0 |
-| Todo | 12 |
+| Todo | 11 |
 | Blocked | 0 |
 
 ## Milestone 0 - Product & Technical Foundation
@@ -42,7 +42,7 @@ Tracks all v1 work derived from [product.md](../product.md), sequenced in observ
 | --- | --- | --- |
 | [PHX-011](./PHX-011-mysql-and-mariadb-runtime-manager-and-mysqld-supervision.md) | MySQL & MariaDB Runtime Manager & `mysqld` Supervision | `Done` |
 | [PHX-012](./PHX-012-postgresql-runtime-manager-and-postgres-supervision.md) | PostgreSQL Runtime Manager & `postgres` Supervision | `Done` |
-| [PHX-013](./PHX-013-database-selection-ui-sqlite-support-and-lifecycle-safety.md) | Database Selection UI, SQLite Support & Lifecycle Safety | `Todo` |
+| [PHX-013](./PHX-013-database-selection-ui-sqlite-support-and-lifecycle-safety.md) | Database Selection UI, SQLite Support & Lifecycle Safety | `Done` |
 | [PHX-014](./PHX-014-built-in-phpmyadmin-pmatest-and-adminer-adminertest.md) | Built-in phpMyAdmin (`pma.test`) & Adminer (`adminer.test`) | `Todo` |
 
 ## Milestone 4 - CLI Shims & Runtime Manager UI

@@ -1,6 +1,6 @@
 # PHX-013 - Database Selection UI, SQLite Support & Lifecycle Safety
 
-- **Status:** `Todo`
+- **Status:** `Done`
 - **Milestone:** Milestone 3 - Managed Databases & Web UIs
 
 ## Summary

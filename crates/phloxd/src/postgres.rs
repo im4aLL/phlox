@@ -10,8 +10,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use phlox_core::{
-    postgres_data_dir, postgres_socket_dir, postgres_socket_file, runtime_install_dir, Project,
-    RuntimeKind,
+    normalize_db_name, postgres_data_dir, postgres_socket_dir, postgres_socket_file,
+    runtime_install_dir, Project, RuntimeKind,
 };
 
 use crate::config::DaemonConfig;
@@ -94,6 +94,64 @@ impl PostgresSupervisor {
         version: &str,
         port: u16,
     ) -> Result<PathBuf, SupervisorError> {
+        let (psql_binary, socket_dir) = self.ensure_instance_running(config, version, port)?;
+
+        if let Some(db_name) = project.effective_db_name() {
+            ensure_database_exists(&psql_binary, &socket_dir, port, version, &db_name)?;
+        }
+
+        Ok(socket_dir)
+    }
+
+    /// Explicitly drops `db_name` (`DROP DATABASE IF EXISTS`) from the PostgreSQL `version` server.
+    ///
+    /// If the instance is not running and its `PGDATA` directory has never been initialized,
+    /// returns `Ok(false)` without running `initdb` or starting `postgres`. Otherwise starts the
+    /// server temporarily if needed and executes `DROP DATABASE IF EXISTS`. Callers should invoke
+    /// [`Self::prune_unused`] afterward to stop any temporarily started server.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SupervisorError`] if `db_name` is invalid, the runtime is missing, starting
+    /// `postgres` fails, or `psql` fails to drop the database.
+    pub fn drop_database(
+        &mut self,
+        config: &DaemonConfig,
+        version: &str,
+        port: u16,
+        db_name: &str,
+    ) -> Result<bool, SupervisorError> {
+        let safe_db_name = normalize_db_name(db_name)?;
+        let run_dir = config.run_dir();
+        let socket_file = postgres_socket_file(&run_dir, version, port);
+        let is_running = self
+            .instances
+            .get_mut(version)
+            .is_some_and(|existing| existing.process.is_alive() && socket_file.exists());
+
+        if !is_running {
+            let data_dir = postgres_data_dir(&config.phlox_dir, version);
+
+            if is_datadir_uninitialized(&data_dir)? {
+                return Ok(false);
+            }
+        }
+
+        let (psql_binary, socket_dir) = self.ensure_instance_running(config, version, port)?;
+
+        drop_database_if_exists(&psql_binary, &socket_dir, port, version, &safe_db_name)?;
+
+        Ok(true)
+    }
+
+    /// Ensures the shared `postgres` daemon for `version` is initialized and running, returning
+    /// `(psql_binary, socket_dir)`.
+    fn ensure_instance_running(
+        &mut self,
+        config: &DaemonConfig,
+        version: &str,
+        port: u16,
+    ) -> Result<(PathBuf, PathBuf), SupervisorError> {
         let install_dir =
             runtime_install_dir(&config.runtimes_dir, RuntimeKind::Postgres.as_str(), version);
         let server_binary = resolve_postgres_binary(&install_dir, version, "bin/postgres", "server")?;
@@ -187,11 +245,7 @@ impl PostgresSupervisor {
             );
         }
 
-        if let Some(db_name) = project.effective_db_name() {
-            ensure_database_exists(&psql_binary, &socket_dir, port, version, &db_name)?;
-        }
-
-        Ok(socket_dir)
+        Ok((psql_binary, socket_dir))
     }
 
     /// Stops any running PostgreSQL instance that has zero active projects referencing it.
@@ -437,6 +491,59 @@ fn ensure_database_exists(
             format!(
                 "failed to create database `{db_name}` ({}): {stderr}",
                 create_output.status
+            )
+        },
+    })
+}
+
+/// Runs `DROP DATABASE IF EXISTS "<db_name>";` via `psql` over the instance's Unix socket directory.
+fn drop_database_if_exists(
+    psql_binary: &Path,
+    socket_dir: &Path,
+    port: u16,
+    version: &str,
+    db_name: &str,
+) -> Result<(), SupervisorError> {
+    let service_label = format!("PostgreSQL {version} psql");
+    let drop_sql = format!("DROP DATABASE IF EXISTS \"{db_name}\";");
+
+    let output = Command::new(psql_binary)
+        .arg("-X")
+        .arg("-w")
+        .arg("-h")
+        .arg(socket_dir)
+        .arg("-p")
+        .arg(port.to_string())
+        .arg("-U")
+        .arg(PG_SUPERUSER)
+        .arg("-d")
+        .arg(PG_MAINTENANCE_DB)
+        .arg("-v")
+        .arg("ON_ERROR_STOP=1")
+        .arg("-c")
+        .arg(&drop_sql)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|source| SupervisorError::Spawn {
+            service: service_label.clone(),
+            binary: psql_binary.to_path_buf(),
+            source,
+        })?;
+
+    if output.status.success() {
+        return Ok(());
+    }
+
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+
+    Err(SupervisorError::DatabaseCommandFailed {
+        service: service_label,
+        detail: if stderr.is_empty() {
+            format!("failed to drop database `{db_name}` ({})", output.status)
+        } else {
+            format!(
+                "failed to drop database `{db_name}` ({}): {stderr}",
+                output.status
             )
         },
     })

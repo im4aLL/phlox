@@ -87,6 +87,15 @@ impl DbEngine {
             Self::Postgresql => 5432,
         }
     }
+
+    /// Maps this managed database engine to its corresponding [`crate::catalog::RuntimeKind`].
+    pub fn runtime_kind(self) -> crate::catalog::RuntimeKind {
+        match self {
+            Self::Mysql => crate::catalog::RuntimeKind::Mysql,
+            Self::Mariadb => crate::catalog::RuntimeKind::Mariadb,
+            Self::Postgresql => crate::catalog::RuntimeKind::Postgres,
+        }
+    }
 }
 
 impl std::fmt::Display for DbEngine {

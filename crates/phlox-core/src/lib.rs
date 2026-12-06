@@ -43,8 +43,9 @@ pub use hosts::{
     HOSTS_END_MARKER,
 };
 pub use ipc::{
-    DaemonStatus, DnsResponderStatus, IpcClient, IpcRequest, IpcResponse, PhpReloadStatus,
-    ProjectRunState, ProjectRuntimeState, DEFAULT_IPC_TIMEOUT, LIFECYCLE_IPC_TIMEOUT,
+    DaemonStatus, DnsResponderStatus, DropDatabaseStatus, IpcClient, IpcRequest, IpcResponse,
+    PhpReloadStatus, ProjectRunState, ProjectRuntimeState, DEFAULT_IPC_TIMEOUT,
+    LIFECYCLE_IPC_TIMEOUT,
 };
 pub use ports::{check_caddy_ports, probe_port_conflict, PortCheckOptions, PortConflict};
 pub use paths::{

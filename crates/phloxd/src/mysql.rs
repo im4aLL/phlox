@@ -10,7 +10,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use phlox_core::{
-    db_data_dir, db_pid_path, db_socket_path, runtime_install_dir, DbEngine, Project,
+    db_data_dir, db_pid_path, db_socket_path, normalize_db_name, runtime_install_dir, DbEngine,
+    Project,
 };
 
 use crate::config::DaemonConfig;
@@ -88,6 +89,67 @@ impl MysqlSupervisor {
         version: &str,
         port: u16,
     ) -> Result<PathBuf, SupervisorError> {
+        let (client_binary, socket_path) =
+            self.ensure_instance_running(config, engine, version, port)?;
+
+        if let Some(db_name) = project.effective_db_name() {
+            ensure_database_exists(&client_binary, &socket_path, engine, version, &db_name)?;
+        }
+
+        Ok(socket_path)
+    }
+
+    /// Explicitly drops `db_name` (`DROP DATABASE IF EXISTS`) from the `(engine, version)` server.
+    ///
+    /// If the instance is not running and its data directory has never been initialized, returns
+    /// `Ok(false)` without initializing or starting the database server. If the data directory
+    /// exists, starts the server temporarily if needed and executes `DROP DATABASE IF EXISTS`.
+    /// Callers should invoke [`Self::prune_unused`] afterward to stop any temporarily started server.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SupervisorError`] if `db_name` is invalid, the runtime is missing, starting the
+    /// server fails, or executing `DROP DATABASE IF EXISTS` fails.
+    pub fn drop_database(
+        &mut self,
+        config: &DaemonConfig,
+        engine: DbEngine,
+        version: &str,
+        port: u16,
+        db_name: &str,
+    ) -> Result<bool, SupervisorError> {
+        let safe_db_name = normalize_db_name(db_name)?;
+        let key = (engine, version.to_string());
+        let is_running = self
+            .instances
+            .get_mut(&key)
+            .is_some_and(|existing| existing.process.is_alive() && existing.socket_path.exists());
+
+        if !is_running {
+            let data_dir = db_data_dir(&config.phlox_dir, engine.as_str(), version);
+
+            if is_datadir_uninitialized(&data_dir)? {
+                return Ok(false);
+            }
+        }
+
+        let (client_binary, socket_path) =
+            self.ensure_instance_running(config, engine, version, port)?;
+
+        drop_database_if_exists(&client_binary, &socket_path, engine, version, &safe_db_name)?;
+
+        Ok(true)
+    }
+
+    /// Ensures the shared MySQL/MariaDB daemon for `(engine, version)` is initialized and running,
+    /// returning `(client_binary, socket_path)`.
+    fn ensure_instance_running(
+        &mut self,
+        config: &DaemonConfig,
+        engine: DbEngine,
+        version: &str,
+        port: u16,
+    ) -> Result<(PathBuf, PathBuf), SupervisorError> {
         let install_dir = runtime_install_dir(&config.runtimes_dir, engine.as_str(), version);
         let server_binary = resolve_server_binary(&install_dir, engine, version)?;
         let client_binary = resolve_client_binary(&install_dir, engine, version)?;
@@ -179,11 +241,7 @@ impl MysqlSupervisor {
             );
         }
 
-        if let Some(db_name) = project.effective_db_name() {
-            ensure_database_exists(&client_binary, &socket_path, engine, version, &db_name)?;
-        }
-
-        Ok(socket_path)
+        Ok((client_binary, socket_path))
     }
 
     /// Stops any running MySQL/MariaDB instance that has zero active projects referencing it.
@@ -448,6 +506,52 @@ fn ensure_database_exists(
         } else {
             format!(
                 "failed to create database `{db_name}` ({}): {stderr}",
+                output.status
+            )
+        },
+    })
+}
+
+/// Runs `DROP DATABASE IF EXISTS \`<db_name>\`;` over the instance's Unix domain socket.
+fn drop_database_if_exists(
+    client_binary: &Path,
+    socket_path: &Path,
+    engine: DbEngine,
+    version: &str,
+    db_name: &str,
+) -> Result<(), SupervisorError> {
+    let service_label = format!("{} {version} client", engine.display_name());
+    let sql = format!("DROP DATABASE IF EXISTS `{db_name}`;");
+
+    let output = Command::new(client_binary)
+        .arg("--no-defaults")
+        .arg("--protocol=SOCKET")
+        .arg(format!("--socket={}", socket_path.display()))
+        .arg("-u")
+        .arg("root")
+        .arg("-e")
+        .arg(&sql)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|source| SupervisorError::Spawn {
+            service: service_label.clone(),
+            binary: client_binary.to_path_buf(),
+            source,
+        })?;
+
+    if output.status.success() {
+        return Ok(());
+    }
+
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+
+    Err(SupervisorError::DatabaseCommandFailed {
+        service: service_label,
+        detail: if stderr.is_empty() {
+            format!("failed to drop database `{db_name}` ({})", output.status)
+        } else {
+            format!(
+                "failed to drop database `{db_name}` ({}): {stderr}",
                 output.status
             )
         },

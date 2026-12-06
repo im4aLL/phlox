@@ -1,14 +1,19 @@
 //! Project management UI state, form logic, and `egui` rendering for Phlox.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use eframe::egui;
 use phlox_core::{
-    default_domain_for_slug, default_project_name, detect_public_subfolder,
-    requires_hosts_fallback, slugify, IpcClient, NewProject, Project, ProjectRegistry,
-    RegistryError, RuntimeKind, UpdateProject, DEFAULT_PROTOCOL, PROTOCOL_HTTP, PROTOCOL_HTTPS,
+    default_domain_for_slug, default_project_name, derive_db_name, detect_public_subfolder,
+    requires_hosts_fallback, resolve_phlox_dir, slugify, DbEngine, IpcClient, NewProject, Project,
+    ProjectRegistry, RegistryError, RuntimeKind, UpdateProject, DEFAULT_PROTOCOL, PROTOCOL_HTTP,
+    PROTOCOL_HTTPS,
 };
 
+use crate::db_connection::{
+    format_db_selection_label, resolve_db_connection_details, DbConnectionDetails,
+};
 use crate::hosts_panel::HostsController;
 use crate::php_ini::PhpIniController;
 use crate::project_actions::{ProjectActionKind, ProjectLifecycleController};
@@ -35,11 +40,17 @@ struct ProjectFormState {
     root_path: String,
     public_subfolder: String,
     php_version: String,
+    db_engine: Option<DbEngine>,
+    db_version: String,
+    db_name: String,
+    original_db_engine: Option<DbEngine>,
+    original_db_version: Option<String>,
     error: Option<String>,
 }
 
 impl ProjectFormState {
-    /// Creates an empty form for adding a new project with the default PHP version preselected.
+    /// Creates an empty form for adding a new project with the default PHP version preselected
+    /// and database defaulting to `None / SQLite`.
     fn new_add(default_php_version: String) -> Self {
         Self {
             mode: FormMode::Add,
@@ -51,12 +62,21 @@ impl ProjectFormState {
             root_path: String::new(),
             public_subfolder: String::new(),
             php_version: default_php_version,
+            db_engine: None,
+            db_version: String::new(),
+            db_name: String::new(),
+            original_db_engine: None,
+            original_db_version: None,
             error: None,
         }
     }
 
     /// Creates a form pre-populated from an existing [`Project`] for editing.
     fn from_project(project: &Project) -> Self {
+        let parsed_engine = project.parsed_db_engine();
+        let db_version = project.db_version.clone().unwrap_or_default();
+        let original_db_version = parsed_engine.and_then(|_| normalize_optional_input(&db_version));
+
         Self {
             mode: FormMode::Edit {
                 project_id: project.id,
@@ -69,8 +89,57 @@ impl ProjectFormState {
             root_path: project.root_path.display().to_string(),
             public_subfolder: project.public_subfolder.clone().unwrap_or_default(),
             php_version: project.php_version.clone(),
+            db_engine: parsed_engine,
+            db_version,
+            db_name: project.db_name.clone().unwrap_or_default(),
+            original_db_engine: parsed_engine,
+            original_db_version,
             error: None,
         }
+    }
+
+    /// Updates the selected database engine and keeps `db_version` bounded by `available_versions`.
+    fn select_db_engine(&mut self, engine: Option<DbEngine>, available_versions: &[String]) {
+        self.db_engine = engine;
+
+        match engine {
+            None => {
+                self.db_version.clear();
+            }
+            Some(_) => {
+                if !available_versions.iter().any(|ver| ver == &self.db_version) {
+                    self.db_version = available_versions.first().cloned().unwrap_or_default();
+                }
+            }
+        }
+    }
+
+    /// Returns the normalized selected database version when a managed engine is active.
+    fn normalized_db_version(&self) -> Option<String> {
+        self.db_engine?;
+        normalize_optional_input(&self.db_version)
+    }
+
+    /// Returns `true` when editing an existing project and either `db_engine` or `db_version`
+    /// differs from the project's persisted configuration.
+    fn has_db_engine_or_version_changed(&self) -> bool {
+        if !matches!(self.mode, FormMode::Edit { .. }) {
+            return false;
+        }
+
+        self.db_engine != self.original_db_engine
+            || self.normalized_db_version() != self.original_db_version
+    }
+
+    /// Returns a human-readable label describing the original database configuration.
+    fn original_db_label(&self) -> String {
+        format_db_selection_label(self.original_db_engine, self.original_db_version.as_deref())
+    }
+
+    /// Returns a human-readable label describing the newly selected database configuration.
+    fn selected_db_label(&self) -> String {
+        let version = self.normalized_db_version();
+        format_db_selection_label(self.db_engine, version.as_deref())
     }
 
     /// Updates the form after the user selects `folder`, auto-filling name, default domain, and `/public` or `/web`.
@@ -118,14 +187,37 @@ impl ProjectFormState {
     }
 }
 
+/// State for the Remove Project confirmation dialog, preserving databases by default.
+#[derive(Debug, Clone)]
+struct PendingRemoveState {
+    project: Project,
+    also_drop_database: bool,
+}
+
+impl PendingRemoveState {
+    /// Creates a new removal confirmation state with `also_drop_database` safely unchecked.
+    fn new(project: Project) -> Self {
+        Self {
+            project,
+            also_drop_database: false,
+        }
+    }
+}
+
 /// Manages the SQLite project registry view, add/edit modal, and remove confirmation in `egui`.
 pub struct ProjectsPanel {
     registry: Option<ProjectRegistry>,
     registry_error: Option<String>,
+    phlox_dir: Option<PathBuf>,
     projects: Vec<Project>,
+    db_ports: BTreeMap<(String, String), u16>,
     available_php_versions: Vec<String>,
+    available_mysql_versions: Vec<String>,
+    available_mariadb_versions: Vec<String>,
+    available_postgres_versions: Vec<String>,
     form: Option<ProjectFormState>,
-    pending_remove: Option<Project>,
+    pending_db_switch_warning: bool,
+    pending_remove: Option<PendingRemoveState>,
     banner_message: Option<String>,
 }
 
@@ -141,17 +233,28 @@ impl ProjectsPanel {
     /// Initializes [`ProjectsPanel`] with an injected [`ProjectRegistry`].
     pub fn from_registry(registry: ProjectRegistry) -> Self {
         let available_php_versions = registry.available_php_versions().to_vec();
+        let available_mysql_versions = registry.available_mysql_versions().to_vec();
+        let available_mariadb_versions = registry.available_mariadb_versions().to_vec();
+        let available_postgres_versions = registry.available_postgres_versions().to_vec();
+        let phlox_dir = resolve_phlox_dir(None).ok();
         let (projects, registry_error) = match registry.list_projects() {
             Ok(list) => (list, None),
             Err(err) => (Vec::new(), Some(err.to_string())),
         };
+        let db_ports = load_or_allocate_project_db_ports(&registry, &projects);
 
         Self {
             registry: Some(registry),
             registry_error,
+            phlox_dir,
             projects,
+            db_ports,
             available_php_versions,
+            available_mysql_versions,
+            available_mariadb_versions,
+            available_postgres_versions,
             form: None,
+            pending_db_switch_warning: false,
             pending_remove: None,
             banner_message: None,
         }
@@ -162,9 +265,15 @@ impl ProjectsPanel {
         Self {
             registry: None,
             registry_error: Some(error),
+            phlox_dir: resolve_phlox_dir(None).ok(),
             projects: Vec::new(),
+            db_ports: BTreeMap::new(),
             available_php_versions: Vec::new(),
+            available_mysql_versions: Vec::new(),
+            available_mariadb_versions: Vec::new(),
+            available_postgres_versions: Vec::new(),
             form: None,
+            pending_db_switch_warning: false,
             pending_remove: None,
             banner_message: None,
         }
@@ -175,7 +284,32 @@ impl ProjectsPanel {
         &self.projects
     }
 
-    /// Reloads the project list from SQLite and updates any cached registry error.
+    /// Returns available catalog database versions for `engine` on the current host platform.
+    pub fn available_db_versions(&self, engine: DbEngine) -> &[String] {
+        match engine {
+            DbEngine::Mysql => &self.available_mysql_versions,
+            DbEngine::Mariadb => &self.available_mariadb_versions,
+            DbEngine::Postgresql => &self.available_postgres_versions,
+        }
+    }
+
+    /// Resolves local [`DbConnectionDetails`] for `project` using its persisted port and Phlox dir.
+    pub fn project_db_connection_details(&self, project: &Project) -> Option<DbConnectionDetails> {
+        let engine = project.parsed_db_engine()?;
+        let version = project
+            .db_version
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())?;
+        let port = *self
+            .db_ports
+            .get(&(engine.as_str().to_string(), version.to_string()))?;
+        let phlox_dir = self.phlox_dir.as_deref()?;
+
+        resolve_db_connection_details(project, port, phlox_dir)
+    }
+
+    /// Reloads the project list and persisted database ports from SQLite.
     pub fn reload(&mut self) {
         let Some(registry) = &self.registry else {
             return;
@@ -183,6 +317,7 @@ impl ProjectsPanel {
 
         match registry.list_projects() {
             Ok(projects) => {
+                self.db_ports = load_or_allocate_project_db_ports(registry, &projects);
                 self.projects = projects;
                 self.registry_error = None;
             }
@@ -259,6 +394,7 @@ impl ProjectsPanel {
 
         self.render_project_list(ctx, ui, downloads, lifecycle, php_ini, hosts, ipc_client);
         self.render_form_modal(ctx, downloads, lifecycle, hosts, ipc_client);
+        self.render_db_switch_warning(ctx, downloads, lifecycle, hosts, ipc_client);
         self.render_remove_confirmation(ctx, lifecycle, hosts, ipc_client);
     }
 
@@ -291,11 +427,12 @@ impl ProjectsPanel {
         let mut edit_target: Option<Project> = None;
         let mut remove_target: Option<Project> = None;
         let mut toggle_protocol_id: Option<i64> = None;
-        let mut install_php_version: Option<String> = None;
+        let mut install_runtime_request: Option<(RuntimeKind, String)> = None;
         let mut lifecycle_request: Option<(i64, String, ProjectActionKind)> = None;
         let mut copy_ini_version: Option<String> = None;
         let mut reveal_ini_version: Option<String> = None;
         let mut reload_php_version: Option<String> = None;
+        let mut copy_clipboard_request: Option<(String, String)> = None;
 
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -385,7 +522,44 @@ impl ProjectsPanel {
                                     phase_text,
                                 );
                             } else if ui.small_button("Install PHP").clicked() {
-                                install_php_version = Some(project.php_version.clone());
+                                install_runtime_request =
+                                    Some((RuntimeKind::Php, project.php_version.clone()));
+                            }
+
+                            ui.separator();
+
+                            if let (Some(db_engine), Some(db_version)) =
+                                (project.parsed_db_engine(), project.db_version.as_deref())
+                            {
+                                let db_kind = db_engine.runtime_kind();
+                                ui.label(format!("{} {db_version}", db_engine.display_name()));
+
+                                if downloads.is_installed(db_kind, db_version) {
+                                    ui.colored_label(
+                                        egui::Color32::from_rgb(46, 160, 67),
+                                        "Installed",
+                                    );
+                                } else if downloads.is_downloading(db_kind, db_version) {
+                                    let phase_text = downloads
+                                        .progress(db_kind, db_version)
+                                        .map(|p| p.phase.label())
+                                        .unwrap_or("Downloading");
+                                    ui.colored_label(
+                                        egui::Color32::from_rgb(56, 139, 253),
+                                        phase_text,
+                                    );
+                                } else if ui
+                                    .small_button(format!("Install {}", db_engine.display_name()))
+                                    .clicked()
+                                {
+                                    install_runtime_request =
+                                        Some((db_kind, db_version.to_string()));
+                                }
+                            } else {
+                                ui.colored_label(
+                                    egui::Color32::from_rgb(139, 148, 158),
+                                    "SQLite",
+                                );
                             }
 
                             if !project.root_exists() {
@@ -497,6 +671,64 @@ impl ProjectsPanel {
                                 }
                             });
                         }
+
+                        if let Some(conn) = self.project_db_connection_details(project) {
+                            ui.add_space(3.0);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.small(format!(
+                                    "DB: {} | Host: {} | Port: {} | {}",
+                                    conn.db_name,
+                                    conn.host_display(),
+                                    conn.port,
+                                    conn.credentials_display(),
+                                ));
+
+                                if ui.small_button("Copy Host:Port").clicked() {
+                                    copy_clipboard_request = Some((
+                                        conn.host_port(),
+                                        format!("Copied {} to clipboard.", conn.host_port()),
+                                    ));
+                                }
+
+                                if ui.small_button("Copy DB Name").clicked() {
+                                    copy_clipboard_request = Some((
+                                        conn.db_name.clone(),
+                                        format!(
+                                            "Copied database name `{}` to clipboard.",
+                                            conn.db_name
+                                        ),
+                                    ));
+                                }
+
+                                if ui.small_button("Copy .env").clicked() {
+                                    copy_clipboard_request = Some((
+                                        conn.env_snippet(),
+                                        format!(
+                                            "Copied {} .env connection snippet to clipboard.",
+                                            conn.engine.display_name()
+                                        ),
+                                    ));
+                                }
+                            });
+                            ui.horizontal_wrapped(|ui| {
+                                ui.small("Socket:");
+                                ui.label(
+                                    egui::RichText::new(conn.socket_display())
+                                        .monospace()
+                                        .small(),
+                                );
+
+                                if ui.small_button("Copy Socket").clicked() {
+                                    copy_clipboard_request = Some((
+                                        conn.socket_display(),
+                                        format!(
+                                            "Copied {} socket path to clipboard.",
+                                            conn.engine.display_name()
+                                        ),
+                                    ));
+                                }
+                            });
+                        }
                     });
 
                     ui.add_space(6.0);
@@ -529,17 +761,23 @@ impl ProjectsPanel {
             self.banner_message = None;
         }
 
-        if let Some(version) = install_php_version {
-            downloads.start_install(RuntimeKind::Php, version);
+        if let Some((text, notice)) = copy_clipboard_request {
+            ctx.copy_text(text);
+            self.banner_message = Some(notice);
+        }
+
+        if let Some((kind, version)) = install_runtime_request {
+            downloads.start_install(kind, version);
         }
 
         if let Some(project) = edit_target {
             self.form = Some(ProjectFormState::from_project(&project));
+            self.pending_db_switch_warning = false;
             self.banner_message = None;
         }
 
         if let Some(project) = remove_target {
-            self.pending_remove = Some(project);
+            self.pending_remove = Some(PendingRemoveState::new(project));
             self.banner_message = None;
         }
     }
@@ -566,6 +804,9 @@ impl ProjectsPanel {
         let mut should_submit = false;
         let mut should_cancel = false;
         let php_versions = self.available_php_versions.clone();
+        let mysql_versions = self.available_mysql_versions.clone();
+        let mariadb_versions = self.available_mariadb_versions.clone();
+        let postgres_versions = self.available_postgres_versions.clone();
 
         egui::Window::new(title)
             .collapsible(false)
@@ -698,6 +939,116 @@ impl ProjectsPanel {
                                 }
                             });
                         ui.end_row();
+
+                        ui.label("Database Engine:");
+                        let engine_label = match form.db_engine {
+                            None => "None / SQLite",
+                            Some(engine) => engine.display_name(),
+                        };
+                        let mut next_engine = form.db_engine;
+
+                        egui::ComboBox::from_id_salt("project_db_engine_combo")
+                            .selected_text(engine_label)
+                            .width(210.0)
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut next_engine, None, "None / SQLite");
+                                ui.selectable_value(
+                                    &mut next_engine,
+                                    Some(DbEngine::Mysql),
+                                    DbEngine::Mysql.display_name(),
+                                );
+                                ui.selectable_value(
+                                    &mut next_engine,
+                                    Some(DbEngine::Mariadb),
+                                    DbEngine::Mariadb.display_name(),
+                                );
+                                ui.selectable_value(
+                                    &mut next_engine,
+                                    Some(DbEngine::Postgresql),
+                                    DbEngine::Postgresql.display_name(),
+                                );
+                            });
+
+                        if next_engine != form.db_engine {
+                            let target_versions: &[String] = match next_engine {
+                                None => &[],
+                                Some(DbEngine::Mysql) => &mysql_versions,
+                                Some(DbEngine::Mariadb) => &mariadb_versions,
+                                Some(DbEngine::Postgresql) => &postgres_versions,
+                            };
+                            form.select_db_engine(next_engine, target_versions);
+                        }
+                        ui.end_row();
+
+                        if let Some(selected_engine) = form.db_engine {
+                            let engine_versions: &[String] = match selected_engine {
+                                DbEngine::Mysql => &mysql_versions,
+                                DbEngine::Mariadb => &mariadb_versions,
+                                DbEngine::Postgresql => &postgres_versions,
+                            };
+                            let db_kind = selected_engine.runtime_kind();
+
+                            ui.label("Database Version:");
+                            if engine_versions.is_empty() {
+                                ui.colored_label(
+                                    egui::Color32::from_rgb(210, 153, 34),
+                                    format!(
+                                        "No {} builds available for this OS/arch.",
+                                        selected_engine.display_name()
+                                    ),
+                                );
+                            } else {
+                                let selected_db_label = if form.db_version.trim().is_empty() {
+                                    "Select version".to_string()
+                                } else if downloads.is_installed(db_kind, &form.db_version) {
+                                    format!("{} (installed)", form.db_version)
+                                } else {
+                                    format!("{} (will download)", form.db_version)
+                                };
+
+                                egui::ComboBox::from_id_salt("project_db_version_combo")
+                                    .selected_text(selected_db_label)
+                                    .width(210.0)
+                                    .show_ui(ui, |ui| {
+                                        for version in engine_versions {
+                                            let option_label =
+                                                if downloads.is_installed(db_kind, version) {
+                                                    format!("{version} (installed)")
+                                                } else {
+                                                    format!("{version} (will download)")
+                                                };
+
+                                            ui.selectable_value(
+                                                &mut form.db_version,
+                                                version.clone(),
+                                                option_label,
+                                            );
+                                        }
+                                    });
+                            }
+                            ui.end_row();
+
+                            ui.label("Database Name:");
+                            let default_db_hint = derive_db_name(&slugify(
+                                if form.name.trim().is_empty() {
+                                    "project"
+                                } else {
+                                    form.name.trim()
+                                },
+                            ));
+                            ui.add(
+                                egui::TextEdit::singleline(&mut form.db_name)
+                                    .desired_width(210.0)
+                                    .hint_text(format!("default: {default_db_hint}")),
+                            );
+                            ui.end_row();
+                        } else {
+                            ui.label("");
+                            ui.small(
+                                "Uses PHP's built-in pdo_sqlite / sqlite3 extensions (no DB daemon).",
+                            );
+                            ui.end_row();
+                        }
                     });
 
                 if let Some(err) = &form.error {
@@ -729,10 +1080,74 @@ impl ProjectsPanel {
             self.submit_active_form(downloads, lifecycle, hosts, ipc_client);
         } else if should_cancel || !is_open {
             self.form = None;
+            self.pending_db_switch_warning = false;
         }
     }
 
-    /// Renders the removal confirmation dialog reassuring the user that disk files remain intact.
+    /// Renders a warning confirmation modal when editing an existing project changes its database
+    /// engine or version, explaining that Phlox does not automatically migrate database data.
+    fn render_db_switch_warning(
+        &mut self,
+        ctx: &egui::Context,
+        downloads: &mut RuntimeDownloadController,
+        lifecycle: &mut ProjectLifecycleController,
+        hosts: &mut HostsController,
+        ipc_client: Option<&IpcClient>,
+    ) {
+        if !self.pending_db_switch_warning {
+            return;
+        }
+
+        let Some(form) = self.form.as_ref() else {
+            self.pending_db_switch_warning = false;
+            return;
+        };
+
+        let old_label = form.original_db_label();
+        let new_label = form.selected_db_label();
+        let mut is_open = true;
+        let mut confirm_switch = false;
+        let mut cancel_switch = false;
+
+        egui::Window::new("Confirm Database Change")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .open(&mut is_open)
+            .show(ctx, |ui| {
+                ui.colored_label(
+                    egui::Color32::from_rgb(210, 153, 34),
+                    format!("Switching database from {old_label} -> {new_label}."),
+                );
+                ui.add_space(6.0);
+                ui.label(
+                    "Phlox does NOT automatically migrate database data between engines or versions.",
+                );
+                ui.small(
+                    "Existing data remains untouched in the previous database's data directory. Export and import manually if you need to transfer data.",
+                );
+                ui.add_space(10.0);
+
+                ui.horizontal(|ui| {
+                    if ui.button("Confirm & Save").clicked() {
+                        confirm_switch = true;
+                    }
+
+                    if ui.button("Cancel").clicked() {
+                        cancel_switch = true;
+                    }
+                });
+            });
+
+        if confirm_switch {
+            self.persist_active_form(downloads, lifecycle, hosts, ipc_client);
+        } else if cancel_switch || !is_open {
+            self.pending_db_switch_warning = false;
+        }
+    }
+
+    /// Renders the removal confirmation dialog reassuring the user that disk files remain intact
+    /// and preserving managed databases by default unless the user explicitly checks the drop box.
     fn render_remove_confirmation(
         &mut self,
         ctx: &egui::Context,
@@ -740,9 +1155,9 @@ impl ProjectsPanel {
         hosts: &mut HostsController,
         ipc_client: Option<&IpcClient>,
     ) {
-        let Some(project) = self.pending_remove.clone() else {
+        if self.pending_remove.is_none() {
             return;
-        };
+        }
 
         let mut is_open = true;
         let mut confirm_remove = false;
@@ -754,9 +1169,38 @@ impl ProjectsPanel {
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .open(&mut is_open)
             .show(ctx, |ui| {
-                ui.label(format!("Remove \"{}\" from Phlox?", project.name));
+                let Some(pending) = self.pending_remove.as_mut() else {
+                    return;
+                };
+
+                ui.label(format!("Remove \"{}\" from Phlox?", pending.project.name));
                 ui.add_space(4.0);
                 ui.small("Project files on disk will NOT be deleted.");
+
+                if let (Some(engine), Some(db_name)) = (
+                    pending.project.parsed_db_engine(),
+                    pending.project.effective_db_name(),
+                ) {
+                    ui.add_space(8.0);
+                    ui.small(format!(
+                        "By default, the {} database `{db_name}` is preserved.",
+                        engine.display_name()
+                    ));
+                    ui.checkbox(
+                        &mut pending.also_drop_database,
+                        format!("Also drop database ({db_name})"),
+                    );
+
+                    if pending.also_drop_database {
+                        ui.colored_label(
+                            egui::Color32::from_rgb(218, 54, 51),
+                            format!(
+                                "Warning: Dropping `{db_name}` permanently deletes its tables and data. Project files on disk will still NOT be deleted."
+                            ),
+                        );
+                    }
+                }
+
                 ui.add_space(10.0);
 
                 ui.horizontal(|ui| {
@@ -771,20 +1215,16 @@ impl ProjectsPanel {
             });
 
         if confirm_remove {
-            if lifecycle.is_running(project.id) {
-                if let Some(client) = ipc_client {
-                    let _ = client.stop_project(project.id);
-                }
+            if let Some(pending) = self.pending_remove.take() {
+                self.confirm_remove(pending, lifecycle, hosts, ipc_client);
             }
-
-            self.confirm_remove(project, hosts);
         } else if cancel_remove || !is_open {
             self.pending_remove = None;
         }
     }
 
-    /// Persists the currently active add/edit form into SQLite, queues PHP runtime download if
-    /// needed, refreshes `/etc/hosts` sync status, and reloads routes if a running project was edited.
+    /// Validates whether an edit changes the project's database engine or version (requiring
+    /// explicit confirmation) before persisting the active form.
     fn submit_active_form(
         &mut self,
         downloads: &mut RuntimeDownloadController,
@@ -792,6 +1232,29 @@ impl ProjectsPanel {
         hosts: &mut HostsController,
         ipc_client: Option<&IpcClient>,
     ) {
+        let Some(form) = self.form.as_ref() else {
+            return;
+        };
+
+        if form.has_db_engine_or_version_changed() && !self.pending_db_switch_warning {
+            self.pending_db_switch_warning = true;
+            return;
+        }
+
+        self.persist_active_form(downloads, lifecycle, hosts, ipc_client);
+    }
+
+    /// Persists the currently active add/edit form into SQLite, queues PHP and DB runtime downloads
+    /// if needed, refreshes `/etc/hosts` sync status, and reloads routes if a running project was edited.
+    fn persist_active_form(
+        &mut self,
+        downloads: &mut RuntimeDownloadController,
+        lifecycle: &mut ProjectLifecycleController,
+        hosts: &mut HostsController,
+        ipc_client: Option<&IpcClient>,
+    ) {
+        self.pending_db_switch_warning = false;
+
         let Some(form) = self.form.clone() else {
             return;
         };
@@ -802,6 +1265,13 @@ impl ProjectsPanel {
 
         let public_subfolder = normalize_optional_input(&form.public_subfolder);
         let root_path = PathBuf::from(form.root_path.trim());
+        let db_engine = form.db_engine.map(|engine| engine.as_str().to_string());
+        let db_version = form.normalized_db_version();
+        let db_name = if form.db_engine.is_some() {
+            normalize_optional_input(&form.db_name)
+        } else {
+            None
+        };
 
         let result: Result<Project, RegistryError> = match form.mode {
             FormMode::Add => {
@@ -818,29 +1288,25 @@ impl ProjectsPanel {
                     root_path,
                     public_subfolder,
                     php_version: form.php_version.clone(),
-                    db_engine: None,
-                    db_version: None,
-                    db_name: None,
+                    db_engine,
+                    db_version,
+                    db_name,
                 })
             }
-            FormMode::Edit { project_id } => {
-                let existing = self.projects.iter().find(|project| project.id == project_id);
-
-                registry.update_project(
-                    project_id,
-                    UpdateProject {
-                        name: form.name.clone(),
-                        domain: form.domain.clone(),
-                        protocol: form.protocol.clone(),
-                        root_path,
-                        public_subfolder,
-                        php_version: form.php_version.clone(),
-                        db_engine: existing.and_then(|project| project.db_engine.clone()),
-                        db_version: existing.and_then(|project| project.db_version.clone()),
-                        db_name: existing.and_then(|project| project.db_name.clone()),
-                    },
-                )
-            }
+            FormMode::Edit { project_id } => registry.update_project(
+                project_id,
+                UpdateProject {
+                    name: form.name.clone(),
+                    domain: form.domain.clone(),
+                    protocol: form.protocol.clone(),
+                    root_path,
+                    public_subfolder,
+                    php_version: form.php_version.clone(),
+                    db_engine,
+                    db_version,
+                    db_name,
+                },
+            ),
         };
 
         match result {
@@ -851,6 +1317,13 @@ impl ProjectsPanel {
                 };
 
                 downloads.ensure_installed(RuntimeKind::Php, &saved.php_version);
+
+                if let (Some(engine), Some(version)) =
+                    (saved.parsed_db_engine(), saved.db_version.as_deref())
+                {
+                    downloads.ensure_installed(engine.runtime_kind(), version);
+                }
+
                 self.form = None;
                 self.reload();
                 hosts.refresh(&self.projects);
@@ -926,8 +1399,48 @@ impl ProjectsPanel {
         }
     }
 
-    /// Removes `project` from SQLite without deleting any files on disk and reloads the list.
-    fn confirm_remove(&mut self, project: Project, hosts: &mut HostsController) {
+    /// Removes `pending.project` from SQLite without deleting any files on disk.
+    ///
+    /// Stops the project if running, and drops its managed database via `phloxd` ONLY when
+    /// `pending.also_drop_database` is explicitly `true`.
+    fn confirm_remove(
+        &mut self,
+        pending: PendingRemoveState,
+        lifecycle: &ProjectLifecycleController,
+        hosts: &mut HostsController,
+        ipc_client: Option<&IpcClient>,
+    ) {
+        let project = pending.project;
+
+        if lifecycle.is_running(project.id) {
+            if let Some(client) = ipc_client {
+                let _ = client.stop_project(project.id);
+            }
+        }
+
+        let mut db_note: Option<String> = None;
+
+        if project.parsed_db_engine().is_some() {
+            if pending.also_drop_database {
+                if let Some(client) = ipc_client {
+                    match client.drop_project_database(project.id) {
+                        Ok(status) => {
+                            db_note = Some(status.message);
+                        }
+                        Err(err) => {
+                            db_note = Some(format!("Warning: failed to drop database: {err}"));
+                        }
+                    }
+                } else {
+                    db_note = Some(
+                        "Warning: phloxd is offline, so the database was not dropped.".to_string(),
+                    );
+                }
+            } else if let Some(db_name) = project.effective_db_name() {
+                db_note = Some(format!("Database `{db_name}` was preserved."));
+            }
+        }
+
         let Some(registry) = &self.registry else {
             self.pending_remove = None;
             return;
@@ -936,8 +1449,12 @@ impl ProjectsPanel {
         match registry.remove_project(project.id) {
             Ok(_) => {
                 self.pending_remove = None;
+                let suffix = match db_note {
+                    Some(note) => format!(" {note}"),
+                    None => String::new(),
+                };
                 self.banner_message = Some(format!(
-                    "Removed \"{}\" from Phlox (files on disk were left untouched).",
+                    "Removed \"{}\" from Phlox (files on disk were left untouched).{suffix}",
                     project.name
                 ));
                 self.reload();
@@ -949,6 +1466,42 @@ impl ProjectsPanel {
             }
         }
     }
+}
+
+/// Resolves or allocates persisted TCP ports for every managed `(engine, version)` pair used by
+/// `projects` so the UI always displays stable ports matching `phloxd`.
+fn load_or_allocate_project_db_ports(
+    registry: &ProjectRegistry,
+    projects: &[Project],
+) -> BTreeMap<(String, String), u16> {
+    let mut ports = BTreeMap::new();
+
+    for project in projects {
+        let Some(engine) = project.parsed_db_engine() else {
+            continue;
+        };
+
+        let Some(version) = project
+            .db_version
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        else {
+            continue;
+        };
+
+        let key = (engine.as_str().to_string(), version.to_string());
+
+        if ports.contains_key(&key) {
+            continue;
+        }
+
+        if let Ok(port) = registry.get_or_allocate_db_port(engine.as_str(), version) {
+            ports.insert(key, port);
+        }
+    }
+
+    ports
 }
 
 /// Converts a trimmed text input into `None` when empty or `Some(trimmed)` otherwise.
@@ -1071,13 +1624,227 @@ mod tests {
         panel.form = None;
 
         // Remove via confirmation handler.
-        let to_remove = panel.projects[0].clone();
-        panel.confirm_remove(to_remove, &mut hosts);
+        let to_remove = PendingRemoveState::new(panel.projects[0].clone());
+        panel.confirm_remove(to_remove, &lifecycle, &mut hosts, None);
 
         assert!(panel.projects.is_empty());
         assert!(sentinel.is_file());
 
         let _ = fs::remove_dir_all(&project_dir);
         let _ = fs::remove_dir_all(&second_dir);
+    }
+
+    #[test]
+    fn form_selects_db_engine_version_resolves_connection_details_and_gates_db_switch() {
+        let project_dir = create_temp_project("crm", Some("public"));
+        let temp_hosts = project_dir.join("hosts.test");
+        let registry = ProjectRegistry::open_in_memory().expect("open in-memory registry");
+        let mut panel = ProjectsPanel::from_registry(registry);
+        panel.phlox_dir = Some(PathBuf::from("/tmp/phlox-test-dir"));
+
+        let mut downloads = RuntimeDownloadController::with_error("test offline".to_string());
+        let mut lifecycle = ProjectLifecycleController::new();
+        let mut hosts = HostsController::with_hosts_path(
+            temp_hosts,
+            phlox_core::SetupPlatform::MacOs,
+            panel.projects(),
+        );
+
+        let php_ver = panel.available_php_versions[0].clone();
+        let mysql_versions = panel.available_db_versions(DbEngine::Mysql).to_vec();
+        let pg_versions = panel.available_db_versions(DbEngine::Postgresql).to_vec();
+        assert!(!mysql_versions.is_empty());
+        assert!(!pg_versions.is_empty());
+
+        // 1. Add project with MySQL selected from catalog versions.
+        let mut add_form = ProjectFormState::new_add(php_ver);
+        add_form.apply_selected_folder(&project_dir);
+        add_form.select_db_engine(Some(DbEngine::Mysql), &mysql_versions);
+        assert_eq!(add_form.db_engine, Some(DbEngine::Mysql));
+        assert_eq!(add_form.db_version, mysql_versions[0]);
+        assert!(!add_form.has_db_engine_or_version_changed());
+
+        panel.form = Some(add_form);
+        panel.submit_active_form(&mut downloads, &mut lifecycle, &mut hosts, None);
+
+        assert!(panel.form.is_none());
+        assert!(!panel.pending_db_switch_warning);
+        assert_eq!(panel.projects.len(), 1);
+        assert_eq!(panel.projects[0].parsed_db_engine(), Some(DbEngine::Mysql));
+        assert_eq!(
+            panel.projects[0].db_version.as_deref(),
+            Some(mysql_versions[0].as_str())
+        );
+
+        // Connection details resolve with persisted non-3306 port and socket path.
+        let conn = panel
+            .project_db_connection_details(&panel.projects[0])
+            .expect("mysql connection details");
+        assert_eq!(conn.engine, DbEngine::Mysql);
+        assert_ne!(conn.port, 3306);
+        assert_eq!(conn.username, "root");
+        assert!(conn.socket_display().ends_with(".sock"));
+
+        // 2. Edit project and switch MySQL -> PostgreSQL: must gate behind switch warning dialog.
+        let mut edit_form = ProjectFormState::from_project(&panel.projects[0]);
+        assert!(!edit_form.has_db_engine_or_version_changed());
+        edit_form.select_db_engine(Some(DbEngine::Postgresql), &pg_versions);
+        assert!(edit_form.has_db_engine_or_version_changed());
+
+        panel.form = Some(edit_form);
+        panel.submit_active_form(&mut downloads, &mut lifecycle, &mut hosts, None);
+
+        // First submit opens warning modal and does NOT overwrite DB config yet.
+        assert!(panel.pending_db_switch_warning);
+        assert!(panel.form.is_some());
+        assert_eq!(panel.projects[0].parsed_db_engine(), Some(DbEngine::Mysql));
+
+        // Explicit confirmation persists PostgreSQL and resolves PostgreSQL connection details.
+        panel.persist_active_form(&mut downloads, &mut lifecycle, &mut hosts, None);
+        assert!(!panel.pending_db_switch_warning);
+        assert!(panel.form.is_none());
+        assert_eq!(
+            panel.projects[0].parsed_db_engine(),
+            Some(DbEngine::Postgresql)
+        );
+        assert_eq!(
+            panel.projects[0].db_version.as_deref(),
+            Some(pg_versions[0].as_str())
+        );
+
+        let pg_conn = panel
+            .project_db_connection_details(&panel.projects[0])
+            .expect("postgres connection details");
+        assert_eq!(pg_conn.engine, DbEngine::Postgresql);
+        assert_ne!(pg_conn.port, 5432);
+        assert_eq!(pg_conn.username, "postgres");
+
+        // 3. Edit project without changing DB engine/version: saves immediately with no warning.
+        let mut rename_form = ProjectFormState::from_project(&panel.projects[0]);
+        rename_form.name = "CRM Renamed".to_string();
+        assert!(!rename_form.has_db_engine_or_version_changed());
+        panel.form = Some(rename_form);
+        panel.submit_active_form(&mut downloads, &mut lifecycle, &mut hosts, None);
+
+        assert!(!panel.pending_db_switch_warning);
+        assert!(panel.form.is_none());
+        assert_eq!(panel.projects[0].name, "CRM Renamed");
+
+        let _ = fs::remove_dir_all(&project_dir);
+    }
+
+    #[test]
+    fn remove_preserves_db_by_default_and_drops_only_when_checkbox_checked() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::UnixListener;
+        use std::sync::{Arc, Mutex};
+        use std::thread;
+
+        let dir_a = create_temp_project("preserve-db", None);
+        let dir_b = create_temp_project("drop-db", None);
+        let sentinel_a = dir_a.join("index.php");
+        let sentinel_b = dir_b.join("index.php");
+        fs::write(&sentinel_a, "<?php echo 'a';").expect("write sentinel a");
+        fs::write(&sentinel_b, "<?php echo 'b';").expect("write sentinel b");
+
+        let sock_path = PathBuf::from("/tmp").join(format!(
+            "phx-ui-ipc-{}-{}.sock",
+            std::process::id(),
+            TEST_DIR_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_file(&sock_path);
+        let listener = UnixListener::bind(&sock_path).expect("bind mock ipc socket");
+        let received_lines: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorded_clone = Arc::clone(&received_lines);
+
+        let server_handle = thread::spawn(move || {
+            // Expect exactly one IPC request (from the checked drop removal).
+            if let Ok((stream, _)) = listener.accept() {
+                let mut writer = stream.try_clone().expect("clone stream");
+                let mut reader = BufReader::new(stream);
+                let mut line = String::new();
+                let _ = reader.read_line(&mut line);
+
+                recorded_clone.lock().expect("lock").push(line.trim().to_string());
+
+                let payload = "{\"status\":\"database_dropped\",\"project_id\":2,\"engine\":\"mysql\",\"version\":\"8.4.13.1\",\"db_name\":\"drop_db\",\"dropped\":true,\"message\":\"Dropped MySQL database `drop_db`.\"}\n";
+                let _ = writer.write_all(payload.as_bytes());
+                let _ = writer.flush();
+            }
+        });
+
+        let registry = ProjectRegistry::open_in_memory().expect("open in-memory registry");
+        let php_ver = registry.available_php_versions()[0].clone();
+        let mysql_ver = registry.available_mysql_versions()[0].clone();
+
+        let proj_a = registry
+            .add_project(NewProject {
+                name: Some("Preserve DB".to_string()),
+                domain: None,
+                protocol: None,
+                root_path: dir_a.clone(),
+                public_subfolder: None,
+                php_version: php_ver.clone(),
+                db_engine: Some("mysql".to_string()),
+                db_version: Some(mysql_ver.clone()),
+                db_name: Some("preserve_db".to_string()),
+            })
+            .expect("add proj a");
+        let proj_b = registry
+            .add_project(NewProject {
+                name: Some("Drop DB".to_string()),
+                domain: None,
+                protocol: None,
+                root_path: dir_b.clone(),
+                public_subfolder: None,
+                php_version: php_ver,
+                db_engine: Some("mysql".to_string()),
+                db_version: Some(mysql_ver),
+                db_name: Some("drop_db".to_string()),
+            })
+            .expect("add proj b");
+
+        let mut panel = ProjectsPanel::from_registry(registry);
+        let lifecycle = ProjectLifecycleController::new();
+        let mut hosts = HostsController::with_hosts_path(
+            dir_a.join("hosts.test"),
+            phlox_core::SetupPlatform::MacOs,
+            panel.projects(),
+        );
+        let ipc_client = IpcClient::new(sock_path.clone());
+
+        // 1. Default removal leaves `also_drop_database == false` and sends ZERO drop IPC calls.
+        let default_remove = PendingRemoveState::new(proj_a);
+        assert!(!default_remove.also_drop_database);
+        panel.confirm_remove(default_remove, &lifecycle, &mut hosts, Some(&ipc_client));
+
+        assert!(received_lines.lock().expect("lock").is_empty());
+        assert!(panel
+            .banner_message
+            .as_deref()
+            .is_some_and(|msg| msg.contains("preserved")));
+        assert!(sentinel_a.is_file());
+
+        // 2. Checked removal triggers DropProjectDatabase IPC while still preserving files on disk.
+        let mut checked_remove = PendingRemoveState::new(proj_b.clone());
+        checked_remove.also_drop_database = true;
+        panel.confirm_remove(checked_remove, &lifecycle, &mut hosts, Some(&ipc_client));
+
+        server_handle.join().expect("join mock ipc server");
+
+        let recorded = received_lines.lock().expect("lock");
+        assert_eq!(recorded.len(), 1);
+        assert!(recorded[0].contains("\"method\":\"drop_project_database\""));
+        assert!(recorded[0].contains(&format!("\"project_id\":{}", proj_b.id)));
+        assert!(panel
+            .banner_message
+            .as_deref()
+            .is_some_and(|msg| msg.contains("Dropped MySQL database")));
+        assert!(sentinel_b.is_file());
+        assert!(panel.projects.is_empty());
+
+        let _ = fs::remove_file(&sock_path);
+        let _ = fs::remove_dir_all(&dir_a);
+        let _ = fs::remove_dir_all(&dir_b);
     }
 }

@@ -48,6 +48,13 @@ pub enum IpcRequest {
         /// PHP version string (e.g. `"8.4.23"`) whose shared `php-fpm` pool should reload.
         php_version: String,
     },
+    /// Explicitly drops the managed database owned by `project_id` (`DROP DATABASE IF EXISTS`).
+    ///
+    /// Never deletes project files on disk and is only invoked when the user explicitly opts in.
+    DropProjectDatabase {
+        /// SQLite primary key of the project whose managed database should be dropped.
+        project_id: i64,
+    },
 }
 
 /// Live execution state of a registered Phlox project.
@@ -82,6 +89,23 @@ pub struct PhpReloadStatus {
     pub php_version: String,
     /// `true` if a running `php-fpm` master was reloaded; `false` if none was active.
     pub reloaded: bool,
+    /// Human-readable summary suitable for UI feedback.
+    pub message: String,
+}
+
+/// Result returned by `phloxd` after handling [`IpcRequest::DropProjectDatabase`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DropDatabaseStatus {
+    /// SQLite primary key of the project whose database drop was requested.
+    pub project_id: i64,
+    /// Canonical lowercase database engine identifier, if the project used a managed database.
+    pub engine: Option<String>,
+    /// Database version string, if the project used a managed database.
+    pub version: Option<String>,
+    /// Database identifier targeted by `DROP DATABASE IF EXISTS`, if applicable.
+    pub db_name: Option<String>,
+    /// `true` if `DROP DATABASE IF EXISTS` was executed against the managed database instance.
+    pub dropped: bool,
     /// Human-readable summary suitable for UI feedback.
     pub message: String,
 }
@@ -136,6 +160,8 @@ pub enum IpcResponse {
     },
     /// Response to [`IpcRequest::ReloadPhp`].
     PhpReloaded(PhpReloadStatus),
+    /// Response to [`IpcRequest::DropProjectDatabase`].
+    DatabaseDropped(DropDatabaseStatus),
     /// Acknowledgement for [`IpcRequest::Shutdown`].
     ShuttingDown,
     /// Error response for malformed or failed requests.
@@ -363,6 +389,25 @@ impl IpcClient {
             }),
         }
     }
+
+    /// Sends [`IpcRequest::DropProjectDatabase`] to explicitly drop the managed database of `project_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IpcError`] if communication fails or `phloxd` reports a database drop failure.
+    pub fn drop_project_database(&self, project_id: i64) -> Result<DropDatabaseStatus, IpcError> {
+        match self.send_with_timeout(
+            &IpcRequest::DropProjectDatabase { project_id },
+            LIFECYCLE_IPC_TIMEOUT,
+        )? {
+            IpcResponse::DatabaseDropped(status) => Ok(status),
+            IpcResponse::Error { message } => Err(IpcError::Remote(message)),
+            other => Err(IpcError::UnexpectedResponse {
+                expected: "database_dropped",
+                actual: format!("{other:?}"),
+            }),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -382,6 +427,7 @@ mod tests {
             IpcRequest::ReloadPhp {
                 php_version: "8.4.23".to_string(),
             },
+            IpcRequest::DropProjectDatabase { project_id: 7 },
         ];
 
         for request in requests {
@@ -426,6 +472,14 @@ mod tests {
                 php_version: "8.4.23".to_string(),
                 reloaded: true,
                 message: "Reloaded PHP 8.4.23 (php-fpm).".to_string(),
+            }),
+            IpcResponse::DatabaseDropped(DropDatabaseStatus {
+                project_id: 7,
+                engine: Some("mysql".to_string()),
+                version: Some("8.4.13.1".to_string()),
+                db_name: Some("my_app".to_string()),
+                dropped: true,
+                message: "Dropped MySQL database `my_app`.".to_string(),
             }),
             IpcResponse::ShuttingDown,
             IpcResponse::Error {

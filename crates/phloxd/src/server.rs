@@ -369,6 +369,14 @@ impl DaemonServer {
                     },
                 }
             }),
+            IpcRequest::DropProjectDatabase { project_id } => self.with_supervisor(|supervisor| {
+                match supervisor.drop_project_database(project_id) {
+                    Ok(status) => IpcResponse::DatabaseDropped(status),
+                    Err(err) => IpcResponse::Error {
+                        message: err.to_string(),
+                    },
+                }
+            }),
             IpcRequest::Shutdown => {
                 self.shutdown_services();
                 shutdown_flag.store(true, Ordering::SeqCst);

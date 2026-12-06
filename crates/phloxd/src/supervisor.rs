@@ -13,9 +13,9 @@ use phlox_core::{
     build_caddy_bootstrap_config_with_storage, build_caddy_config, check_caddy_ports,
     current_target, ensure_php_ini, httpd_pid_path, php_fpm_pid_path, php_fpm_socket_path,
     project_url, render_httpd_conf, render_php_fpm_conf, runtime_install_dir, ApacheHttpdConfig,
-    ApacheVhostConfig, CaddyConfig, CaddyRouteConfig, CoreError, DbEngine, PhpFpmConfig,
-    PhpReloadStatus, PortCheckOptions, PortConflict, Project, ProjectRegistry, ProjectRunState,
-    ProjectRuntimeState, RegistryError, RuntimeCatalog, RuntimeKind,
+    ApacheVhostConfig, CaddyConfig, CaddyRouteConfig, CoreError, DbEngine, DropDatabaseStatus,
+    PhpFpmConfig, PhpReloadStatus, PortCheckOptions, PortConflict, Project, ProjectRegistry,
+    ProjectRunState, ProjectRuntimeState, RegistryError, RuntimeCatalog, RuntimeKind,
 };
 use thiserror::Error;
 
@@ -412,6 +412,108 @@ impl ProcessSupervisor {
             php_version: version.to_string(),
             reloaded: true,
             message: format!("Restarted PHP {version} (php-fpm) to apply php.ini changes."),
+        })
+    }
+
+    /// Explicitly drops the managed database belonging to `project_id` (`DROP DATABASE IF EXISTS`).
+    ///
+    /// Never deletes project files on disk. If the project uses `None / SQLite`, returns
+    /// `dropped: false` without starting any database daemon. If the managed database instance is
+    /// stopped but initialized on disk, starts it temporarily to execute `DROP DATABASE IF EXISTS`
+    /// and immediately prunes it afterward if no active project needs it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SupervisorError`] if the project does not exist, port allocation fails, the
+    /// database runtime is missing, or executing `DROP DATABASE IF EXISTS` fails.
+    pub fn drop_project_database(
+        &mut self,
+        project_id: i64,
+    ) -> Result<DropDatabaseStatus, SupervisorError> {
+        let project = self.load_project(project_id)?;
+
+        let Some(engine) = project.parsed_db_engine() else {
+            return Ok(DropDatabaseStatus {
+                project_id,
+                engine: None,
+                version: None,
+                db_name: None,
+                dropped: false,
+                message: format!(
+                    "Project \"{}\" does not use a managed database.",
+                    project.name
+                ),
+            });
+        };
+
+        let Some(version) = project
+            .db_version
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_string)
+        else {
+            return Err(SupervisorError::Registry(RegistryError::MissingDbVersion(
+                engine.as_str().to_string(),
+            )));
+        };
+
+        let Some(db_name) = project.effective_db_name() else {
+            return Ok(DropDatabaseStatus {
+                project_id,
+                engine: Some(engine.as_str().to_string()),
+                version: Some(version),
+                db_name: None,
+                dropped: false,
+                message: format!(
+                    "Project \"{}\" has no managed database name to drop.",
+                    project.name
+                ),
+            });
+        };
+
+        self.ensure_state_dirs()?;
+
+        let registry = ProjectRegistry::open(&self.config.db_path)?;
+        let port = registry.get_or_allocate_db_port(engine.as_str(), &version)?;
+
+        let drop_result = match engine {
+            DbEngine::Mysql | DbEngine::Mariadb => {
+                let result = self
+                    .mysql
+                    .drop_database(&self.config, engine, &version, port, &db_name);
+                self.mysql.prune_unused(&self.active_projects);
+                result
+            }
+            DbEngine::Postgresql => {
+                let result = self
+                    .postgres
+                    .drop_database(&self.config, &version, port, &db_name);
+                self.postgres.prune_unused(&self.active_projects);
+                result
+            }
+        };
+
+        let dropped = drop_result?;
+        let message = if dropped {
+            format!(
+                "Dropped {} {version} database `{db_name}`.",
+                engine.display_name()
+            )
+        } else {
+            format!(
+                "{} {version} data directory was not initialized; no database `{db_name}` to drop.",
+                engine.display_name()
+            )
+        };
+
+        Ok(DropDatabaseStatus {
+            project_id,
+            engine: Some(engine.as_str().to_string()),
+            version: Some(version),
+            db_name: Some(db_name),
+            dropped,
+            message,
         })
     }
 
