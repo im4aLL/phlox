@@ -7,7 +7,7 @@
         ["Resolver", "127.0.0.1:53535"],
         ["Domains", "https://<project>.test"],
         ["Hosts sync", "Automatic per project"],
-        ["Health check", "Doctor DNS check"]
+        ["Control", "Settings & Doctor checks"]
       ]
     },
     proxy: {
@@ -22,32 +22,32 @@
     },
     daemon: {
       title: "phloxd Supervisor",
-      summary: "Background daemon supervising isolated PHP-FPM, Apache httpd, and Caddy processes with automatic crash recovery.",
+      summary: "Background daemon supervising isolated PHP-FPM, Apache httpd, and Caddy processes with automatic crash recovery and live RSS memory reporting.",
       specs: [
         ["Process", "phloxd (native OS)"],
         ["Control", "Local IPC socket"],
-        ["Manages", "PHP-FPM, Caddy, Apache"],
+        ["Telemetry", "Live app & project RSS"],
         ["Logs", "~/.phlox/logs/services/"]
       ]
     },
     php: {
       title: "Isolated PHP-FPM",
-      summary: "Each project pins any PHP version from 5.x to 8.x or a custom PHP build URL, with shared php.ini editing.",
+      summary: "Each project pins any PHP version from 5.x to 8.x, imports local archives or binaries, or uses a custom PHP build URL with shared php.ini editing.",
       specs: [
-        ["Versions", "PHP 5.x to 8.x"],
-        ["Custom", "Custom PHP URL support"],
+        ["Versions", "PHP 5.x to 8.x (legacy ready)"],
+        ["Custom", "Local import + custom URL"],
         ["Config", "Shared php.ini editor"],
         ["Runtime", "Native OS binary"]
       ]
     },
     db: {
       title: "Database Engines",
-      summary: "Optional per-project SQLite, MySQL, MariaDB, and PostgreSQL with isolated data directories and web UI shortcuts.",
+      summary: "Optional per-project SQLite, MySQL, MariaDB, and PostgreSQL with isolated data directories, configurable TCP ports, and web UI shortcuts.",
       specs: [
         ["Engines", "SQLite, MySQL, MariaDB, PG"],
+        ["Ports", "Configurable (3306 default)"],
         ["Storage", "Isolated data directories"],
-        ["Web UI", "phpMyAdmin, Adminer"],
-        ["Access", "Per-project connection details"]
+        ["Web UI", "phpMyAdmin, Adminer"]
       ]
     },
     shim: {
@@ -104,7 +104,7 @@
   const tabs = Array.from(document.querySelectorAll('[role="tab"]'));
   const panels = Array.from(document.querySelectorAll('[role="tabpanel"]'));
 
-  function selectTab(targetTab, focusTab = false) {
+  function selectTab(targetTab, focusTab = false, scrollTab = false) {
     const controlsId = targetTab.getAttribute("aria-controls");
     for (const tab of tabs) {
       const selected = tab === targetTab;
@@ -112,29 +112,35 @@
       tab.tabIndex = selected ? 0 : -1;
     }
     for (const panel of panels) {
-      panel.hidden = panel.id !== controlsId;
+      const active = panel.id === controlsId;
+      panel.hidden = !active;
+      if (active) panel.tabIndex = 0;
+      else panel.removeAttribute("tabindex");
+    }
+    if (scrollTab) {
+      targetTab.scrollIntoView({ block: "nearest", inline: "nearest" });
     }
     if (focusTab) targetTab.focus();
   }
 
   if (tabs.length > 0 && panels.length > 0) {
-    selectTab(tabs[0], false);
+    selectTab(tabs[0], false, false);
     for (const tab of tabs) {
-      tab.addEventListener("click", () => selectTab(tab, false));
+      tab.addEventListener("click", () => selectTab(tab, false, true));
       tab.addEventListener("keydown", (event) => {
         const index = tabs.indexOf(tab);
         if (event.key === "ArrowRight" || event.key === "ArrowDown") {
           event.preventDefault();
-          selectTab(tabs[(index + 1) % tabs.length], true);
+          selectTab(tabs[(index + 1) % tabs.length], true, true);
         } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
           event.preventDefault();
-          selectTab(tabs[(index - 1 + tabs.length) % tabs.length], true);
+          selectTab(tabs[(index - 1 + tabs.length) % tabs.length], true, true);
         } else if (event.key === "Home") {
           event.preventDefault();
-          selectTab(tabs[0], true);
+          selectTab(tabs[0], true, true);
         } else if (event.key === "End") {
           event.preventDefault();
-          selectTab(tabs[tabs.length - 1], true);
+          selectTab(tabs[tabs.length - 1], true, true);
         }
       });
     }

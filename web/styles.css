@@ -687,6 +687,7 @@
   }
 
   .tour-tab {
+    flex: none;
     width: auto;
     min-height: 48px;
     border-bottom: 2px solid transparent;

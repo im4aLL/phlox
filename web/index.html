@@ -51,7 +51,7 @@
             src="./screenshots/projects.png"
             width="2464"
             height="1664"
-            alt="Phlox desktop app showing the Projects screen with php-phlox on PHP 8.5.8, MySQL 8.4.13.1, wildcard .test DNS, and trusted local HTTPS"
+            alt="Phlox v1.3.0 desktop app showing the Projects screen with project groups, manual sorting, Stop All, live RAM stats, PHP 8.5.8, MySQL 8.4.13.1, wildcard .test DNS, and trusted local HTTPS"
             fetchpriority="high"
           >
         </figure>
@@ -108,7 +108,7 @@
               <span>Shared container volumes and manual port mapping per client.</span>
             </div>
             <div class="diff-cell diff-cell--after">
-              <span>Isolated SQLite, MySQL, MariaDB, or PostgreSQL with web UI.</span>
+              <span>Isolated SQLite, MySQL, MariaDB, or PostgreSQL with configurable TCP ports and web UI.</span>
             </div>
           </div>
         </div>
@@ -165,7 +165,7 @@
 
           <aside class="arch-inspector" aria-live="polite">
             <h3 id="inspector-title">phloxd Supervisor</h3>
-            <p id="inspector-summary">Background daemon supervising isolated PHP-FPM, Apache httpd, and Caddy processes with automatic crash recovery.</p>
+            <p id="inspector-summary">Background daemon supervising isolated PHP-FPM, Apache httpd, and Caddy processes with automatic crash recovery and live RSS memory reporting.</p>
             <dl class="spec-dl" id="inspector-specs">
               <div class="spec-item">
                 <dt>Process</dt>
@@ -176,8 +176,8 @@
                 <dd class="measured">Local IPC socket</dd>
               </div>
               <div class="spec-item">
-                <dt>Manages</dt>
-                <dd class="measured">PHP-FPM, Caddy, Apache</dd>
+                <dt>Telemetry</dt>
+                <dd class="measured">Live app &amp; project RSS</dd>
               </div>
               <div class="spec-item">
                 <dt>Logs</dt>
@@ -192,19 +192,19 @@
     <section class="section section--screens" id="screens" aria-labelledby="screens-heading">
       <div class="container">
         <div class="section-head">
-          <h2 id="screens-heading">Four views across every machine.</h2>
-          <p class="lead">Manage sites, switch PHP versions, read live logs, and diagnose local trust in one desktop app.</p>
+          <h2 id="screens-heading">Five views across every machine.</h2>
+          <p class="lead">Organize sites with groups and sorting, manage PHP runtimes, inspect live logs, run diagnostics, and configure ports and trust in one desktop app.</p>
         </div>
 
         <div class="tour-layout">
           <div class="tour-rail" role="tablist" aria-label="Phlox desktop views" aria-orientation="vertical">
             <button class="tour-tab" type="button" role="tab" id="tab-projects" aria-controls="panel-projects" aria-selected="true">
               <span class="tour-tab-title">Projects</span>
-              <span class="tour-tab-note">Start sites, HTTPS trust, phpMyAdmin</span>
+              <span class="tour-tab-note">Groups, pinning, sorting, live RAM, Stop All</span>
             </button>
             <button class="tour-tab" type="button" role="tab" id="tab-runtimes" aria-controls="panel-runtimes" aria-selected="false" tabindex="-1">
               <span class="tour-tab-title">Runtimes</span>
-              <span class="tour-tab-note">PHP 5.x to 8.x, custom URLs, php.ini</span>
+              <span class="tour-tab-note">PHP 5.x to 8.x, local import, custom URLs</span>
             </button>
             <button class="tour-tab" type="button" role="tab" id="tab-logs" aria-controls="panel-logs" aria-selected="false" tabindex="-1">
               <span class="tour-tab-title">Logs</span>
@@ -214,30 +214,34 @@
               <span class="tour-tab-title">Doctor</span>
               <span class="tour-tab-note">Ports, DNS, CA trust, and PATH shims</span>
             </button>
+            <button class="tour-tab" type="button" role="tab" id="tab-settings" aria-controls="panel-settings" aria-selected="false" tabindex="-1">
+              <span class="tour-tab-title">Settings</span>
+              <span class="tour-tab-note">Database ports, wildcard DNS, and CA trust</span>
+            </button>
           </div>
 
           <div class="tour-panels">
-            <div class="tour-panel" role="tabpanel" id="panel-projects" aria-labelledby="tab-projects">
+            <div class="tour-panel" role="tabpanel" id="panel-projects" aria-labelledby="tab-projects" tabindex="0">
               <figure class="screen-frame" data-kind="product">
-                <img src="./screenshots/projects.png" width="2464" height="1664" alt="Phlox Projects screen listing php-phlox with Start, phpMyAdmin, and Adminer controls" loading="lazy">
+                <img src="./screenshots/projects.png" width="2464" height="1664" alt="Phlox Projects screen showing project groups, search and manual sorting, Stop All, live memory usage, and per-site phpMyAdmin and Adminer controls" loading="lazy">
               </figure>
               <div class="tour-caption">
-                <p>Start isolated sites, check DNS and CA trust, and open phpMyAdmin or Adminer.</p>
-                <span class="measured">https://php-phlox.test, PHP 8.5.8</span>
+                <p>Organize sites into groups, pin and reorder projects, monitor live RSS memory usage, and stop all running sites in one click.</p>
+                <span class="measured">Groups, Pin &amp; Sort, Live RSS</span>
               </div>
             </div>
 
-            <div class="tour-panel" role="tabpanel" id="panel-runtimes" aria-labelledby="tab-runtimes">
+            <div class="tour-panel" role="tabpanel" id="panel-runtimes" aria-labelledby="tab-runtimes" hidden>
               <figure class="screen-frame" data-kind="product">
-                <img src="./screenshots/runtimes.png" width="2464" height="1664" alt="Phlox Runtimes screen showing installed PHP runtimes alongside available versions and custom PHP URL support" loading="lazy">
+                <img src="./screenshots/runtimes.png" width="2464" height="1664" alt="Phlox Runtimes screen showing installed PHP runtimes alongside available versions, local import, and custom PHP URL support" loading="lazy">
               </figure>
               <div class="tour-caption">
-                <p>Install PHP 5.x to 8.x, add custom PHP URLs, edit php.ini, and inspect disk usage.</p>
-                <span class="measured">7 installed, 1.15 GB, macos-aarch64</span>
+                <p>Install PHP 5.x to 8.x, import local archives or binaries, add custom PHP URLs, edit php.ini, and inspect disk usage.</p>
+                <span class="measured">PHP 5.x - 8.x, Local Import, php.ini</span>
               </div>
             </div>
 
-            <div class="tour-panel" role="tabpanel" id="panel-logs" aria-labelledby="tab-logs">
+            <div class="tour-panel" role="tabpanel" id="panel-logs" aria-labelledby="tab-logs" hidden>
               <figure class="screen-frame" data-kind="product">
                 <img src="./screenshots/logs.png" width="2464" height="1664" alt="Phlox Logs screen inspecting structured Caddy reverse proxy logs with auto-refresh and copy controls" loading="lazy">
               </figure>
@@ -247,13 +251,23 @@
               </div>
             </div>
 
-            <div class="tour-panel" role="tabpanel" id="panel-doctor" aria-labelledby="tab-doctor">
+            <div class="tour-panel" role="tabpanel" id="panel-doctor" aria-labelledby="tab-doctor" hidden>
               <figure class="screen-frame" data-kind="product">
                 <img src="./screenshots/doctor.png" width="2464" height="1664" alt="Phlox Doctor screen reporting port availability, wildcard DNS, local CA trust, and PATH shim checks" loading="lazy">
               </figure>
               <div class="tour-caption">
                 <p>Check ports, wildcard DNS, OS and Firefox CA trust, PATH shims, and daemon health.</p>
                 <span class="measured">Ports 80, 443, 2019</span>
+              </div>
+            </div>
+
+            <div class="tour-panel" role="tabpanel" id="panel-settings" aria-labelledby="tab-settings" hidden>
+              <figure class="screen-frame" data-kind="product">
+                <img src="./screenshots/settings.png" width="2464" height="1664" alt="Phlox Settings screen configuring managed MySQL TCP ports with default 3306 preference alongside wildcard .test DNS and local HTTPS CA trust" loading="lazy">
+              </figure>
+              <div class="tour-caption">
+                <p>Configure managed database TCP ports (defaulting to 3306 when free), wildcard *.test DNS, and local HTTPS CA trust.</p>
+                <span class="measured">Default 3306, *.test DNS, Local CA</span>
               </div>
             </div>
           </div>
@@ -299,14 +313,14 @@
             <tr>
               <td data-label="Component" class="spec-table-name">PHP runtimes</td>
               <td data-label="Targets & versions" class="measured">5.x - 8.x</td>
-              <td data-label="Format" class="measured">PHP-FPM + custom URL</td>
-              <td data-label="Details">Per-project version pinning and shared php.ini editor</td>
+              <td data-label="Format" class="measured">PHP-FPM, local import, URL</td>
+              <td data-label="Details">Legacy 5.x/7.x builds, per-project pinning, and shared php.ini editor</td>
             </tr>
             <tr>
               <td data-label="Component" class="spec-table-name">Databases</td>
               <td data-label="Targets & versions" class="measured">SQLite, MySQL, MariaDB, PG</td>
-              <td data-label="Format" class="measured">Isolated data dirs</td>
-              <td data-label="Details">Connection details, phpMyAdmin and Adminer</td>
+              <td data-label="Format" class="measured">Isolated dirs + TCP ports</td>
+              <td data-label="Details">Configurable ports (3306 default), connection details, phpMyAdmin and Adminer</td>
             </tr>
             <tr>
               <td data-label="Component" class="spec-table-name">CLI shims</td>
