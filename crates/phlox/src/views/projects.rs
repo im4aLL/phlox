@@ -12,6 +12,7 @@ use gpui_kit::component::{
     },
     h_flex,
     link::Link,
+    menu::{DropdownMenu as _, PopupMenuItem},
     progress::Progress,
     scroll::ScrollableElement as _,
     separator::Separator,
@@ -20,14 +21,21 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use phlox_core::{requires_hosts_fallback, DownloadPhase, Project, RuntimeKind, PROTOCOL_HTTPS};
+use phlox_core::{
+    requires_hosts_fallback, DownloadPhase, Project, ProjectListFilter, RuntimeKind,
+    PROTOCOL_HTTPS,
+};
 
 use crate::app::PhloxApp;
 use crate::db_webui_actions::available_db_web_ui_tools;
 use crate::hosts_panel::format_sync_delta;
 use crate::project_actions::ProjectActionKind;
+use crate::projects_organization::filter_and_sort_projects;
 use crate::runtime_downloads::format_bytes;
 use crate::theme::{self, StatusTone};
+use crate::views::project_groups::{
+    render_grouped_projects_list, render_single_group_view, DraggedProject, DraggedProjectPreview,
+};
 
 /// Renders the complete Projects view including header, quiet system status strip, active
 /// runtime downloads, and scrollable project cards with expandable details drawers.
@@ -70,6 +78,10 @@ pub fn render_projects_view(app: &PhloxApp, cx: &mut Context<PhloxApp>) -> impl 
                     el.child(jobs)
                 })
                 .when_some(render_projects_feedback(app, cx), |el, fb| el.child(fb))
+                .when_some(
+                    crate::views::projects_toolbar::render_projects_toolbar(app, cx),
+                    |el, toolbar| el.child(toolbar),
+                )
                 .child(render_projects_list(app, cx))
                 .text_color(fg),
         )
@@ -1021,11 +1033,12 @@ fn render_projects_feedback(app: &PhloxApp, cx: &mut Context<PhloxApp>) -> Optio
     Some(stack.into_any_element())
 }
 
-/// Renders the project cards list or an [`Empty`] state when no projects are registered.
+/// Renders the projects list according to the active group filter, sort mode, and search query.
 fn render_projects_list(app: &PhloxApp, cx: &mut Context<PhloxApp>) -> AnyElement {
     let projects = app.projects.projects();
+    let groups = app.projects.groups();
 
-    if projects.is_empty() {
+    if projects.is_empty() && groups.is_empty() {
         let can_add = app.projects.can_add_project();
         return Empty::new()
             .py_12()
@@ -1058,21 +1071,180 @@ fn render_projects_list(app: &PhloxApp, cx: &mut Context<PhloxApp>) -> AnyElemen
             .into_any_element();
     }
 
+    let running_ids = app.lifecycle.running_project_ids();
+    let selected_filter = app.projects.selected_filter();
+
+    if selected_filter == ProjectListFilter::All && !groups.is_empty() {
+        return render_grouped_projects_list(app, &running_ids, cx);
+    }
+
+    if let ProjectListFilter::Group(gid) = selected_filter {
+        if let Some(group) = groups.iter().find(|g| g.id == gid) {
+            return render_single_group_view(app, group, &running_ids, cx);
+        }
+    }
+
+    let sort_mode = app.projects.sort_mode();
+    let search_query = app.projects.search_query();
+    let items =
+        filter_and_sort_projects(projects, &running_ids, selected_filter, sort_mode, search_query);
+
+    if items.is_empty() {
+        if !search_query.trim().is_empty() {
+            return render_empty_search_state(search_query, cx);
+        }
+
+        if selected_filter == ProjectListFilter::Running {
+            return Empty::new()
+                .py_10()
+                .header(
+                    EmptyHeader::new()
+                        .media(
+                            EmptyMedia::new()
+                                .with_variant(EmptyMediaVariant::Icon)
+                                .child(Icon::new(LucideIcon::Play)),
+                        )
+                        .title(EmptyTitle::new().child("No running projects"))
+                        .description(EmptyDescription::new().child(
+                            "Start any registered project to see it listed here.",
+                        )),
+                )
+                .content(
+                    EmptyContent::new().child(
+                        Button::new("empty-running-show-all")
+                            .outline()
+                            .small()
+                            .label("Show All Projects")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.projects.set_selected_filter(ProjectListFilter::All);
+                                cx.notify();
+                            })),
+                    ),
+                )
+                .into_any_element();
+        }
+
+        return Empty::new()
+            .py_10()
+            .header(
+                EmptyHeader::new()
+                    .media(
+                        EmptyMedia::new()
+                            .with_variant(EmptyMediaVariant::Icon)
+                            .child(Icon::new(LucideIcon::FolderCode)),
+                    )
+                    .title(EmptyTitle::new().child("No ungrouped projects"))
+                    .description(EmptyDescription::new().child(
+                        "Every project is currently assigned to a group.",
+                    )),
+            )
+            .into_any_element();
+    }
+
+    let fixed_group = match selected_filter {
+        ProjectListFilter::Ungrouped => Some(None),
+        _ => None,
+    };
+
+    render_flat_project_rows(app, &items, fixed_group, cx)
+}
+
+/// Renders a flat vertical stack of project rows separated by horizontal dividers.
+///
+/// Partitions row ordering scopes by `is_pinned` so `Move Up` / `Move Down` never cross the
+/// pinned/unpinned boundary, and disables drag/drop and move controls during search or in the
+/// `Running` filter.
+///
+/// When `fixed_group_id` is `Some(gid)`, every row uses `gid` as its drop target group; otherwise
+/// each row uses its own `project.group_id`.
+pub(crate) fn render_flat_project_rows(
+    app: &PhloxApp,
+    items: &[&Project],
+    fixed_group_id: Option<Option<i64>>,
+    cx: &mut Context<PhloxApp>,
+) -> AnyElement {
+    let can_reorder = app.projects.search_query().trim().is_empty()
+        && !matches!(app.projects.selected_filter(), ProjectListFilter::Running);
+    let pinned_ids: Vec<i64> = items
+        .iter()
+        .filter(|project| project.is_pinned)
+        .map(|project| project.id)
+        .collect();
+    let unpinned_ids: Vec<i64> = items
+        .iter()
+        .filter(|project| !project.is_pinned)
+        .map(|project| project.id)
+        .collect();
     let mut list = v_flex().w_full();
-    for (idx, project) in projects.iter().enumerate() {
+
+    for (idx, project) in items.iter().enumerate() {
         if idx > 0 {
             list = list.child(Separator::horizontal());
         }
-        list = list.child(render_project_row(app, project, cx));
+
+        let row_group_id = fixed_group_id.unwrap_or(project.group_id);
+        let partition_ids = if project.is_pinned {
+            &pinned_ids
+        } else {
+            &unpinned_ids
+        };
+        list = list.child(render_project_row(
+            app,
+            project,
+            partition_ids,
+            row_group_id,
+            can_reorder,
+            cx,
+        ));
     }
+
     list.into_any_element()
 }
 
-/// Renders a single project row with lifecycle actions, URL link, metadata tags, and expandable
-/// `php.ini` / database details drawer.
+/// Renders an empty state when the active search query matches zero projects, with a button to
+/// clear both the search state and the search input field.
+pub(crate) fn render_empty_search_state(search_query: &str, cx: &mut Context<PhloxApp>) -> AnyElement {
+    Empty::new()
+        .py_10()
+        .header(
+            EmptyHeader::new()
+                .media(
+                    EmptyMedia::new()
+                        .with_variant(EmptyMediaVariant::Icon)
+                        .child(Icon::new(LucideIcon::Search)),
+                )
+                .title(EmptyTitle::new().child("No matching projects"))
+                .description(EmptyDescription::new().child(format!(
+                    "No projects match \"{}\". Try a different name, domain, PHP version, or path.",
+                    search_query.trim()
+                ))),
+        )
+        .content(
+            EmptyContent::new().child(
+                Button::new("empty-clear-search")
+                    .outline()
+                    .small()
+                    .icon(Icon::new(LucideIcon::X))
+                    .label("Clear Search")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.projects.set_search_query(String::new());
+                        this.projects_search_input
+                            .update(cx, |state, cx| state.set_value("", window, cx));
+                        cx.notify();
+                    })),
+            ),
+        )
+        .into_any_element()
+}
+
+/// Renders a single project row with drag handle, lifecycle actions, pin toggle, quick group and
+/// order menu, URL link, metadata tags, and expandable `php.ini` / database details drawer.
 fn render_project_row(
     app: &PhloxApp,
     project: &Project,
+    scope_ids: &[i64],
+    row_group_id: Option<i64>,
+    can_reorder: bool,
     cx: &mut Context<PhloxApp>,
 ) -> impl IntoElement {
     let pid = project.id;
@@ -1224,7 +1396,134 @@ fn render_project_row(
         }
     }
 
+    let is_pinned = project.is_pinned;
+    let project_group_id = project.group_id;
+    let scope_ids_owned = scope_ids.to_vec();
+    let scope_pos = scope_ids.iter().position(|id| *id == pid);
+    let is_first_in_scope = scope_pos == Some(0);
+    let is_last_in_scope = scope_pos.is_some_and(|idx| idx + 1 == scope_ids.len());
+    let group_choices: Vec<(i64, String)> = app
+        .projects
+        .groups()
+        .iter()
+        .map(|g| (g.id, g.name.clone()))
+        .collect();
+    let weak = cx.weak_entity();
+    let scope_for_menu = scope_ids_owned.clone();
+
+    let pin_btn = if is_pinned {
+        Button::new(format!("proj-pin-{pid}"))
+            .ghost()
+            .small()
+            .icon(
+                Icon::new(LucideIcon::Pin)
+                    .text_color(cx.theme().primary),
+            )
+            .tooltip("Unpin")
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.projects.toggle_project_pinned(pid);
+                cx.notify();
+            }))
+    } else {
+        Button::new(format!("proj-pin-{pid}"))
+            .ghost()
+            .small()
+            .icon(Icon::new(LucideIcon::Pin))
+            .tooltip("Pin to top")
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.projects.toggle_project_pinned(pid);
+                cx.notify();
+            }))
+    };
+
+    let group_order_btn = Button::new(format!("proj-group-order-{pid}"))
+        .ghost()
+        .small()
+        .icon(Icon::new(LucideIcon::Folder))
+        .tooltip("Group & Order")
+        .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
+            let weak_ungroup = weak.clone();
+            menu = menu.item(
+                PopupMenuItem::new("Ungrouped")
+                    .checked(project_group_id.is_none())
+                    .on_click(move |_, _, cx| {
+                        weak_ungroup
+                            .update(cx, |this, cx| {
+                                this.projects.assign_project_group(pid, None);
+                                cx.notify();
+                            })
+                            .ok();
+                    }),
+            );
+
+            for (gid, gname) in &group_choices {
+                let target_gid = *gid;
+                let weak_assign = weak.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(gname.clone())
+                        .checked(project_group_id == Some(target_gid))
+                        .on_click(move |_, _, cx| {
+                            weak_assign
+                                .update(cx, |this, cx| {
+                                    this.projects.assign_project_group(pid, Some(target_gid));
+                                    cx.notify();
+                                })
+                                .ok();
+                        }),
+                );
+            }
+
+            let weak_new_group = weak.clone();
+            let weak_move_up = weak.clone();
+            let weak_move_down = weak.clone();
+            let scope_up = scope_for_menu.clone();
+            let scope_down = scope_for_menu.clone();
+
+            menu.separator()
+                .item(
+                    PopupMenuItem::new("New Group...")
+                        .icon(LucideIcon::FolderPlus)
+                        .on_click(move |_, _, cx| {
+                            weak_new_group
+                                .update(cx, |this, cx| {
+                                    this.projects.open_create_group_modal();
+                                    cx.notify();
+                                })
+                                .ok();
+                        }),
+                )
+                .separator()
+                .item(
+                    PopupMenuItem::new("Move Up")
+                        .icon(LucideIcon::ArrowUp)
+                        .disabled(!can_reorder || is_first_in_scope)
+                        .on_click(move |_, _, cx| {
+                            weak_move_up
+                                .update(cx, |this, cx| {
+                                    this.projects.move_project_up(pid, &scope_up);
+                                    cx.notify();
+                                })
+                                .ok();
+                        }),
+                )
+                .item(
+                    PopupMenuItem::new("Move Down")
+                        .icon(LucideIcon::ArrowDown)
+                        .disabled(!can_reorder || is_last_in_scope)
+                        .on_click(move |_, _, cx| {
+                            weak_move_down
+                                .update(cx, |this, cx| {
+                                    this.projects.move_project_down(pid, &scope_down);
+                                    cx.notify();
+                                })
+                                .ok();
+                        }),
+                )
+        });
+
     actions = actions
+        .child(pin_btn)
+        .child(group_order_btn)
         .child(
             Button::new(format!("proj-edit-{pid}"))
                 .ghost()
@@ -1269,6 +1568,24 @@ fn render_project_row(
 
     let details_drawer = render_project_details_drawer(app, project, cx);
 
+    let drag_handle = can_reorder.then(|| {
+        div()
+            .id(format!("proj-drag-{pid}"))
+            .flex_shrink_0()
+            .cursor_grab()
+            .px_0p5()
+            .py_1()
+            .text_color(cx.theme().muted_foreground.opacity(0.6))
+            .on_drag(
+                DraggedProject {
+                    project_id: pid,
+                    name: project.name.clone(),
+                },
+                |dragged, _, _, cx| cx.new(|_| DraggedProjectPreview(dragged.name.clone())),
+            )
+            .child(Icon::new(LucideIcon::GripVertical).small())
+    });
+
     let card_header = v_flex()
         .w_full()
         .gap_2()
@@ -1279,81 +1596,92 @@ fn render_project_row(
                 .justify_between()
                 .gap_3()
                 .child(
-                    v_flex()
+                    h_flex()
                         .flex_1()
                         .min_w_0()
-                        .gap_1p5()
+                        .items_center()
+                        .gap_2()
+                        .when_some(drag_handle, |el, handle| el.child(handle))
                         .child(
-                            h_flex()
-                                .flex_wrap()
-                                .items_center()
-                                .gap_2()
-                                .child(status_dot)
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap_1p5()
                                 .child(
-                                    div()
-                                        .text_sm()
-                                        .font_semibold()
-                                        .text_color(cx.theme().foreground)
-                                        .child(project.name.clone()),
+                                    h_flex()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(status_dot)
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .font_semibold()
+                                                .text_color(cx.theme().foreground)
+                                                .child(project.name.clone()),
+                                        )
+                                        .when_some(extra_state_tag, |el, tag| el.child(tag))
+                                        .child(
+                                            h_flex()
+                                                .items_center()
+                                                .gap_1()
+                                                .child(
+                                                    Link::new(format!("proj-url-{pid}"))
+                                                        .href(url.clone())
+                                                        .text_xs()
+                                                        .child(url.clone()),
+                                                )
+                                                .child(
+                                                    Clipboard::new(format!("proj-url-copy-{pid}"))
+                                                        .value(url)
+                                                        .tooltip("Copy project URL"),
+                                                ),
+                                        ),
                                 )
-                                .when_some(extra_state_tag, |el, tag| el.child(tag))
                                 .child(
                                     h_flex()
                                         .items_center()
-                                        .gap_1()
+                                        .flex_wrap()
+                                        .gap_1p5()
+                                        .child(theme::status_tag(
+                                            format!("PHP {}", project.php_version),
+                                            StatusTone::Accent,
+                                        ))
+                                        .child(theme::status_tag(db_tag_label, StatusTone::Neutral))
                                         .child(
-                                            Link::new(format!("proj-url-{pid}"))
-                                                .href(url.clone())
-                                                .text_xs()
-                                                .child(url.clone()),
+                                            Button::new(format!("proj-proto-{pid}"))
+                                                .outline()
+                                                .small()
+                                                .icon(Icon::new(if is_https {
+                                                    LucideIcon::Lock
+                                                } else {
+                                                    LucideIcon::LockOpen
+                                                }))
+                                                .label(if is_https { "HTTPS" } else { "HTTP" })
+                                                .tooltip("Toggle HTTP / HTTPS")
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    let client = this.ipc_client();
+                                                    this.projects.toggle_project_protocol(
+                                                        pid,
+                                                        &mut this.lifecycle,
+                                                        client.as_ref(),
+                                                    );
+                                                    cx.notify();
+                                                })),
                                         )
-                                        .child(
-                                            Clipboard::new(format!("proj-url-copy-{pid}"))
-                                                .value(url)
-                                                .tooltip("Copy project URL"),
-                                        ),
+                                        .when_some(project_memory_label, |el, mem_label| {
+                                            el.child(theme::status_tag(
+                                                mem_label,
+                                                StatusTone::Neutral,
+                                            ))
+                                        })
+                                        .when(needs_hosts_sync, |el| {
+                                            el.child(theme::status_tag(
+                                                "Needs /etc/hosts sync",
+                                                StatusTone::Warning,
+                                            ))
+                                        }),
                                 ),
-                        )
-                        .child(
-                            h_flex()
-                                .items_center()
-                                .flex_wrap()
-                                .gap_1p5()
-                                .child(theme::status_tag(
-                                    format!("PHP {}", project.php_version),
-                                    StatusTone::Accent,
-                                ))
-                                .child(theme::status_tag(db_tag_label, StatusTone::Neutral))
-                                .child(
-                                    Button::new(format!("proj-proto-{pid}"))
-                                        .outline()
-                                        .small()
-                                        .icon(Icon::new(if is_https {
-                                            LucideIcon::Lock
-                                        } else {
-                                            LucideIcon::LockOpen
-                                        }))
-                                        .label(if is_https { "HTTPS" } else { "HTTP" })
-                                        .tooltip("Toggle HTTP / HTTPS")
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            let client = this.ipc_client();
-                                            this.projects.toggle_project_protocol(
-                                                pid,
-                                                &mut this.lifecycle,
-                                                client.as_ref(),
-                                            );
-                                            cx.notify();
-                                        })),
-                                )
-                                .when_some(project_memory_label, |el, mem_label| {
-                                    el.child(theme::status_tag(mem_label, StatusTone::Neutral))
-                                })
-                                .when(needs_hosts_sync, |el| {
-                                    el.child(theme::status_tag(
-                                        "Needs /etc/hosts sync",
-                                        StatusTone::Warning,
-                                    ))
-                                }),
                         ),
                 )
                 .child(actions.flex_shrink_0()),
@@ -1383,17 +1711,37 @@ fn render_project_row(
             },
         );
 
-    v_flex()
+    let row = v_flex()
         .id(format!("project-row-{pid}"))
         .w_full()
         .py_3()
+        .border_t_2()
+        .border_color(gpui_kit::transparent_black())
+        .when(can_reorder, |el| {
+            el.drag_over::<DraggedProject>(|style, _, _, cx| {
+                style.border_t_2().border_color(cx.theme().primary)
+            })
+            .on_drop::<DraggedProject>(cx.listener(
+                move |this, dragged: &DraggedProject, _, cx| {
+                    this.projects.drop_project_on_project(
+                        dragged.project_id,
+                        pid,
+                        row_group_id,
+                        &scope_ids_owned,
+                    );
+                    cx.notify();
+                },
+            ))
+        })
         .child(card_header)
         .child(
             Collapsible::new()
                 .open(expanded)
                 .motion_id(format!("proj-drawer-{pid}"))
                 .content(details_drawer),
-        )
+        );
+
+    row
 }
 
 /// Renders the expandable details drawer inside a project row showing filesystem paths,

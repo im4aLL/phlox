@@ -1,6 +1,6 @@
 //! Asynchronous project lifecycle IPC controller (Start, Stop, Restart) for the `phlox` GUI.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -39,6 +39,15 @@ impl ProjectActionKind {
             Self::Restart => "Restarted",
         }
     }
+
+    /// Returns a lowercase infinitive verb for error messages.
+    pub fn infinitive_verb(self) -> &'static str {
+        match self {
+            Self::Start => "start",
+            Self::Stop => "stop",
+            Self::Restart => "restart",
+        }
+    }
 }
 
 /// Result message delivered back to the UI thread when an off-thread lifecycle IPC call finishes.
@@ -47,7 +56,9 @@ struct ProjectActionOutcome {
     project_name: String,
     action: ProjectActionKind,
     result: Result<ProjectRuntimeState, String>,
+    is_batch: bool,
     custom_notice: Option<String>,
+    custom_error: Option<String>,
 }
 
 /// Tracks live running project states and executes Start/Stop/Restart IPC calls off the UI thread.
@@ -59,6 +70,7 @@ pub struct ProjectLifecycleController {
     last_error: Option<String>,
     last_notice: Option<String>,
     last_notice_at: Option<Instant>,
+    had_completed_start: bool,
 }
 
 impl ProjectLifecycleController {
@@ -74,6 +86,7 @@ impl ProjectLifecycleController {
             last_error: None,
             last_notice: None,
             last_notice_at: None,
+            had_completed_start: false,
         }
     }
 
@@ -128,6 +141,22 @@ impl ProjectLifecycleController {
         self.pending_actions
             .values()
             .any(|action| *action == ProjectActionKind::Stop)
+    }
+
+    /// Returns `true` if any project ID in `ids` currently has an in-flight lifecycle action.
+    pub fn has_pending_for_ids(&self, ids: &[i64]) -> bool {
+        ids.iter()
+            .any(|project_id| self.pending_actions.contains_key(project_id))
+    }
+
+    /// Returns the set of project IDs currently reported as running by `phloxd`.
+    pub fn running_project_ids(&self) -> BTreeSet<i64> {
+        self.running_projects.keys().copied().collect()
+    }
+
+    /// Returns `true` once if a `Start` or `Restart` action completed successfully since the last call.
+    pub fn take_completed_start(&mut self) -> bool {
+        std::mem::replace(&mut self.had_completed_start, false)
     }
 
     /// Returns the latest lifecycle error message, if any.
@@ -185,7 +214,9 @@ impl ProjectLifecycleController {
                 project_name,
                 action,
                 result,
+                is_batch: false,
                 custom_notice: None,
+                custom_error: None,
             });
         });
     }
@@ -195,18 +226,54 @@ impl ProjectLifecycleController {
     ///
     /// Skips any project that already has an action in flight.
     pub fn dispatch_stop_all(&mut self, client: IpcClient, targets: Vec<(i64, String)>) {
-        let to_stop: Vec<(i64, String)> = targets
+        self.dispatch_batch_stop(client, targets, None);
+    }
+
+    /// Dispatches sequential `Stop` IPC requests for `targets` on a single background thread,
+    /// optionally scoped to `group_label` for the combined completion notice.
+    ///
+    /// Skips any project that already has an action in flight.
+    pub fn dispatch_batch_stop(
+        &mut self,
+        client: IpcClient,
+        targets: Vec<(i64, String)>,
+        group_label: Option<String>,
+    ) {
+        self.dispatch_batch(client, targets, ProjectActionKind::Stop, group_label);
+    }
+
+    /// Dispatches sequential `Start` IPC requests for `targets` on a single background thread,
+    /// optionally scoped to `group_label` for the combined completion notice.
+    ///
+    /// Skips any project that already has an action in flight.
+    pub fn dispatch_batch_start(
+        &mut self,
+        client: IpcClient,
+        targets: Vec<(i64, String)>,
+        group_label: Option<String>,
+    ) {
+        self.dispatch_batch(client, targets, ProjectActionKind::Start, group_label);
+    }
+
+    /// Shared sequential batch dispatcher for `Start` and `Stop` lifecycle actions.
+    fn dispatch_batch(
+        &mut self,
+        client: IpcClient,
+        targets: Vec<(i64, String)>,
+        action: ProjectActionKind,
+        group_label: Option<String>,
+    ) {
+        let queued: Vec<(i64, String)> = targets
             .into_iter()
             .filter(|(project_id, _)| !self.pending_actions.contains_key(project_id))
             .collect();
 
-        if to_stop.is_empty() {
+        if queued.is_empty() {
             return;
         }
 
-        for (project_id, _) in &to_stop {
-            self.pending_actions
-                .insert(*project_id, ProjectActionKind::Stop);
+        for (project_id, _) in &queued {
+            self.pending_actions.insert(*project_id, action);
         }
 
         self.last_error = None;
@@ -214,40 +281,63 @@ impl ProjectLifecycleController {
         self.last_notice_at = None;
 
         let tx = self.tx.clone();
-        let total = to_stop.len();
+        let total = queued.len();
 
         thread::spawn(move || {
-            let mut stopped_count = 0usize;
+            let mut succeeded_count = 0usize;
             let mut failed_count = 0usize;
+            let mut last_error_message: Option<String> = None;
 
-            for (idx, (project_id, project_name)) in to_stop.into_iter().enumerate() {
-                let result = client
-                    .stop_project(project_id)
-                    .map_err(|err| err.to_string());
+            for (idx, (project_id, project_name)) in queued.into_iter().enumerate() {
+                let result = match action {
+                    ProjectActionKind::Start => client.start_project(project_id),
+                    ProjectActionKind::Stop => client.stop_project(project_id),
+                    ProjectActionKind::Restart => client.restart_project(project_id),
+                }
+                .map_err(|err| err.to_string());
 
-                if result.is_ok() {
-                    stopped_count += 1;
-                } else {
-                    failed_count += 1;
+                match &result {
+                    Ok(_) => succeeded_count += 1,
+                    Err(err) => {
+                        failed_count += 1;
+                        last_error_message = Some(err.clone());
+                    }
                 }
 
+                let is_final = idx + 1 == total;
+                let is_scoped_batch = total > 1 || group_label.is_some();
+
                 let custom_notice =
-                    if total > 1 && idx + 1 == total && failed_count == 0 && stopped_count > 0 {
-                        Some(format!(
-                            "Stopped {} project{}.",
-                            stopped_count,
-                            if stopped_count == 1 { "" } else { "s" }
+                    if is_final && is_scoped_batch && failed_count == 0 && succeeded_count > 0 {
+                        Some(format_batch_notice(
+                            action.completed_verb(),
+                            succeeded_count,
+                            group_label.as_deref(),
                         ))
                     } else {
                         None
                     };
 
+                let custom_error = if is_final && is_scoped_batch && failed_count > 0 {
+                    Some(format_batch_error(
+                        action,
+                        succeeded_count,
+                        failed_count,
+                        group_label.as_deref(),
+                        last_error_message.as_deref().unwrap_or("unknown error"),
+                    ))
+                } else {
+                    None
+                };
+
                 let _ = tx.send(ProjectActionOutcome {
                     project_id,
                     project_name,
-                    action: ProjectActionKind::Stop,
+                    action,
                     result,
+                    is_batch: true,
                     custom_notice,
+                    custom_error,
                 });
             }
         });
@@ -267,6 +357,13 @@ impl ProjectLifecycleController {
 
             match outcome.result {
                 Ok(state) => {
+                    if matches!(
+                        outcome.action,
+                        ProjectActionKind::Start | ProjectActionKind::Restart
+                    ) {
+                        self.had_completed_start = true;
+                    }
+
                     if state.state == ProjectRunState::Running {
                         self.running_projects
                             .insert(outcome.project_id, state.clone());
@@ -274,29 +371,36 @@ impl ProjectLifecycleController {
                         self.running_projects.remove(&outcome.project_id);
                     }
 
-                    self.last_error = None;
-                    self.last_notice = Some(outcome.custom_notice.unwrap_or_else(|| {
-                        format!(
-                            "{} \"{}\" ({}).",
-                            outcome.action.completed_verb(),
-                            outcome.project_name,
-                            state.url
-                        )
-                    }));
-                    self.last_notice_at = Some(Instant::now());
+                    if let Some(batch_err) = outcome.custom_error {
+                        self.last_notice = None;
+                        self.last_notice_at = None;
+                        self.last_error = Some(batch_err);
+                    } else if !outcome.is_batch || self.last_error.is_none() {
+                        if !outcome.is_batch {
+                            self.last_error = None;
+                        }
+
+                        self.last_notice = Some(outcome.custom_notice.unwrap_or_else(|| {
+                            format!(
+                                "{} \"{}\" ({}).",
+                                outcome.action.completed_verb(),
+                                outcome.project_name,
+                                state.url
+                            )
+                        }));
+                        self.last_notice_at = Some(Instant::now());
+                    }
                 }
                 Err(err) => {
                     self.last_notice = None;
                     self.last_notice_at = None;
-                    self.last_error = Some(format!(
-                        "Failed to {} \"{}\": {err}",
-                        match outcome.action {
-                            ProjectActionKind::Start => "start",
-                            ProjectActionKind::Stop => "stop",
-                            ProjectActionKind::Restart => "restart",
-                        },
-                        outcome.project_name
-                    ));
+                    self.last_error = Some(outcome.custom_error.unwrap_or_else(|| {
+                        format!(
+                            "Failed to {} \"{}\": {err}",
+                            outcome.action.infinitive_verb(),
+                            outcome.project_name
+                        )
+                    }));
                 }
             }
         }
@@ -316,6 +420,61 @@ impl ProjectLifecycleController {
 impl Default for ProjectLifecycleController {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// Formats a combined completion notice for a batch lifecycle action.
+fn format_batch_notice(verb: &str, count: usize, group_label: Option<&str>) -> String {
+    let noun = if count == 1 { "project" } else { "projects" };
+
+    match group_label {
+        Some(label) => format!("{verb} {count} {noun} in \"{label}\"."),
+        None => format!("{verb} {count} {noun}."),
+    }
+}
+
+/// Formats a combined error message for a batch lifecycle action when at least one project fails.
+fn format_batch_error(
+    action: ProjectActionKind,
+    succeeded_count: usize,
+    failed_count: usize,
+    group_label: Option<&str>,
+    last_error: &str,
+) -> String {
+    if succeeded_count > 0 {
+        let noun = if succeeded_count == 1 {
+            "project"
+        } else {
+            "projects"
+        };
+
+        match group_label {
+            Some(label) => format!(
+                "{} {succeeded_count} {noun} in \"{label}\", but {failed_count} failed: {last_error}",
+                action.completed_verb()
+            ),
+            None => format!(
+                "{} {succeeded_count} {noun}, but {failed_count} failed: {last_error}",
+                action.completed_verb()
+            ),
+        }
+    } else {
+        let noun = if failed_count == 1 {
+            "project"
+        } else {
+            "projects"
+        };
+
+        match group_label {
+            Some(label) => format!(
+                "Failed to {} {failed_count} {noun} in \"{label}\": {last_error}",
+                action.infinitive_verb()
+            ),
+            None => format!(
+                "Failed to {} {failed_count} {noun}: {last_error}",
+                action.infinitive_verb()
+            ),
+        }
     }
 }
 
@@ -396,6 +555,143 @@ mod tests {
         assert_eq!(
             controller.last_notice(),
             Some("Stopped \"blog\" (http://blog.test).")
+        );
+    }
+
+    #[test]
+    fn tracks_pending_ids_running_ids_and_completed_starts() {
+        let mut controller = ProjectLifecycleController::new();
+        controller.pending_actions.insert(7, ProjectActionKind::Start);
+
+        assert!(controller.has_pending_for_ids(&[3, 7]));
+        assert!(!controller.has_pending_for_ids(&[3, 9]));
+
+        let running_state = ProjectRuntimeState {
+            project_id: 7,
+            state: ProjectRunState::Running,
+            php_version: "8.4.23".to_string(),
+            domain: "blog.test".to_string(),
+            url: "http://blog.test".to_string(),
+            memory_bytes: None,
+            memory_shared: false,
+        };
+
+        let _ = controller.tx.send(ProjectActionOutcome {
+            project_id: 7,
+            project_name: "Blog".to_string(),
+            action: ProjectActionKind::Start,
+            result: Ok(running_state),
+            is_batch: false,
+            custom_notice: None,
+            custom_error: None,
+        });
+
+        assert!(controller.poll());
+        assert!(!controller.has_pending_for_ids(&[7]));
+        assert_eq!(controller.running_project_ids(), BTreeSet::from([7]));
+        assert!(controller.take_completed_start());
+        assert!(!controller.take_completed_start());
+    }
+
+    #[test]
+    fn formats_batch_notices_for_global_and_group_scopes() {
+        assert_eq!(
+            format_batch_notice("Stopped", 3, None),
+            "Stopped 3 projects."
+        );
+        assert_eq!(
+            format_batch_notice("Started", 2, Some("Client Work")),
+            "Started 2 projects in \"Client Work\"."
+        );
+        assert_eq!(
+            format_batch_notice("Stopped", 1, Some("Solo")),
+            "Stopped 1 project in \"Solo\"."
+        );
+    }
+
+    #[test]
+    fn mixed_batch_outcomes_retain_earlier_error_and_emit_combined_failure() {
+        let mut controller = ProjectLifecycleController::new();
+        controller.pending_actions.insert(1, ProjectActionKind::Start);
+        controller.pending_actions.insert(2, ProjectActionKind::Start);
+        controller.pending_actions.insert(3, ProjectActionKind::Start);
+
+        let state_2 = ProjectRuntimeState {
+            project_id: 2,
+            state: ProjectRunState::Running,
+            php_version: "8.4.23".to_string(),
+            domain: "two.test".to_string(),
+            url: "http://two.test".to_string(),
+            memory_bytes: None,
+            memory_shared: false,
+        };
+        let state_3 = ProjectRuntimeState {
+            project_id: 3,
+            state: ProjectRunState::Running,
+            php_version: "8.4.23".to_string(),
+            domain: "three.test".to_string(),
+            url: "http://three.test".to_string(),
+            memory_bytes: None,
+            memory_shared: false,
+        };
+
+        // First project fails, second succeeds (intermediate): earlier error must not be wiped.
+        let _ = controller.tx.send(ProjectActionOutcome {
+            project_id: 1,
+            project_name: "One".to_string(),
+            action: ProjectActionKind::Start,
+            result: Err("port conflict".to_string()),
+            is_batch: true,
+            custom_notice: None,
+            custom_error: None,
+        });
+        let _ = controller.tx.send(ProjectActionOutcome {
+            project_id: 2,
+            project_name: "Two".to_string(),
+            action: ProjectActionKind::Start,
+            result: Ok(state_2),
+            is_batch: true,
+            custom_notice: None,
+            custom_error: None,
+        });
+
+        assert!(controller.poll());
+        assert!(controller.is_running(2));
+        assert!(controller.last_notice().is_none());
+        assert_eq!(
+            controller.last_error(),
+            Some("Failed to start \"One\": port conflict")
+        );
+
+        // Final project succeeds with combined batch error summary.
+        let combined_err = format_batch_error(
+            ProjectActionKind::Start,
+            2,
+            1,
+            Some("Work"),
+            "port conflict",
+        );
+        let _ = controller.tx.send(ProjectActionOutcome {
+            project_id: 3,
+            project_name: "Three".to_string(),
+            action: ProjectActionKind::Start,
+            result: Ok(state_3),
+            is_batch: true,
+            custom_notice: None,
+            custom_error: Some(combined_err.clone()),
+        });
+
+        assert!(controller.poll());
+        assert!(controller.is_running(3));
+        assert!(controller.last_notice().is_none());
+        assert_eq!(controller.last_error(), Some(combined_err.as_str()));
+        assert_eq!(
+            combined_err,
+            "Started 2 projects in \"Work\", but 1 failed: port conflict"
+        );
+        assert_eq!(
+            format_batch_error(ProjectActionKind::Start, 0, 2, Some("Work"), "daemon busy"),
+            "Failed to start 2 projects in \"Work\": daemon busy"
         );
     }
 }

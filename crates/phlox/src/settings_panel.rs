@@ -336,6 +336,7 @@ mod tests {
                 db_engine: Some("mysql".to_string()),
                 db_version: Some(mysql_ver.clone()),
                 db_name: None,
+                group_id: None,
             })
             .expect("create project");
         drop(registry);

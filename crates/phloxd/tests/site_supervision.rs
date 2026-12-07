@@ -100,6 +100,7 @@ impl TestHarness {
                 db_engine: None,
                 db_version: None,
                 db_name: None,
+                group_id: None,
             })
             .expect("register project");
 
@@ -516,7 +517,11 @@ fn daemon_ipc_start_stop_restart_and_clean_shutdown_kills_children() {
     let active_states = client
         .list_project_states()
         .expect("list active project states");
-    assert_eq!(active_states, vec![started]);
+    assert_eq!(active_states.len(), 1);
+    let mut listed = active_states[0].clone();
+    // `list_project_states` samples live process RSS memory, while `start_project` does not.
+    listed.memory_bytes = started.memory_bytes;
+    assert_eq!(listed, started);
 
     // Restart project via IPC.
     let restarted = client
@@ -760,6 +765,7 @@ fn editing_running_project_domain_updates_caddy_routes_with_zero_downtime() {
                 db_engine: existing.db_engine,
                 db_version: existing.db_version,
                 db_name: existing.db_name,
+                group_id: existing.group_id,
             },
         )
         .expect("update project domain");

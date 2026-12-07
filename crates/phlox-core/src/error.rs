@@ -20,6 +20,16 @@ pub enum CoreError {
         source: std::io::Error,
     },
 
+    /// Reading a required configuration or state file failed.
+    #[error("failed to read file {path}: {source}")]
+    ReadFile {
+        /// File path that could not be read.
+        path: PathBuf,
+        /// Underlying I/O error.
+        #[source]
+        source: std::io::Error,
+    },
+
     /// Writing a required configuration or state file failed.
     #[error("failed to write file {path}: {source}")]
     WriteFile {
@@ -28,6 +38,16 @@ pub enum CoreError {
         /// Underlying I/O error.
         #[source]
         source: std::io::Error,
+    },
+
+    /// Parsing or serializing a JSON configuration or state file failed.
+    #[error("failed to parse or serialize JSON file {path}: {source}")]
+    Json {
+        /// File path associated with the JSON error.
+        path: PathBuf,
+        /// Underlying JSON error.
+        #[source]
+        source: serde_json::Error,
     },
 }
 

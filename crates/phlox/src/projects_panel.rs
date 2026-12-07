@@ -4,9 +4,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use phlox_core::{
-    default_domain_for_slug, default_project_name, detect_public_subfolder, resolve_phlox_dir,
-    slugify, DbEngine, IpcClient, NewProject, Project, ProjectPathHealth, ProjectRegistry,
-    RegistryError, RuntimeKind, UpdateProject, DEFAULT_PROTOCOL,
+    default_domain_for_slug, default_project_name, detect_public_subfolder, load_projects_ui_state,
+    resolve_phlox_dir, save_projects_ui_state, slugify, DbEngine, IpcClient, NewProject, Project,
+    ProjectGroup, ProjectListFilter, ProjectPathHealth, ProjectRegistry, ProjectSortMode,
+    ProjectsUiState, RegistryError, RuntimeKind, UpdateProject, DEFAULT_PROTOCOL,
 };
 
 use crate::db_connection::{
@@ -14,6 +15,9 @@ use crate::db_connection::{
 };
 use crate::hosts_panel::HostsController;
 use crate::project_actions::{ProjectActionKind, ProjectLifecycleController};
+use crate::projects_organization::{
+    compute_moved_ids, compute_reordered_ids, GroupFormMode, GroupFormState,
+};
 use crate::runtime_downloads::RuntimeDownloadController;
 
 /// Whether the project editor modal is creating a new project or editing an existing one.
@@ -52,6 +56,8 @@ pub struct ProjectFormState {
     pub db_version: String,
     /// Optional explicit database name override.
     pub db_name: String,
+    /// Optional parent project group ID, or `None` when ungrouped.
+    pub group_id: Option<i64>,
     /// Original database engine when editing an existing project.
     pub original_db_engine: Option<DbEngine>,
     /// Original database version when editing an existing project.
@@ -61,9 +67,9 @@ pub struct ProjectFormState {
 }
 
 impl ProjectFormState {
-    /// Creates an empty form for adding a new project with the default PHP version preselected
-    /// and database defaulting to `None / SQLite`.
-    pub fn new_add(default_php_version: String) -> Self {
+    /// Creates an empty form for adding a new project with the default PHP version and optional
+    /// group preselected, and database defaulting to `None / SQLite`.
+    pub fn new_add(default_php_version: String, default_group_id: Option<i64>) -> Self {
         Self {
             mode: FormMode::Add,
             name: String::new(),
@@ -77,6 +83,7 @@ impl ProjectFormState {
             db_engine: None,
             db_version: String::new(),
             db_name: String::new(),
+            group_id: default_group_id,
             original_db_engine: None,
             original_db_version: None,
             error: None,
@@ -104,6 +111,7 @@ impl ProjectFormState {
             db_engine: parsed_engine,
             db_version,
             db_name: project.db_name.clone().unwrap_or_default(),
+            group_id: project.group_id,
             original_db_engine: parsed_engine,
             original_db_version,
             error: None,
@@ -218,12 +226,15 @@ impl PendingRemoveState {
     }
 }
 
-/// Manages the SQLite project registry view, add/edit modal, and remove confirmation in `egui`.
+/// Manages the SQLite project registry view, groups, filters, modals, and organization state.
 pub struct ProjectsPanel {
     registry: Option<ProjectRegistry>,
     registry_error: Option<String>,
     phlox_dir: Option<PathBuf>,
     projects: Vec<Project>,
+    groups: Vec<ProjectGroup>,
+    ui_state: ProjectsUiState,
+    search_query: String,
     path_health: BTreeMap<i64, ProjectPathHealth>,
     db_ports: BTreeMap<(String, String), u16>,
     available_php_versions: Vec<String>,
@@ -231,6 +242,10 @@ pub struct ProjectsPanel {
     available_mariadb_versions: Vec<String>,
     available_postgres_versions: Vec<String>,
     form: Option<ProjectFormState>,
+    group_form: Option<GroupFormState>,
+    group_form_revision: u64,
+    manage_groups_open: bool,
+    pending_delete_group: Option<ProjectGroup>,
     pending_db_switch_warning: bool,
     pending_remove: Option<PendingRemoveState>,
     banner_message: Option<String>,
@@ -246,17 +261,43 @@ impl ProjectsPanel {
         }
     }
 
-    /// Initializes [`ProjectsPanel`] with an injected [`ProjectRegistry`].
+    /// Initializes [`ProjectsPanel`] with an injected [`ProjectRegistry`] and default `~/.phlox`
+    /// UI state directory.
     pub fn from_registry(registry: ProjectRegistry) -> Self {
+        Self::from_registry_with_dir(registry, resolve_phlox_dir(None).ok())
+    }
+
+    /// Initializes [`ProjectsPanel`] with an injected [`ProjectRegistry`] and explicit `phlox_dir`
+    /// for loading and persisting `ui-state.json` (pass `None` to disable disk UI state I/O).
+    pub fn from_registry_with_dir(registry: ProjectRegistry, phlox_dir: Option<PathBuf>) -> Self {
         let available_php_versions = registry.available_php_versions().to_vec();
         let available_mysql_versions = registry.available_mysql_versions().to_vec();
         let available_mariadb_versions = registry.available_mariadb_versions().to_vec();
         let available_postgres_versions = registry.available_postgres_versions().to_vec();
-        let phlox_dir = resolve_phlox_dir(None).ok();
-        let (projects, registry_error) = match registry.list_projects() {
+        let (projects, mut registry_error) = match registry.list_projects() {
             Ok(list) => (list, None),
             Err(err) => (Vec::new(), Some(err.to_string())),
         };
+        let groups = match registry.list_groups() {
+            Ok(list) => list,
+            Err(err) => {
+                if registry_error.is_none() {
+                    registry_error = Some(err.to_string());
+                }
+                Vec::new()
+            }
+        };
+        let mut ui_state = phlox_dir
+            .as_deref()
+            .and_then(|dir| load_projects_ui_state(dir).ok())
+            .unwrap_or_default();
+
+        if sanitize_ui_state(&mut ui_state, &groups, &projects) {
+            if let Some(dir) = phlox_dir.as_deref() {
+                let _ = save_projects_ui_state(dir, &ui_state);
+            }
+        }
+
         let path_health = compute_project_path_health(&projects);
         let db_ports = load_or_allocate_project_db_ports(&registry, &projects);
 
@@ -265,6 +306,9 @@ impl ProjectsPanel {
             registry_error,
             phlox_dir,
             projects,
+            groups,
+            ui_state,
+            search_query: String::new(),
             path_health,
             db_ports,
             available_php_versions,
@@ -272,6 +316,10 @@ impl ProjectsPanel {
             available_mariadb_versions,
             available_postgres_versions,
             form: None,
+            group_form: None,
+            group_form_revision: 0,
+            manage_groups_open: false,
+            pending_delete_group: None,
             pending_db_switch_warning: false,
             pending_remove: None,
             banner_message: None,
@@ -286,6 +334,9 @@ impl ProjectsPanel {
             registry_error: Some(error),
             phlox_dir: resolve_phlox_dir(None).ok(),
             projects: Vec::new(),
+            groups: Vec::new(),
+            ui_state: ProjectsUiState::default(),
+            search_query: String::new(),
             path_health: BTreeMap::new(),
             db_ports: BTreeMap::new(),
             available_php_versions: Vec::new(),
@@ -293,6 +344,10 @@ impl ProjectsPanel {
             available_mariadb_versions: Vec::new(),
             available_postgres_versions: Vec::new(),
             form: None,
+            group_form: None,
+            group_form_revision: 0,
+            manage_groups_open: false,
+            pending_delete_group: None,
             pending_db_switch_warning: false,
             pending_remove: None,
             banner_message: None,
@@ -303,6 +358,414 @@ impl ProjectsPanel {
     /// Returns the currently loaded list of registered projects.
     pub fn projects(&self) -> &[Project] {
         &self.projects
+    }
+
+    /// Returns the currently loaded list of project groups in manual display order.
+    pub fn groups(&self) -> &[ProjectGroup] {
+        &self.groups
+    }
+
+    /// Returns the display name for `group_id`, if it exists in the loaded group list.
+    pub fn group_name(&self, group_id: i64) -> Option<&str> {
+        self.groups
+            .iter()
+            .find(|group| group.id == group_id)
+            .map(|group| group.name.as_str())
+    }
+
+    /// Returns the persisted UI preferences for the Projects panel.
+    pub fn ui_state(&self) -> &ProjectsUiState {
+        &self.ui_state
+    }
+
+    /// Returns the currently active project list filter.
+    pub fn selected_filter(&self) -> ProjectListFilter {
+        self.ui_state.selected_filter
+    }
+
+    /// Updates the active project list filter and persists the UI state.
+    pub fn set_selected_filter(&mut self, filter: ProjectListFilter) {
+        if self.ui_state.selected_filter == filter {
+            return;
+        }
+
+        self.ui_state.selected_filter = filter;
+        self.persist_ui_state();
+    }
+
+    /// Returns the currently active project sort mode.
+    pub fn sort_mode(&self) -> ProjectSortMode {
+        self.ui_state.sort_mode
+    }
+
+    /// Updates the active project sort mode and persists the UI state.
+    pub fn set_sort_mode(&mut self, mode: ProjectSortMode) {
+        if self.ui_state.sort_mode == mode {
+            return;
+        }
+
+        self.ui_state.sort_mode = mode;
+        self.persist_ui_state();
+    }
+
+    /// Returns the current live search query text.
+    pub fn search_query(&self) -> &str {
+        &self.search_query
+    }
+
+    /// Updates the live search query text.
+    pub fn set_search_query(&mut self, query: String) {
+        self.search_query = query;
+    }
+
+    /// Returns `true` when the section for `group_id` is currently collapsed.
+    pub fn is_group_collapsed(&self, group_id: i64) -> bool {
+        self.ui_state.collapsed_group_ids.contains(&group_id)
+    }
+
+    /// Toggles the collapsed state of `group_id` and persists the UI state.
+    pub fn toggle_group_collapsed(&mut self, group_id: i64) {
+        if !self.ui_state.collapsed_group_ids.remove(&group_id) {
+            self.ui_state.collapsed_group_ids.insert(group_id);
+        }
+
+        self.persist_ui_state();
+    }
+
+    /// Returns `true` when the Ungrouped projects section is currently collapsed.
+    pub fn is_ungrouped_collapsed(&self) -> bool {
+        self.ui_state.ungrouped_collapsed
+    }
+
+    /// Toggles the collapsed state of the Ungrouped section and persists the UI state.
+    pub fn toggle_ungrouped_collapsed(&mut self) {
+        self.ui_state.ungrouped_collapsed = !self.ui_state.ungrouped_collapsed;
+        self.persist_ui_state();
+    }
+
+    /// Opens the Create Group modal with an empty name input.
+    pub fn open_create_group_modal(&mut self) {
+        if self.registry.is_none() {
+            return;
+        }
+
+        self.group_form = Some(GroupFormState::new_create());
+        self.group_form_revision = self.group_form_revision.wrapping_add(1);
+        self.banner_message = None;
+    }
+
+    /// Opens the Rename Group modal pre-populated with `group`'s current name.
+    pub fn open_rename_group_modal(&mut self, group: &ProjectGroup) {
+        if self.registry.is_none() {
+            return;
+        }
+
+        self.group_form = Some(GroupFormState::new_rename(group));
+        self.group_form_revision = self.group_form_revision.wrapping_add(1);
+        self.banner_message = None;
+    }
+
+    /// Returns the revision counter incremented whenever the Create / Rename Group modal opens.
+    pub fn group_form_revision(&self) -> u64 {
+        self.group_form_revision
+    }
+
+    /// Closes the active Create / Rename Group modal without saving.
+    pub fn close_group_form_modal(&mut self) {
+        self.group_form = None;
+    }
+
+    /// Returns a reference to the active Create / Rename Group form state, if open.
+    pub fn active_group_form(&self) -> Option<&GroupFormState> {
+        self.group_form.as_ref()
+    }
+
+    /// Returns a mutable reference to the active Create / Rename Group form state, if open.
+    pub fn active_group_form_mut(&mut self) -> Option<&mut GroupFormState> {
+        self.group_form.as_mut()
+    }
+
+    /// Persists the active Create / Rename Group modal into SQLite, reloading groups on success
+    /// or surfacing validation errors inline in the modal.
+    pub fn submit_group_form(&mut self) {
+        let Some(form) = self.group_form.clone() else {
+            return;
+        };
+
+        let Some(registry) = &self.registry else {
+            return;
+        };
+
+        let result = match form.mode {
+            GroupFormMode::Create => registry.create_group(&form.name),
+            GroupFormMode::Rename { group_id } => registry.rename_group(group_id, &form.name),
+        };
+
+        match result {
+            Ok(saved) => {
+                self.group_form = None;
+                self.reload();
+                self.banner_message = Some(match form.mode {
+                    GroupFormMode::Create => format!("Created group \"{}\".", saved.name),
+                    GroupFormMode::Rename { .. } => {
+                        format!("Renamed group to \"{}\".", saved.name)
+                    }
+                });
+            }
+            Err(err) => {
+                if let Some(active) = self.group_form.as_mut() {
+                    active.error = Some(err.to_string());
+                }
+            }
+        }
+    }
+
+    /// Opens the Manage Groups modal.
+    pub fn open_manage_groups_modal(&mut self) {
+        if self.registry.is_none() {
+            return;
+        }
+
+        self.manage_groups_open = true;
+    }
+
+    /// Closes the Manage Groups modal.
+    pub fn close_manage_groups_modal(&mut self) {
+        self.manage_groups_open = false;
+    }
+
+    /// Returns `true` when the Manage Groups modal is open.
+    pub fn is_manage_groups_open(&self) -> bool {
+        self.manage_groups_open
+    }
+
+    /// Opens the Delete Group confirmation modal for `group`.
+    pub fn open_delete_group_modal(&mut self, group: ProjectGroup) {
+        self.pending_delete_group = Some(group);
+    }
+
+    /// Closes the Delete Group confirmation modal without deleting the group.
+    pub fn close_delete_group_modal(&mut self) {
+        self.pending_delete_group = None;
+    }
+
+    /// Returns the group pending deletion confirmation, if any.
+    pub fn pending_delete_group(&self) -> Option<&ProjectGroup> {
+        self.pending_delete_group.as_ref()
+    }
+
+    /// Deletes `group` from SQLite (leaving its member projects ungrouped) and reloads state.
+    pub fn confirm_delete_group(&mut self, group: ProjectGroup) {
+        let Some(registry) = &self.registry else {
+            self.pending_delete_group = None;
+            return;
+        };
+
+        match registry.delete_group(group.id) {
+            Ok(_) => {
+                self.pending_delete_group = None;
+                self.reload();
+                self.banner_message = Some(format!(
+                    "Deleted group \"{}\". Its projects are now ungrouped.",
+                    group.name
+                ));
+            }
+            Err(err) => {
+                self.pending_delete_group = None;
+                self.registry_error = Some(err.to_string());
+            }
+        }
+    }
+
+    /// Moves `group_id` one position earlier in the manual group display order.
+    pub fn move_group_up(&mut self, group_id: i64) {
+        self.move_group_by(group_id, -1);
+    }
+
+    /// Moves `group_id` one position later in the manual group display order.
+    pub fn move_group_down(&mut self, group_id: i64) {
+        self.move_group_by(group_id, 1);
+    }
+
+    /// Assigns `project_id` to `group_id` (or ungroups it when `None`) and reloads the list.
+    pub fn assign_project_group(&mut self, project_id: i64, group_id: Option<i64>) {
+        let Some(registry) = &self.registry else {
+            return;
+        };
+
+        match registry.set_project_group(project_id, group_id) {
+            Ok(updated) => {
+                self.reload();
+                let target_label = match updated.group_id.and_then(|gid| self.group_name(gid)) {
+                    Some(name) => format!("group \"{name}\""),
+                    None => "Ungrouped".to_string(),
+                };
+                self.banner_message = Some(format!(
+                    "Moved \"{}\" to {target_label}.",
+                    updated.name
+                ));
+            }
+            Err(err) => {
+                self.registry_error = Some(err.to_string());
+            }
+        }
+    }
+
+    /// Toggles the pinned status of `project_id` in SQLite and reloads the list.
+    pub fn toggle_project_pinned(&mut self, project_id: i64) {
+        let Some(registry) = &self.registry else {
+            return;
+        };
+
+        match registry.toggle_project_pinned(project_id) {
+            Ok(_) => {
+                self.reload();
+            }
+            Err(err) => {
+                self.registry_error = Some(err.to_string());
+            }
+        }
+    }
+
+    /// Moves `project_id` one position up within `scope_ordered_ids`, switching to manual sort.
+    pub fn move_project_up(&mut self, project_id: i64, scope_ordered_ids: &[i64]) {
+        self.move_project_by(project_id, scope_ordered_ids, -1);
+    }
+
+    /// Moves `project_id` one position down within `scope_ordered_ids`, switching to manual sort.
+    pub fn move_project_down(&mut self, project_id: i64, scope_ordered_ids: &[i64]) {
+        self.move_project_by(project_id, scope_ordered_ids, 1);
+    }
+
+    /// Handles dropping `dragged_id` onto `target_id` inside `target_group_id`, reassigning groups
+    /// and syncing pinned status when crossing boundaries, then persisting the new manual order.
+    pub fn drop_project_on_project(
+        &mut self,
+        dragged_id: i64,
+        target_id: i64,
+        target_group_id: Option<i64>,
+        target_scope_ids: &[i64],
+    ) {
+        if dragged_id == target_id {
+            return;
+        }
+
+        let Some((current_group_id, dragged_is_pinned)) = self
+            .projects
+            .iter()
+            .find(|project| project.id == dragged_id)
+            .map(|project| (project.group_id, project.is_pinned))
+        else {
+            return;
+        };
+
+        let Some(target_is_pinned) = self
+            .projects
+            .iter()
+            .find(|project| project.id == target_id)
+            .map(|project| project.is_pinned)
+        else {
+            return;
+        };
+
+        let Some(registry) = &self.registry else {
+            return;
+        };
+
+        if current_group_id != target_group_id {
+            if let Err(err) = registry.set_project_group(dragged_id, target_group_id) {
+                self.registry_error = Some(err.to_string());
+                return;
+            }
+        }
+
+        if dragged_is_pinned != target_is_pinned {
+            if let Err(err) = registry.set_project_pinned(dragged_id, target_is_pinned) {
+                self.registry_error = Some(err.to_string());
+                self.reload();
+                return;
+            }
+        }
+
+        if let Some(reordered) = compute_reordered_ids(target_scope_ids, dragged_id, target_id) {
+            if let Err(err) = registry.reorder_projects(&reordered) {
+                self.registry_error = Some(err.to_string());
+                self.reload();
+                return;
+            }
+
+            self.ensure_manual_sort_mode();
+        }
+
+        self.reload();
+    }
+
+    /// Handles dropping `dragged_id` onto a group header (`Some(gid)`) or Ungrouped (`None`).
+    pub fn drop_project_on_group(&mut self, dragged_id: i64, target_group_id: Option<i64>) {
+        let current_group_id = self
+            .projects
+            .iter()
+            .find(|project| project.id == dragged_id)
+            .map(|project| project.group_id);
+
+        if let Some(current_group_id) = current_group_id {
+            if current_group_id != target_group_id {
+                self.assign_project_group(dragged_id, target_group_id);
+            }
+        }
+    }
+
+    /// Persists the current [`ProjectsUiState`] to `<phlox_dir>/ui-state.json` when available.
+    fn persist_ui_state(&self) {
+        if let Some(dir) = self.phlox_dir.as_deref() {
+            let _ = save_projects_ui_state(dir, &self.ui_state);
+        }
+    }
+
+    /// Switches `ui_state.sort_mode` to [`ProjectSortMode::Manual`] and persists if it changed.
+    fn ensure_manual_sort_mode(&mut self) {
+        if self.ui_state.sort_mode != ProjectSortMode::Manual {
+            self.ui_state.sort_mode = ProjectSortMode::Manual;
+            self.persist_ui_state();
+        }
+    }
+
+    /// Shifts `group_id` by `delta` in manual group order and persists the updated order.
+    fn move_group_by(&mut self, group_id: i64, delta: isize) {
+        let current_ids: Vec<i64> = self.groups.iter().map(|group| group.id).collect();
+        let Some(reordered) = compute_moved_ids(&current_ids, group_id, delta) else {
+            return;
+        };
+
+        let Some(registry) = &self.registry else {
+            return;
+        };
+
+        match registry.reorder_groups(&reordered) {
+            Ok(()) => self.reload(),
+            Err(err) => self.registry_error = Some(err.to_string()),
+        }
+    }
+
+    /// Shifts `project_id` by `delta` within `scope_ordered_ids`, switching to manual sort mode.
+    fn move_project_by(&mut self, project_id: i64, scope_ordered_ids: &[i64], delta: isize) {
+        let Some(reordered) = compute_moved_ids(scope_ordered_ids, project_id, delta) else {
+            return;
+        };
+
+        let Some(registry) = &self.registry else {
+            return;
+        };
+
+        match registry.reorder_projects(&reordered) {
+            Ok(()) => {
+                self.ensure_manual_sort_mode();
+                self.reload();
+            }
+            Err(err) => {
+                self.registry_error = Some(err.to_string());
+            }
+        }
     }
 
     /// Re-checks disk availability for every loaded project without mutating project metadata.
@@ -347,23 +810,40 @@ impl ProjectsPanel {
         resolve_db_connection_details(project, port, phlox_dir)
     }
 
-    /// Reloads the project list and persisted database ports from SQLite.
+    /// Reloads the project list, project groups, and persisted database ports from SQLite.
     pub fn reload(&mut self) {
         let Some(registry) = &self.registry else {
             return;
         };
+
+        let mut error_message: Option<String> = None;
 
         match registry.list_projects() {
             Ok(projects) => {
                 self.db_ports = load_or_allocate_project_db_ports(registry, &projects);
                 self.path_health = compute_project_path_health(&projects);
                 self.projects = projects;
-                self.registry_error = None;
             }
             Err(err) => {
-                self.registry_error = Some(err.to_string());
+                error_message = Some(err.to_string());
             }
         }
+
+        match registry.list_groups() {
+            Ok(groups) => {
+                self.groups = groups;
+                if sanitize_ui_state(&mut self.ui_state, &self.groups, &self.projects) {
+                    self.persist_ui_state();
+                }
+            }
+            Err(err) => {
+                if error_message.is_none() {
+                    error_message = Some(err.to_string());
+                }
+            }
+        }
+
+        self.registry_error = error_message;
     }
 
     /// Reloads the selectable PHP versions list after custom PHP URLs are added or removed.
@@ -377,7 +857,8 @@ impl ProjectsPanel {
         }
     }
 
-    /// Opens the Add Project modal when the registry and PHP catalog are ready.
+    /// Opens the Add Project modal when the registry and PHP catalog are ready, pre-selecting the
+    /// active group filter if one is currently selected.
     pub fn open_add_project_modal(&mut self) {
         if self.registry.is_none() || self.available_php_versions.is_empty() {
             return;
@@ -388,8 +869,12 @@ impl ProjectsPanel {
             .first()
             .cloned()
             .unwrap_or_default();
+        let default_group_id = match self.ui_state.selected_filter {
+            ProjectListFilter::Group(gid) => Some(gid),
+            _ => None,
+        };
 
-        self.form = Some(ProjectFormState::new_add(default_php));
+        self.form = Some(ProjectFormState::new_add(default_php, default_group_id));
         self.banner_message = None;
     }
 
@@ -551,6 +1036,7 @@ impl ProjectsPanel {
                     db_engine,
                     db_version,
                     db_name,
+                    group_id: form.group_id,
                 })
             }
             FormMode::Edit { project_id } => registry.update_project(
@@ -565,6 +1051,7 @@ impl ProjectsPanel {
                     db_engine,
                     db_version,
                     db_name,
+                    group_id: form.group_id,
                 },
             ),
         };
@@ -730,6 +1217,45 @@ impl ProjectsPanel {
     }
 }
 
+/// Sanitizes `ui_state` against the loaded `groups` and `projects` lists, resetting stale group
+/// or `Ungrouped` filters to [`ProjectListFilter::All`] and pruning deleted IDs from
+/// `collapsed_group_ids`.
+///
+/// Returns `true` if any field of `ui_state` was modified.
+fn sanitize_ui_state(
+    ui_state: &mut ProjectsUiState,
+    groups: &[ProjectGroup],
+    projects: &[Project],
+) -> bool {
+    let valid_ids: BTreeSet<i64> = groups.iter().map(|group| group.id).collect();
+    let mut changed = false;
+
+    if let ProjectListFilter::Group(gid) = ui_state.selected_filter {
+        if !valid_ids.contains(&gid) {
+            ui_state.selected_filter = ProjectListFilter::All;
+            changed = true;
+        }
+    }
+
+    if ui_state.selected_filter == ProjectListFilter::Ungrouped
+        && (groups.is_empty() || !projects.iter().any(|project| project.group_id.is_none()))
+    {
+        ui_state.selected_filter = ProjectListFilter::All;
+        changed = true;
+    }
+
+    let before_len = ui_state.collapsed_group_ids.len();
+    ui_state
+        .collapsed_group_ids
+        .retain(|gid| valid_ids.contains(gid));
+
+    if ui_state.collapsed_group_ids.len() != before_len {
+        changed = true;
+    }
+
+    changed
+}
+
 /// Evaluates disk availability for every project in `projects` without mutating metadata.
 fn compute_project_path_health(projects: &[Project]) -> BTreeMap<i64, ProjectPathHealth> {
     projects
@@ -817,7 +1343,7 @@ mod tests {
     #[test]
     fn form_auto_populates_name_and_public_subfolder_on_folder_pick() {
         let project_dir = create_temp_project("my-laravel-site", Some("public"));
-        let mut form = ProjectFormState::new_add("8.4.23".to_string());
+        let mut form = ProjectFormState::new_add("8.4.23".to_string(), None);
 
         form.apply_selected_folder(&project_dir);
 
@@ -837,7 +1363,7 @@ mod tests {
 
         let temp_hosts = project_dir.join("hosts.test");
         let registry = ProjectRegistry::open_in_memory().expect("open in-memory registry");
-        let mut panel = ProjectsPanel::from_registry(registry);
+        let mut panel = ProjectsPanel::from_registry_with_dir(registry, None);
         let mut downloads = RuntimeDownloadController::with_error("test offline".to_string());
         let mut lifecycle = ProjectLifecycleController::new();
         let mut hosts = HostsController::with_hosts_path(
@@ -848,7 +1374,7 @@ mod tests {
         let php_ver = panel.available_php_versions[0].clone();
 
         // Add via form.
-        let mut add_form = ProjectFormState::new_add(php_ver.clone());
+        let mut add_form = ProjectFormState::new_add(php_ver.clone(), None);
         add_form.apply_selected_folder(&project_dir);
         panel.form = Some(add_form);
         panel.submit_active_form(&mut downloads, &mut lifecycle, &mut hosts, None);
@@ -880,7 +1406,7 @@ mod tests {
         assert_eq!(panel.projects[0].protocol, "https");
 
         // Adding a second project with a duplicate domain surfaces an inline validation error.
-        let mut dup_form = ProjectFormState::new_add(php_ver);
+        let mut dup_form = ProjectFormState::new_add(php_ver, None);
         dup_form.apply_selected_folder(&second_dir);
         dup_form.domain = "shop.local".to_string();
         dup_form.domain_edited_manually = true;
@@ -911,8 +1437,10 @@ mod tests {
         let project_dir = create_temp_project("crm", Some("public"));
         let temp_hosts = project_dir.join("hosts.test");
         let registry = ProjectRegistry::open_in_memory().expect("open in-memory registry");
-        let mut panel = ProjectsPanel::from_registry(registry);
-        panel.phlox_dir = Some(PathBuf::from("/tmp/phlox-test-dir"));
+        let mut panel = ProjectsPanel::from_registry_with_dir(
+            registry,
+            Some(PathBuf::from("/tmp/phlox-test-dir")),
+        );
 
         let mut downloads = RuntimeDownloadController::with_error("test offline".to_string());
         let mut lifecycle = ProjectLifecycleController::new();
@@ -929,7 +1457,7 @@ mod tests {
         assert!(!pg_versions.is_empty());
 
         // 1. Add project with MySQL selected from catalog versions.
-        let mut add_form = ProjectFormState::new_add(php_ver);
+        let mut add_form = ProjectFormState::new_add(php_ver, None);
         add_form.apply_selected_folder(&project_dir);
         add_form.select_db_engine(Some(DbEngine::Mysql), &mysql_versions);
         assert_eq!(add_form.db_engine, Some(DbEngine::Mysql));
@@ -1063,6 +1591,7 @@ mod tests {
                 db_engine: Some("mysql".to_string()),
                 db_version: Some(mysql_ver.clone()),
                 db_name: Some("preserve_db".to_string()),
+                group_id: None,
             })
             .expect("add proj a");
         let proj_b = registry
@@ -1076,10 +1605,11 @@ mod tests {
                 db_engine: Some("mysql".to_string()),
                 db_version: Some(mysql_ver),
                 db_name: Some("drop_db".to_string()),
+                group_id: None,
             })
             .expect("add proj b");
 
-        let mut panel = ProjectsPanel::from_registry(registry);
+        let mut panel = ProjectsPanel::from_registry_with_dir(registry, None);
         let lifecycle = ProjectLifecycleController::new();
         let mut hosts = HostsController::with_hosts_path(
             dir_a.join("hosts.test"),
@@ -1147,10 +1677,11 @@ mod tests {
                 db_engine: None,
                 db_version: None,
                 db_name: None,
+                group_id: None,
             })
             .expect("register project");
 
-        let mut panel = ProjectsPanel::from_registry(registry);
+        let mut panel = ProjectsPanel::from_registry_with_dir(registry, None);
         let mut downloads = RuntimeDownloadController::with_error("test offline".to_string());
         let mut lifecycle = ProjectLifecycleController::new();
         let mut hosts = HostsController::with_hosts_path(
@@ -1227,5 +1758,358 @@ mod tests {
 
         let _ = fs::remove_dir_all(&moved_root);
         let _ = fs::remove_dir_all(&project_dir);
+    }
+
+    #[test]
+    fn panel_creates_renames_reorders_deletes_groups_and_sanitizes_stale_filter() {
+        let phlox_dir = create_temp_project("ui-state-groups", None);
+        let registry = ProjectRegistry::open_in_memory().expect("open in-memory registry");
+        let mut panel = ProjectsPanel::from_registry_with_dir(registry, Some(phlox_dir.clone()));
+
+        // Create two groups via modal.
+        panel.open_create_group_modal();
+        panel.active_group_form_mut().expect("group form").name = "Clients".to_string();
+        panel.submit_group_form();
+        assert!(panel.active_group_form().is_none());
+        assert_eq!(panel.groups().len(), 1);
+        assert_eq!(panel.groups()[0].name, "Clients");
+
+        panel.open_create_group_modal();
+        panel.active_group_form_mut().expect("group form").name = "Internal".to_string();
+        panel.submit_group_form();
+        assert_eq!(panel.groups().len(), 2);
+
+        let clients_id = panel.groups()[0].id;
+        let internal_id = panel.groups()[1].id;
+
+        // Duplicate group name surfaces an inline form error and keeps modal open.
+        panel.open_create_group_modal();
+        panel.active_group_form_mut().expect("group form").name = "clients".to_string();
+        panel.submit_group_form();
+        assert!(panel
+            .active_group_form()
+            .and_then(|f| f.error.as_deref())
+            .is_some());
+        panel.close_group_form_modal();
+
+        // Rename "Internal" -> "Tools".
+        let internal_group = panel.groups()[1].clone();
+        panel.open_rename_group_modal(&internal_group);
+        panel.active_group_form_mut().expect("rename form").name = "Tools".to_string();
+        panel.submit_group_form();
+        assert_eq!(panel.group_name(internal_id), Some("Tools"));
+
+        // Reorder: move "Tools" up ahead of "Clients".
+        panel.move_group_up(internal_id);
+        assert_eq!(
+            panel.groups().iter().map(|g| g.id).collect::<Vec<_>>(),
+            vec![internal_id, clients_id]
+        );
+
+        // Select "Clients" filter and collapse it; pre-selects group in Add Project modal.
+        panel.set_selected_filter(ProjectListFilter::Group(clients_id));
+        panel.toggle_group_collapsed(clients_id);
+        assert!(panel.is_group_collapsed(clients_id));
+        panel.open_add_project_modal();
+        assert_eq!(
+            panel.active_form().expect("add form").group_id,
+            Some(clients_id)
+        );
+        panel.close_form_modal();
+
+        // Deleting the selected group resets `selected_filter` to `All` and prunes collapsed IDs.
+        let clients_group = panel
+            .groups()
+            .iter()
+            .find(|g| g.id == clients_id)
+            .expect("clients group")
+            .clone();
+        panel.open_delete_group_modal(clients_group.clone());
+        assert_eq!(
+            panel.pending_delete_group().map(|g| g.id),
+            Some(clients_id)
+        );
+        panel.confirm_delete_group(clients_group);
+
+        assert!(panel.pending_delete_group().is_none());
+        assert_eq!(panel.groups().len(), 1);
+        assert_eq!(panel.selected_filter(), ProjectListFilter::All);
+        assert!(!panel.is_group_collapsed(clients_id));
+
+        let _ = fs::remove_dir_all(&phlox_dir);
+    }
+
+    #[test]
+    fn panel_toggles_pin_assigns_groups_and_switches_to_manual_sort_on_reorder() {
+        let phlox_dir = create_temp_project("ui-state-org", None);
+        let dir_a = create_temp_project("org-a", None);
+        let dir_b = create_temp_project("org-b", None);
+        let dir_c = create_temp_project("org-c", None);
+
+        let registry = ProjectRegistry::open_in_memory().expect("open in-memory registry");
+        let php_ver = registry.available_php_versions()[0].clone();
+        let group = registry.create_group("Work").expect("create group");
+
+        let proj_a = registry
+            .add_project(NewProject {
+                name: Some("Alpha".to_string()),
+                domain: None,
+                protocol: None,
+                root_path: dir_a.clone(),
+                public_subfolder: None,
+                php_version: php_ver.clone(),
+                db_engine: None,
+                db_version: None,
+                db_name: None,
+                group_id: Some(group.id),
+            })
+            .expect("add alpha");
+        let proj_b = registry
+            .add_project(NewProject {
+                name: Some("Beta".to_string()),
+                domain: None,
+                protocol: None,
+                root_path: dir_b.clone(),
+                public_subfolder: None,
+                php_version: php_ver.clone(),
+                db_engine: None,
+                db_version: None,
+                db_name: None,
+                group_id: Some(group.id),
+            })
+            .expect("add beta");
+        let proj_c = registry
+            .add_project(NewProject {
+                name: Some("Gamma".to_string()),
+                domain: None,
+                protocol: None,
+                root_path: dir_c.clone(),
+                public_subfolder: None,
+                php_version: php_ver,
+                db_engine: None,
+                db_version: None,
+                db_name: None,
+                group_id: None,
+            })
+            .expect("add gamma");
+
+        let mut panel = ProjectsPanel::from_registry_with_dir(registry, Some(phlox_dir.clone()));
+
+        // Toggle pin on Alpha.
+        panel.toggle_project_pinned(proj_a.id);
+        assert!(
+            panel
+                .projects()
+                .iter()
+                .find(|p| p.id == proj_a.id)
+                .expect("alpha")
+                .is_pinned
+        );
+
+        // Assign Gamma to Work group.
+        panel.assign_project_group(proj_c.id, Some(group.id));
+        assert_eq!(
+            panel
+                .projects()
+                .iter()
+                .find(|p| p.id == proj_c.id)
+                .expect("gamma")
+                .group_id,
+            Some(group.id)
+        );
+
+        // Switch to NameAsc, then manually move Beta up: sort_mode must switch to Manual.
+        panel.set_sort_mode(ProjectSortMode::NameAsc);
+        assert_eq!(panel.sort_mode(), ProjectSortMode::NameAsc);
+
+        panel.move_project_up(proj_b.id, &[proj_a.id, proj_b.id, proj_c.id]);
+        assert_eq!(panel.sort_mode(), ProjectSortMode::Manual);
+
+        let beta = panel
+            .projects()
+            .iter()
+            .find(|p| p.id == proj_b.id)
+            .expect("beta");
+        let alpha = panel
+            .projects()
+            .iter()
+            .find(|p| p.id == proj_a.id)
+            .expect("alpha");
+        assert!(beta.sort_order < alpha.sort_order);
+
+        // Cross-group drop: move Gamma back to Ungrouped via drop_project_on_group.
+        panel.drop_project_on_group(proj_c.id, None);
+        assert_eq!(
+            panel
+                .projects()
+                .iter()
+                .find(|p| p.id == proj_c.id)
+                .expect("gamma")
+                .group_id,
+            None
+        );
+
+        // Drop Gamma onto Alpha inside Work group: reassigns group and reorders to index 0.
+        panel.set_sort_mode(ProjectSortMode::RecentlyStarted);
+        panel.drop_project_on_project(
+            proj_c.id,
+            proj_a.id,
+            Some(group.id),
+            &[proj_a.id, proj_b.id],
+        );
+        assert_eq!(panel.sort_mode(), ProjectSortMode::Manual);
+        let gamma = panel
+            .projects()
+            .iter()
+            .find(|p| p.id == proj_c.id)
+            .expect("gamma");
+        assert_eq!(gamma.group_id, Some(group.id));
+        assert_eq!(gamma.sort_order, 0);
+
+        let _ = fs::remove_dir_all(&phlox_dir);
+        let _ = fs::remove_dir_all(&dir_a);
+        let _ = fs::remove_dir_all(&dir_b);
+        let _ = fs::remove_dir_all(&dir_c);
+    }
+
+    #[test]
+    fn sanitizes_ungrouped_filter_when_no_ungrouped_projects_or_no_groups_remain() {
+        let phlox_dir = create_temp_project("ui-state-ungrouped", None);
+        let dir_a = create_temp_project("ungrouped-a", None);
+
+        let registry = ProjectRegistry::open_in_memory().expect("open in-memory registry");
+        let php_ver = registry.available_php_versions()[0].clone();
+        let group = registry.create_group("Clients").expect("create group");
+        let proj = registry
+            .add_project(NewProject {
+                name: Some("Solo".to_string()),
+                domain: None,
+                protocol: None,
+                root_path: dir_a.clone(),
+                public_subfolder: None,
+                php_version: php_ver,
+                db_engine: None,
+                db_version: None,
+                db_name: None,
+                group_id: None,
+            })
+            .expect("add ungrouped project");
+
+        let mut panel = ProjectsPanel::from_registry_with_dir(registry, Some(phlox_dir.clone()));
+        panel.set_selected_filter(ProjectListFilter::Ungrouped);
+        assert_eq!(panel.selected_filter(), ProjectListFilter::Ungrouped);
+
+        // Assigning the last ungrouped project into a group resets filter to All and persists.
+        panel.assign_project_group(proj.id, Some(group.id));
+        assert_eq!(panel.selected_filter(), ProjectListFilter::All);
+        let persisted = load_projects_ui_state(&phlox_dir).expect("load persisted ui state");
+        assert_eq!(persisted.selected_filter, ProjectListFilter::All);
+
+        // Move project back to Ungrouped, re-select Ungrouped, then delete the only group.
+        panel.assign_project_group(proj.id, None);
+        panel.set_selected_filter(ProjectListFilter::Ungrouped);
+        assert_eq!(panel.selected_filter(), ProjectListFilter::Ungrouped);
+
+        panel.confirm_delete_group(group);
+        assert!(panel.groups().is_empty());
+        assert_eq!(panel.selected_filter(), ProjectListFilter::All);
+        let persisted_after_delete =
+            load_projects_ui_state(&phlox_dir).expect("load persisted ui state after delete");
+        assert_eq!(persisted_after_delete.selected_filter, ProjectListFilter::All);
+
+        let _ = fs::remove_dir_all(&phlox_dir);
+        let _ = fs::remove_dir_all(&dir_a);
+    }
+
+    #[test]
+    fn drop_project_on_project_syncs_pinned_status_across_partitions() {
+        let phlox_dir = create_temp_project("ui-state-pin-drop", None);
+        let dir_a = create_temp_project("pin-a", None);
+        let dir_b = create_temp_project("pin-b", None);
+        let dir_c = create_temp_project("pin-c", None);
+
+        let registry = ProjectRegistry::open_in_memory().expect("open in-memory registry");
+        let php_ver = registry.available_php_versions()[0].clone();
+
+        let proj_a = registry
+            .add_project(NewProject {
+                name: Some("Alpha".to_string()),
+                domain: None,
+                protocol: None,
+                root_path: dir_a.clone(),
+                public_subfolder: None,
+                php_version: php_ver.clone(),
+                db_engine: None,
+                db_version: None,
+                db_name: None,
+                group_id: None,
+            })
+            .expect("add alpha");
+        let proj_b = registry
+            .add_project(NewProject {
+                name: Some("Beta".to_string()),
+                domain: None,
+                protocol: None,
+                root_path: dir_b.clone(),
+                public_subfolder: None,
+                php_version: php_ver.clone(),
+                db_engine: None,
+                db_version: None,
+                db_name: None,
+                group_id: None,
+            })
+            .expect("add beta");
+        let proj_c = registry
+            .add_project(NewProject {
+                name: Some("Gamma".to_string()),
+                domain: None,
+                protocol: None,
+                root_path: dir_c.clone(),
+                public_subfolder: None,
+                php_version: php_ver,
+                db_engine: None,
+                db_version: None,
+                db_name: None,
+                group_id: None,
+            })
+            .expect("add gamma");
+
+        let mut panel = ProjectsPanel::from_registry_with_dir(registry, Some(phlox_dir.clone()));
+        panel.toggle_project_pinned(proj_a.id);
+
+        // Drag unpinned Gamma onto pinned Alpha (target partition is pinned: [Alpha]).
+        panel.drop_project_on_project(proj_c.id, proj_a.id, None, &[proj_a.id]);
+        let gamma_after_pin = panel
+            .projects()
+            .iter()
+            .find(|p| p.id == proj_c.id)
+            .expect("gamma");
+        let alpha_after_pin = panel
+            .projects()
+            .iter()
+            .find(|p| p.id == proj_a.id)
+            .expect("alpha");
+        assert!(gamma_after_pin.is_pinned);
+        assert!(gamma_after_pin.sort_order < alpha_after_pin.sort_order);
+
+        // Drag pinned Gamma onto unpinned Beta (target partition is unpinned: [Beta]).
+        panel.drop_project_on_project(proj_c.id, proj_b.id, None, &[proj_b.id]);
+        let gamma_after_unpin = panel
+            .projects()
+            .iter()
+            .find(|p| p.id == proj_c.id)
+            .expect("gamma");
+        let beta_after_unpin = panel
+            .projects()
+            .iter()
+            .find(|p| p.id == proj_b.id)
+            .expect("beta");
+        assert!(!gamma_after_unpin.is_pinned);
+        assert!(gamma_after_unpin.sort_order < beta_after_unpin.sort_order);
+
+        let _ = fs::remove_dir_all(&phlox_dir);
+        let _ = fs::remove_dir_all(&dir_a);
+        let _ = fs::remove_dir_all(&dir_b);
+        let _ = fs::remove_dir_all(&dir_c);
     }
 }

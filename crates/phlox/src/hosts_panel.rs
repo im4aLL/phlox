@@ -288,6 +288,10 @@ mod tests {
             db_engine: None,
             db_version: None,
             db_name: None,
+            group_id: None,
+            sort_order: 0,
+            is_pinned: false,
+            last_started_at: None,
             created_at: 1,
             updated_at: 1,
         }

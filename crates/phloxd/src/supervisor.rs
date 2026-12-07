@@ -413,6 +413,7 @@ impl ProcessSupervisor {
             return Err(err);
         }
 
+        self.touch_project_last_started_best_effort(project_id);
         self.refresh_active_db_web_ui_configs();
         append_daemon_log(
             &self.config.phlox_dir,
@@ -495,6 +496,7 @@ impl ProcessSupervisor {
             return Err(err);
         }
 
+        self.touch_project_last_started_best_effort(project_id);
         self.prune_unused_php_fpm();
         self.mysql.prune_unused(&self.active_projects);
         self.postgres.prune_unused(&self.active_projects);
@@ -1350,6 +1352,13 @@ impl ProcessSupervisor {
         registry
             .get_project(project_id)?
             .ok_or(SupervisorError::ProjectNotFound(project_id))
+    }
+
+    /// Best-effort update of `last_started_at` in SQLite so a DB touch never fails an active site.
+    fn touch_project_last_started_best_effort(&self, project_id: i64) {
+        if let Ok(registry) = ProjectRegistry::open(&self.config.db_path) {
+            let _ = registry.touch_project_last_started(project_id);
+        }
     }
 
     /// Validates that both the project root and effective document root exist as directories.

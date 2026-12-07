@@ -10,6 +10,7 @@ pub mod menu_bar;
 pub mod onboarding_wizard;
 pub mod php_ini;
 pub mod project_actions;
+pub mod projects_organization;
 pub mod projects_panel;
 pub mod runtime_downloads;
 pub mod runtimes_panel;

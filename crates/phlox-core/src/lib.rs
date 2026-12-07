@@ -21,6 +21,7 @@ pub mod runtime_inventory;
 pub mod setup;
 pub mod shell_path;
 pub mod shim;
+pub mod ui_state;
 pub mod uninstall;
 
 pub use archive::{extract_archive, ArchiveError};
@@ -95,12 +96,13 @@ pub use paths::{
     php_fpm_socket_path, php_ini_path, php_ini_path_from_phlox_dir, phpmyadmin_config_path,
     phpmyadmin_temp_dir, postgres_data_dir, postgres_socket_dir, postgres_socket_file,
     project_error_log_path, project_logs_dir, resolve_db_path, resolve_phlox_dir,
-    resolve_runtimes_dir, resolve_socket_path, run_dir_from_phlox_dir, runtime_install_dir,
-    service_log_path, service_logs_dir, tmp_dir_from_phlox_dir, BIN_DIR_NAME, CADDY_DIR_NAME,
-    CADDY_LOCAL_CA_REL_PATH, COMPOSER_DIR_NAME, COMPOSER_PHAR_FILE_NAME, DATA_DIR_NAME,
-    ONBOARDING_FILE_NAME, PHLOX_DATA_DIR_ENV, PHLOX_DB_ENV, PHLOX_HOME_ENV, PHLOX_RUNTIMES_ENV,
-    PHLOX_SOCKET_ENV, PHP_INI_FILE_NAME, PROJECT_LOGS_DIR_NAME, SERVICE_LOGS_DIR_NAME,
-    TMP_DIR_NAME,
+    resolve_runtimes_dir, resolve_socket_path, resolve_ui_state_path, run_dir_from_phlox_dir,
+    runtime_install_dir, service_log_path, service_logs_dir, tmp_dir_from_phlox_dir,
+    ui_state_path_from_phlox_dir, BIN_DIR_NAME, CADDY_DIR_NAME, CADDY_LOCAL_CA_REL_PATH,
+    COMPOSER_DIR_NAME, COMPOSER_PHAR_FILE_NAME, DATA_DIR_NAME, ONBOARDING_FILE_NAME,
+    PHLOX_DATA_DIR_ENV, PHLOX_DB_ENV, PHLOX_HOME_ENV, PHLOX_RUNTIMES_ENV, PHLOX_SOCKET_ENV,
+    PHP_INI_FILE_NAME, PROJECT_LOGS_DIR_NAME, SERVICE_LOGS_DIR_NAME, TMP_DIR_NAME,
+    UI_STATE_FILE_NAME,
 };
 pub use ports::{check_caddy_ports, probe_port_conflict, PortCheckOptions, PortConflict};
 pub use process_memory::{current_process_rss_bytes, ProcessMemorySnapshot};
@@ -108,8 +110,9 @@ pub use project::{
     default_domain_for_slug, default_project_name, derive_db_name, detect_public_subfolder,
     is_reserved_domain, is_test_tld, normalize_db_engine, normalize_db_name, normalize_domain,
     normalize_protocol, normalize_public_subfolder, requires_hosts_fallback, slugify,
-    DatabaseInstance, DbEngine, NewProject, Project, ProjectPathHealth, RegistryError,
-    UpdateProject, DEFAULT_PROTOCOL, PROTOCOL_HTTP, PROTOCOL_HTTPS, RESERVED_DOMAINS,
+    DatabaseInstance, DbEngine, NewProject, Project, ProjectGroup, ProjectPathHealth,
+    RegistryError, UpdateProject, DEFAULT_PROTOCOL, PROTOCOL_HTTP, PROTOCOL_HTTPS,
+    RESERVED_DOMAINS,
 };
 pub use registry::ProjectRegistry;
 pub use runtime::{
@@ -139,6 +142,10 @@ pub use shim::{
     install_shims_for_phlox_dir, load_projects_readonly, lookup_db_port_readonly,
     match_project_for_dir, resolve_project_for_dir, resolve_shim_execution, ShimContext, ShimError,
     ShimExecutionPlan, ShimTool, PHLOX_SHIM_TOOL_ENV, PHLOX_SHIM_TOOL_FLAG_PREFIX,
+};
+pub use ui_state::{
+    load_projects_ui_state, save_projects_ui_state, ProjectListFilter, ProjectSortMode,
+    ProjectsUiState,
 };
 pub use uninstall::{
     apply_uninstall_plan_to_root, build_elevated_uninstall_command, build_uninstall_plan,

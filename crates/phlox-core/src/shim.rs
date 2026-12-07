@@ -932,6 +932,10 @@ fn map_project_row(row: &Row<'_>) -> rusqlite::Result<Project> {
         db_engine: row.get(8)?,
         db_version: row.get(9)?,
         db_name: row.get(10)?,
+        group_id: None,
+        sort_order: 0,
+        is_pinned: false,
+        last_started_at: None,
         created_at: row.get(11)?,
         updated_at: row.get(12)?,
     })
@@ -1113,6 +1117,10 @@ mod tests {
             db_engine: db_engine.map(str::to_string),
             db_version: db_version.map(str::to_string),
             db_name: db_engine.map(|_| format!("db_{id}")),
+            group_id: None,
+            sort_order: 0,
+            is_pinned: false,
+            last_started_at: None,
             created_at: 0,
             updated_at: 0,
         }

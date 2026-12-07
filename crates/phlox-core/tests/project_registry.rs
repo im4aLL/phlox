@@ -1,12 +1,14 @@
 //! Integration tests for the SQLite project registry, auto-detection, and validation.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use phlox_core::{
-    default_project_name, detect_public_subfolder, NewProject, ProjectRegistry, RegistryError,
-    UpdateProject,
+    default_project_name, detect_public_subfolder, load_projects_ui_state, resolve_ui_state_path,
+    save_projects_ui_state, ui_state_path_from_phlox_dir, NewProject, ProjectListFilter,
+    ProjectRegistry, ProjectSortMode, ProjectsUiState, RegistryError, UpdateProject,
 };
 
 /// Monotonic counter used to give each test its own isolated temporary workspace.
@@ -88,6 +90,7 @@ fn crud_persists_across_reopened_database() {
                 db_engine: None,
                 db_version: None,
                 db_name: None,
+                group_id: None,
             })
             .expect("add project");
 
@@ -128,6 +131,7 @@ fn crud_persists_across_reopened_database() {
                     db_engine: None,
                     db_version: None,
                     db_name: None,
+                    group_id: None,
                 },
             )
             .expect("update project");
@@ -222,6 +226,7 @@ fn removing_project_never_deletes_files_on_disk() {
             db_engine: None,
             db_version: None,
             db_name: None,
+            group_id: None,
         })
         .expect("add project");
 
@@ -267,6 +272,7 @@ fn rejects_duplicate_and_invalid_paths_subfolders_and_php_versions() {
             db_engine: None,
             db_version: None,
             db_name: None,
+            group_id: None,
         })
         .expect_err("missing path should fail");
     assert!(matches!(err, RegistryError::InvalidRootPath { .. }));
@@ -283,6 +289,7 @@ fn rejects_duplicate_and_invalid_paths_subfolders_and_php_versions() {
             db_engine: None,
             db_version: None,
             db_name: None,
+            group_id: None,
         })
         .expect_err("file path should fail");
     assert!(matches!(err, RegistryError::InvalidRootPath { .. }));
@@ -299,6 +306,7 @@ fn rejects_duplicate_and_invalid_paths_subfolders_and_php_versions() {
             db_engine: None,
             db_version: None,
             db_name: None,
+            group_id: None,
         })
         .expect_err("unsupported PHP version should fail");
     assert!(matches!(err, RegistryError::UnsupportedPhpVersion { .. }));
@@ -315,6 +323,7 @@ fn rejects_duplicate_and_invalid_paths_subfolders_and_php_versions() {
             db_engine: None,
             db_version: None,
             db_name: None,
+            group_id: None,
         })
         .expect_err("traversal subfolder should fail");
     assert!(matches!(err, RegistryError::InvalidPublicSubfolder { .. }));
@@ -331,6 +340,7 @@ fn rejects_duplicate_and_invalid_paths_subfolders_and_php_versions() {
             db_engine: None,
             db_version: None,
             db_name: None,
+            group_id: None,
         })
         .expect("add site-a");
 
@@ -345,6 +355,7 @@ fn rejects_duplicate_and_invalid_paths_subfolders_and_php_versions() {
             db_engine: None,
             db_version: None,
             db_name: None,
+            group_id: None,
         })
         .expect("add site-b");
 
@@ -360,6 +371,7 @@ fn rejects_duplicate_and_invalid_paths_subfolders_and_php_versions() {
             db_engine: None,
             db_version: None,
             db_name: None,
+            group_id: None,
         })
         .expect_err("duplicate path should fail");
     assert!(matches!(err, RegistryError::DuplicateRootPath(_)));
@@ -378,6 +390,7 @@ fn rejects_duplicate_and_invalid_paths_subfolders_and_php_versions() {
                 db_engine: None,
                 db_version: None,
                 db_name: None,
+                group_id: None,
             },
         )
         .expect_err("updating to another project's path should fail");
@@ -397,6 +410,7 @@ fn rejects_duplicate_and_invalid_paths_subfolders_and_php_versions() {
                 db_engine: None,
                 db_version: None,
                 db_name: None,
+                group_id: None,
             },
         )
         .expect_err("empty name should fail");
@@ -416,6 +430,7 @@ fn rejects_duplicate_and_invalid_paths_subfolders_and_php_versions() {
                 db_engine: None,
                 db_version: None,
                 db_name: None,
+                group_id: None,
             },
         )
         .expect_err("missing ID should fail");
@@ -445,6 +460,7 @@ fn disambiguates_slug_and_domain_for_same_folder_name() {
             db_engine: None,
             db_version: None,
             db_name: None,
+            group_id: None,
         })
         .expect("add first app");
 
@@ -459,6 +475,7 @@ fn disambiguates_slug_and_domain_for_same_folder_name() {
             db_engine: None,
             db_version: None,
             db_name: None,
+            group_id: None,
         })
         .expect("add second app");
 
@@ -494,6 +511,7 @@ fn validates_custom_domains_prevents_duplicates_and_rejects_reserved_domains() {
             db_engine: None,
             db_version: None,
             db_name: None,
+            group_id: None,
         })
         .expect_err("pma.test should be rejected");
     assert!(matches!(err, RegistryError::ReservedDomain(ref d) if d == "pma.test"));
@@ -509,6 +527,7 @@ fn validates_custom_domains_prevents_duplicates_and_rejects_reserved_domains() {
             db_engine: None,
             db_version: None,
             db_name: None,
+            group_id: None,
         })
         .expect_err("adminer.test should be rejected");
     assert!(matches!(err, RegistryError::ReservedDomain(ref d) if d == "adminer.test"));
@@ -525,6 +544,7 @@ fn validates_custom_domains_prevents_duplicates_and_rejects_reserved_domains() {
             db_engine: None,
             db_version: None,
             db_name: None,
+            group_id: None,
         })
         .expect("add custom domain project");
     assert_eq!(first.domain, "api.myapp.test");
@@ -541,6 +561,7 @@ fn validates_custom_domains_prevents_duplicates_and_rejects_reserved_domains() {
             db_engine: None,
             db_version: None,
             db_name: None,
+            group_id: None,
         })
         .expect_err("duplicate domain on add should fail");
     assert!(matches!(err, RegistryError::DuplicateDomain(ref d) if d == "api.myapp.test"));
@@ -557,6 +578,7 @@ fn validates_custom_domains_prevents_duplicates_and_rejects_reserved_domains() {
             db_engine: None,
             db_version: None,
             db_name: None,
+            group_id: None,
         })
         .expect("add custom TLD project");
     assert_eq!(second.domain, "portal.local");
@@ -575,6 +597,7 @@ fn validates_custom_domains_prevents_duplicates_and_rejects_reserved_domains() {
                 db_engine: None,
                 db_version: None,
                 db_name: None,
+                group_id: None,
             },
         )
         .expect_err("duplicate domain on update should fail");
@@ -594,6 +617,7 @@ fn validates_custom_domains_prevents_duplicates_and_rejects_reserved_domains() {
                 db_engine: None,
                 db_version: None,
                 db_name: None,
+                group_id: None,
             },
         )
         .expect("update domain to portal.dev");
@@ -611,6 +635,7 @@ fn validates_custom_domains_prevents_duplicates_and_rejects_reserved_domains() {
             db_engine: None,
             db_version: None,
             db_name: None,
+            group_id: None,
         })
         .expect("auto-allocate non-reserved domain for pma folder");
     assert_ne!(pma_folder.domain, "pma.test");
@@ -643,6 +668,7 @@ fn persists_and_toggles_project_protocol_across_reopened_database() {
                 db_engine: None,
                 db_version: None,
                 db_name: None,
+                group_id: None,
             })
             .expect("add HTTPS project");
         assert_eq!(secure.protocol, "https");
@@ -660,6 +686,7 @@ fn persists_and_toggles_project_protocol_across_reopened_database() {
                 db_engine: None,
                 db_version: None,
                 db_name: None,
+                group_id: None,
             })
             .expect_err("invalid protocol should fail");
         assert!(matches!(err, RegistryError::InvalidProtocol(_)));
@@ -676,6 +703,7 @@ fn persists_and_toggles_project_protocol_across_reopened_database() {
                 db_engine: None,
                 db_version: None,
                 db_name: None,
+                group_id: None,
             })
             .expect("add default HTTP project");
         assert_eq!(plain.protocol, "http");
@@ -745,6 +773,7 @@ fn persists_project_db_config_and_validates_versions_across_reopen() {
                 db_engine: Some("mysql".to_string()),
                 db_version: Some("8.4.13.1".to_string()),
                 db_name: None,
+                group_id: None,
             })
             .expect("add mysql project");
 
@@ -764,6 +793,7 @@ fn persists_project_db_config_and_validates_versions_across_reopen() {
                 db_engine: Some("MariaDB".to_string()),
                 db_version: Some("11.8.10".to_string()),
                 db_name: Some("custom_maria_db".to_string()),
+                group_id: None,
             })
             .expect("add mariadb project");
 
@@ -783,6 +813,7 @@ fn persists_project_db_config_and_validates_versions_across_reopen() {
                 db_engine: Some("sqlite".to_string()),
                 db_version: None,
                 db_name: None,
+                group_id: None,
             })
             .expect("add sqlite project");
 
@@ -804,6 +835,7 @@ fn persists_project_db_config_and_validates_versions_across_reopen() {
                     db_engine: Some("mysql".to_string()),
                     db_version: None,
                     db_name: None,
+                    group_id: None,
                 },
             )
             .expect_err("missing db_version should fail");
@@ -823,6 +855,7 @@ fn persists_project_db_config_and_validates_versions_across_reopen() {
                     db_engine: Some("mysql".to_string()),
                     db_version: Some("5.5.0".to_string()),
                     db_name: None,
+                    group_id: None,
                 },
             )
             .expect_err("unsupported mysql version should fail");
@@ -1043,6 +1076,7 @@ fn validates_postgres_versions_and_persists_ports_avoiding_5432() {
                 db_engine: Some("postgres".to_string()),
                 db_version: Some("18.7.0".to_string()),
                 db_name: None,
+                group_id: None,
             })
             .expect("add postgres project");
 
@@ -1060,6 +1094,7 @@ fn validates_postgres_versions_and_persists_ports_avoiding_5432() {
             db_engine: Some("postgresql".to_string()),
             db_version: Some("12.0.0".to_string()),
             db_name: None,
+            group_id: None,
         });
         assert!(matches!(
             unsupported,
@@ -1108,4 +1143,364 @@ fn validates_postgres_versions_and_persists_ports_avoiding_5432() {
             .expect("persisted pg 17.12.0 port"),
         port_17
     );
+}
+
+#[test]
+fn migrates_v2_database_to_v3_with_groups_and_ordering_columns() {
+    let temp = TempDir::new("v2-migration");
+    let db_path = temp.path().join("phlox.db");
+    let site_dir = temp.path().join("v2-site");
+    fs::create_dir_all(&site_dir).expect("create site_dir");
+    let canonical = fs::canonicalize(&site_dir).expect("canonicalize site_dir");
+
+    // Seed a v2 SQLite database lacking `project_groups` and the v3 project columns.
+    {
+        let conn = rusqlite::Connection::open(&db_path).expect("open raw sqlite");
+        conn.execute_batch(
+            "CREATE TABLE projects (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                slug TEXT NOT NULL UNIQUE,
+                domain TEXT NOT NULL UNIQUE,
+                protocol TEXT NOT NULL DEFAULT 'http' CHECK (protocol IN ('http', 'https')),
+                root_path TEXT NOT NULL UNIQUE,
+                public_subfolder TEXT,
+                php_version TEXT NOT NULL,
+                db_engine TEXT,
+                db_version TEXT,
+                db_name TEXT,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+            CREATE TABLE database_instances (
+                engine TEXT NOT NULL,
+                version TEXT NOT NULL,
+                port INTEGER NOT NULL UNIQUE CHECK (port > 0 AND port <= 65535),
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL,
+                PRIMARY KEY (engine, version)
+            );
+            PRAGMA user_version = 2;",
+        )
+        .expect("create v2 schema");
+
+        conn.execute(
+            "INSERT INTO projects (
+                name, slug, domain, protocol, root_path, public_subfolder,
+                php_version, db_engine, db_version, db_name, created_at, updated_at
+            ) VALUES ('V2 App', 'v2-app', 'v2-app.test', 'http', ?1, NULL, '8.4.23', NULL, NULL, NULL, 200, 200)",
+            rusqlite::params![canonical.to_str().unwrap()],
+        )
+        .expect("insert v2 project");
+    }
+
+    let registry = ProjectRegistry::open(&db_path).expect("open migrated v3 registry");
+    let projects = registry.list_projects().expect("list migrated projects");
+
+    assert_eq!(projects.len(), 1);
+    assert_eq!(projects[0].slug, "v2-app");
+    assert_eq!(projects[0].group_id, None);
+    assert_eq!(projects[0].sort_order, 0);
+    assert!(!projects[0].is_pinned);
+    assert_eq!(projects[0].last_started_at, None);
+
+    assert!(registry.list_groups().expect("list groups").is_empty());
+    let group = registry
+        .create_group("Client Work")
+        .expect("create group on migrated db");
+    assert_eq!(group.name, "Client Work");
+
+    // Assign migrated project to the group, then delete the group and verify ON DELETE SET NULL.
+    let assigned = registry
+        .set_project_group(projects[0].id, Some(group.id))
+        .expect("assign migrated project to group");
+    assert_eq!(assigned.group_id, Some(group.id));
+
+    assert!(registry.delete_group(group.id).expect("delete migrated group"));
+
+    let after_delete = registry
+        .get_project(projects[0].id)
+        .expect("get migrated project after group delete")
+        .expect("migrated project still exists");
+    assert_eq!(after_delete.group_id, None);
+
+    drop(registry);
+
+    let conn = rusqlite::Connection::open(&db_path).expect("reopen raw sqlite");
+    let version: u32 = conn
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .expect("read user_version");
+    assert_eq!(version, 3);
+}
+
+#[test]
+fn group_crud_validation_reordering_and_delete_ungroups_projects() {
+    let temp = TempDir::new("group-crud");
+    let db_path = temp.path().join("phlox.db");
+    let site_dir = temp.path().join("client-site");
+    fs::create_dir_all(&site_dir).expect("create site_dir");
+
+    let (alpha_id, beta_id, project_id) = {
+        let registry = ProjectRegistry::open(&db_path).expect("open registry");
+        let php_ver = default_php_version(&registry);
+
+        assert!(matches!(
+            registry.create_group("   "),
+            Err(RegistryError::EmptyGroupName)
+        ));
+
+        let alpha = registry.create_group("  Clients  ").expect("create Clients");
+        let beta = registry.create_group("Personal").expect("create Personal");
+        let gamma = registry.create_group("Experiments").expect("create Experiments");
+
+        assert_eq!(alpha.name, "Clients");
+        assert_eq!(alpha.sort_order, 0);
+        assert_eq!(beta.sort_order, 1);
+        assert_eq!(gamma.sort_order, 2);
+
+        // Case-insensitive duplicate rejection.
+        assert!(matches!(
+            registry.create_group("clients"),
+            Err(RegistryError::DuplicateGroupName(_))
+        ));
+
+        // Rename validations.
+        assert!(matches!(
+            registry.rename_group(9999, "Missing"),
+            Err(RegistryError::GroupNotFound(9999))
+        ));
+        assert!(matches!(
+            registry.rename_group(alpha.id, "  "),
+            Err(RegistryError::EmptyGroupName)
+        ));
+        assert!(matches!(
+            registry.rename_group(alpha.id, "personal"),
+            Err(RegistryError::DuplicateGroupName(_))
+        ));
+
+        // Renaming to same name with different casing succeeds.
+        let renamed = registry
+            .rename_group(alpha.id, "Client Sites")
+            .expect("rename group");
+        assert_eq!(renamed.name, "Client Sites");
+
+        // Reorder groups: gamma, beta, alpha.
+        registry
+            .reorder_groups(&[gamma.id, beta.id, alpha.id])
+            .expect("reorder groups");
+
+        let ordered = registry.list_groups().expect("list reordered groups");
+        let ordered_ids: Vec<i64> = ordered.iter().map(|g| g.id).collect();
+        assert_eq!(ordered_ids, vec![gamma.id, beta.id, alpha.id]);
+
+        let project = registry
+            .add_project(NewProject {
+                name: Some("Client Site".to_string()),
+                domain: None,
+                protocol: None,
+                root_path: site_dir.clone(),
+                public_subfolder: None,
+                php_version: php_ver,
+                db_engine: None,
+                db_version: None,
+                db_name: None,
+                group_id: Some(alpha.id),
+            })
+            .expect("add grouped project");
+        assert_eq!(project.group_id, Some(alpha.id));
+
+        (alpha.id, beta.id, project.id)
+    };
+
+    // Reopen and delete the group; ON DELETE SET NULL should ungroup the project.
+    let reopened = ProjectRegistry::open(&db_path).expect("reopen registry");
+    assert!(reopened.delete_group(alpha_id).expect("delete alpha group"));
+    assert!(!reopened.delete_group(alpha_id).expect("delete missing group"));
+    assert!(reopened.get_group(alpha_id).expect("get deleted group").is_none());
+    assert!(reopened.get_group(beta_id).expect("get remaining group").is_some());
+
+    let ungrouped = reopened
+        .get_project(project_id)
+        .expect("get project")
+        .expect("project still exists");
+    assert_eq!(ungrouped.group_id, None);
+}
+
+#[test]
+fn project_group_assignment_pinning_reordering_and_last_started() {
+    let temp = TempDir::new("project-ordering");
+    let db_path = temp.path().join("phlox.db");
+    let dir_a = temp.path().join("site-a");
+    let dir_b = temp.path().join("site-b");
+    let dir_c = temp.path().join("site-c");
+
+    fs::create_dir_all(&dir_a).expect("create dir_a");
+    fs::create_dir_all(&dir_b).expect("create dir_b");
+    fs::create_dir_all(&dir_c).expect("create dir_c");
+
+    let registry = ProjectRegistry::open(&db_path).expect("open registry");
+    let php_ver = default_php_version(&registry);
+
+    // Reject unknown group_id on add_project.
+    let bad_group_add = registry.add_project(NewProject {
+        name: Some("Bad Group".to_string()),
+        domain: None,
+        protocol: None,
+        root_path: dir_a.clone(),
+        public_subfolder: None,
+        php_version: php_ver.clone(),
+        db_engine: None,
+        db_version: None,
+        db_name: None,
+        group_id: Some(12345),
+    });
+    assert!(matches!(bad_group_add, Err(RegistryError::GroupNotFound(12345))));
+
+    let group_one = registry.create_group("Work").expect("create group one");
+    let group_two = registry.create_group("Play").expect("create group two");
+
+    let proj_a = registry
+        .add_project(NewProject {
+            name: Some("Alpha".to_string()),
+            domain: None,
+            protocol: None,
+            root_path: dir_a,
+            public_subfolder: None,
+            php_version: php_ver.clone(),
+            db_engine: None,
+            db_version: None,
+            db_name: None,
+            group_id: Some(group_one.id),
+        })
+        .expect("add proj_a");
+    let proj_b = registry
+        .add_project(NewProject {
+            name: Some("Beta".to_string()),
+            domain: None,
+            protocol: None,
+            root_path: dir_b,
+            public_subfolder: None,
+            php_version: php_ver.clone(),
+            db_engine: None,
+            db_version: None,
+            db_name: None,
+            group_id: Some(group_one.id),
+        })
+        .expect("add proj_b");
+    let proj_c = registry
+        .add_project(NewProject {
+            name: Some("Gamma".to_string()),
+            domain: None,
+            protocol: None,
+            root_path: dir_c,
+            public_subfolder: None,
+            php_version: php_ver,
+            db_engine: None,
+            db_version: None,
+            db_name: None,
+            group_id: None,
+        })
+        .expect("add proj_c");
+
+    assert_eq!(proj_a.sort_order, 0);
+    assert_eq!(proj_b.sort_order, 1);
+    assert_eq!(proj_c.sort_order, 0);
+
+    // Move proj_c into group_two and verify sort_order starts at 0 in destination group.
+    let moved_c = registry
+        .set_project_group(proj_c.id, Some(group_two.id))
+        .expect("move proj_c to group_two");
+    assert_eq!(moved_c.group_id, Some(group_two.id));
+    assert_eq!(moved_c.sort_order, 0);
+
+    // Reject unknown group_id on set_project_group.
+    assert!(matches!(
+        registry.set_project_group(proj_c.id, Some(9999)),
+        Err(RegistryError::GroupNotFound(9999))
+    ));
+
+    // Reorder all projects: c, b, a.
+    registry
+        .reorder_projects(&[proj_c.id, proj_b.id, proj_a.id])
+        .expect("reorder projects");
+
+    let ordered_ids: Vec<i64> = registry
+        .list_projects()
+        .expect("list projects")
+        .into_iter()
+        .map(|p| p.id)
+        .collect();
+    assert_eq!(ordered_ids, vec![proj_c.id, proj_b.id, proj_a.id]);
+
+    // Pinning proj_a moves it to the top of list_projects.
+    let pinned_a = registry
+        .toggle_project_pinned(proj_a.id)
+        .expect("toggle pin on");
+    assert!(pinned_a.is_pinned);
+
+    let after_pin_ids: Vec<i64> = registry
+        .list_projects()
+        .expect("list projects after pin")
+        .into_iter()
+        .map(|p| p.id)
+        .collect();
+    assert_eq!(after_pin_ids, vec![proj_a.id, proj_c.id, proj_b.id]);
+
+    let unpinned_a = registry
+        .set_project_pinned(proj_a.id, false)
+        .expect("unpin proj_a");
+    assert!(!unpinned_a.is_pinned);
+
+    // Touch last_started_at.
+    assert_eq!(proj_b.last_started_at, None);
+    registry
+        .touch_project_last_started(proj_b.id)
+        .expect("touch last_started_at");
+    let touched_b = registry
+        .get_project(proj_b.id)
+        .expect("get touched project")
+        .expect("project exists");
+    assert!(touched_b.last_started_at.is_some_and(|ts| ts > 0));
+}
+
+#[test]
+fn projects_ui_state_roundtrip_and_missing_file_default() {
+    let temp = TempDir::new("ui-state");
+    let phlox_dir = temp.path().join(".phlox");
+
+    // Missing file returns default without creating directory or file.
+    let default_state = load_projects_ui_state(&phlox_dir).expect("load default ui state");
+    assert_eq!(default_state, ProjectsUiState::default());
+    assert_eq!(default_state.selected_filter, ProjectListFilter::All);
+    assert_eq!(default_state.sort_mode, ProjectSortMode::Manual);
+    assert!(default_state.collapsed_group_ids.is_empty());
+    assert!(!default_state.ungrouped_collapsed);
+    assert!(!ui_state_path_from_phlox_dir(&phlox_dir).exists());
+
+    assert_eq!(
+        resolve_ui_state_path(Some(&phlox_dir)).expect("resolve override ui state path"),
+        phlox_dir.join("ui-state.json")
+    );
+
+    let mut collapsed = BTreeSet::new();
+    collapsed.insert(3);
+    collapsed.insert(7);
+
+    let custom = ProjectsUiState {
+        selected_filter: ProjectListFilter::Group(7),
+        sort_mode: ProjectSortMode::RecentlyStarted,
+        collapsed_group_ids: collapsed,
+        ungrouped_collapsed: true,
+    };
+
+    save_projects_ui_state(&phlox_dir, &custom).expect("save ui state");
+    assert!(ui_state_path_from_phlox_dir(&phlox_dir).is_file());
+
+    let reloaded = load_projects_ui_state(&phlox_dir).expect("reload ui state");
+    assert_eq!(reloaded, custom);
+
+    assert_eq!(ProjectSortMode::ALL.len(), 4);
+    for mode in ProjectSortMode::ALL {
+        assert!(!mode.label().is_empty());
+    }
 }

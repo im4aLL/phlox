@@ -392,6 +392,10 @@ mod tests {
             db_engine: db_engine.map(|engine| engine.as_str().to_string()),
             db_version: db_version.map(str::to_string),
             db_name: db_engine.map(|_| format!("db_{id}")),
+            group_id: None,
+            sort_order: 0,
+            is_pinned: false,
+            last_started_at: None,
             created_at: 1,
             updated_at: 1,
         }

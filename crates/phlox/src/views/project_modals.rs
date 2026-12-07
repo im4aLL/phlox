@@ -266,6 +266,37 @@ fn render_project_form(app: &PhloxApp, cx: &mut Context<PhloxApp>) -> AnyElement
         }
     }
 
+    let mut group_row = h_flex().flex_wrap().gap_1p5().child(
+        option_chip("pf-group-none", "Ungrouped", form.group_id.is_none()).on_click(
+            cx.listener(|this, _, _, cx| {
+                this.sync_form_from_inputs(cx);
+                if let Some(f) = this.projects.active_form_mut() {
+                    f.group_id = None;
+                }
+                cx.notify();
+            }),
+        ),
+    );
+    for group in app.projects.groups() {
+        let gid = group.id;
+        group_row = group_row.child(
+            option_chip(
+                format!("pf-group-{gid}"),
+                group.name.clone(),
+                form.group_id == Some(gid),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.sync_form_from_inputs(cx);
+                if let Some(f) = this.projects.active_form_mut() {
+                    f.group_id = Some(gid);
+                }
+                cx.notify();
+            })),
+        );
+    }
+
+    let has_groups = !app.projects.groups().is_empty();
+
     let body = v_flex()
         .w_full()
         .gap_3()
@@ -338,6 +369,9 @@ fn render_project_form(app: &PhloxApp, cx: &mut Context<PhloxApp>) -> AnyElement
             muted,
         ))
         .child(form_row("Name", Input::new(&inputs.name).small(), muted))
+        .when(has_groups, |el| {
+            el.child(form_row("Group", group_row, muted))
+        })
         .child(form_row(
             "Domain",
             Input::new(&inputs.domain).small(),

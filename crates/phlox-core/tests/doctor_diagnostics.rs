@@ -158,6 +158,7 @@ fn doctor_reports_all_pass_for_clean_linux_setup_with_real_registry_shims_and_ca
             db_engine: None,
             db_version: None,
             db_name: None,
+            group_id: None,
             domain: Some("shop.test".to_string()),
             protocol: Some("https".to_string()),
         })

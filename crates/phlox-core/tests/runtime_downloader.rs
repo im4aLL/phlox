@@ -995,6 +995,7 @@ fn downloads_verifies_and_links_composer_phar_for_phlox_shim() {
             db_engine: None,
             db_version: None,
             db_name: None,
+            group_id: None,
         })
         .expect("register project");
 
@@ -1101,6 +1102,10 @@ fn inspects_installed_runtimes_and_uninstalls_only_unused_versions() {
         db_engine: Some(DbEngine::Mysql.as_str().to_string()),
         db_version: Some("8.4.13.1".to_string()),
         db_name: Some("alpha_shop".to_string()),
+        group_id: None,
+        sort_order: 0,
+        is_pinned: false,
+        last_started_at: None,
         created_at: 1,
         updated_at: 1,
     }];

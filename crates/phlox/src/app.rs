@@ -7,6 +7,7 @@ use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
+    input::{InputEvent, InputState},
     sidebar::{
         Sidebar, SidebarFooter, SidebarGroup, SidebarHeader, SidebarMenu, SidebarMenuItem,
         SidebarToggleButton,
@@ -208,6 +209,9 @@ pub struct PhloxApp {
     pub(crate) runtimes: RuntimesPanel,
     pub(crate) custom_php_inputs: crate::views::runtimes::CustomPhpFormInputs,
     pub(crate) project_inputs: crate::views::project_modals::ProjectFormInputs,
+    pub(crate) projects_search_input: Entity<InputState>,
+    pub(crate) group_name_input: Entity<InputState>,
+    pub(crate) loaded_group_form_revision: Option<u64>,
     pub(crate) logs: LogsPanel,
     pub(crate) doctor: DoctorPanel,
     pub(crate) runtime_downloads: RuntimeDownloadController,
@@ -229,6 +233,7 @@ pub struct PhloxApp {
     focus_handle: FocusHandle,
     _poll_task: Option<Task<()>>,
     _appearance_sub: Option<Subscription>,
+    _search_sub: Subscription,
 }
 
 impl PhloxApp {
@@ -302,6 +307,20 @@ impl PhloxApp {
     ) -> Self {
         let custom_php_inputs = crate::views::runtimes::CustomPhpFormInputs::new(window, cx);
         let project_inputs = crate::views::project_modals::ProjectFormInputs::new(window, cx);
+        let projects_search_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search projects..."));
+        let group_name_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("e.g. Client Work, SaaS, APIs"));
+        let _search_sub = cx.subscribe(
+            &projects_search_input,
+            |this, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let query = input.read(cx).value().to_string();
+                    this.projects.set_search_query(query);
+                    cx.notify();
+                }
+            },
+        );
         let settings_inputs = crate::views::settings::SettingsPortInputs::new();
         Self {
             state,
@@ -311,6 +330,9 @@ impl PhloxApp {
             runtimes: RuntimesPanel::new(),
             custom_php_inputs,
             project_inputs,
+            projects_search_input,
+            group_name_input,
+            loaded_group_form_revision: None,
             logs: LogsPanel::open_default(),
             doctor: DoctorPanel::open_default(),
             runtime_downloads: RuntimeDownloadController::open_default(),
@@ -332,6 +354,7 @@ impl PhloxApp {
             focus_handle: cx.focus_handle(),
             _poll_task: None,
             _appearance_sub: None,
+            _search_sub,
         }
     }
 
@@ -410,6 +433,10 @@ impl PhloxApp {
             changed = true;
         }
         let has_pending_actions = self.lifecycle.poll();
+        if self.lifecycle.take_completed_start() {
+            self.projects.reload();
+            changed = true;
+        }
         let has_pending_db_webui = self.db_webui.poll(&self.runtime_downloads);
         let has_pending_reloads = self.php_ini.poll();
         let has_pending_setup = self.setup.poll();
@@ -1345,6 +1372,9 @@ impl Render for PhloxApp {
             )
             .child(self.render_status_bar(cx))
             .children(crate::views::project_modals::render_project_modals(
+                self, window, cx,
+            ))
+            .children(crate::views::group_modals::render_group_modals(
                 self, window, cx,
             ))
             .children(crate::views::system_modals::render_system_modals(self, cx))

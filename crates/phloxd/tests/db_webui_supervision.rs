@@ -137,6 +137,7 @@ impl WebUiHarness {
                 db_engine: db_engine.map(str::to_string),
                 db_version: db_version.map(str::to_string),
                 db_name: None,
+                group_id: None,
             })
             .expect("register project");
 

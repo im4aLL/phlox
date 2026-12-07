@@ -178,6 +178,21 @@ impl ProjectPathHealth {
 /// Candidate document-root subfolders auto-detected in priority order.
 const AUTO_DETECT_SUBFOLDERS: [&str; 2] = ["public", "web"];
 
+/// User-defined project group stored in the local SQLite registry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectGroup {
+    /// Stable SQLite primary key for this group.
+    pub id: i64,
+    /// Display name of the group (unique case-insensitively).
+    pub name: String,
+    /// Manual display order for this group (lower values appear first).
+    pub sort_order: i64,
+    /// Creation timestamp in Unix epoch seconds (UTC).
+    pub created_at: i64,
+    /// Last modification timestamp in Unix epoch seconds (UTC).
+    pub updated_at: i64,
+}
+
 /// Registered Phlox PHP project stored in the local SQLite registry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Project {
@@ -203,6 +218,14 @@ pub struct Project {
     pub db_version: Option<String>,
     /// Optional database name derived from the project slug (e.g. `"my_app"`).
     pub db_name: Option<String>,
+    /// Optional parent [`ProjectGroup`] ID, or `None` when ungrouped.
+    pub group_id: Option<i64>,
+    /// Manual display order within the project's group (lower values appear first).
+    pub sort_order: i64,
+    /// Whether the project is pinned to the top of the project list.
+    pub is_pinned: bool,
+    /// Last time the project was started by `phloxd` in Unix epoch seconds (UTC), if ever.
+    pub last_started_at: Option<i64>,
     /// Creation timestamp in Unix epoch seconds (UTC).
     pub created_at: i64,
     /// Last modification timestamp in Unix epoch seconds (UTC).
@@ -297,6 +320,8 @@ pub struct NewProject {
     pub db_version: Option<String>,
     /// Optional database name; defaults to [`derive_db_name`] from the project slug when omitted.
     pub db_name: Option<String>,
+    /// Optional parent [`ProjectGroup`] ID, or `None` to leave the project ungrouped.
+    pub group_id: Option<i64>,
 }
 
 /// Input payload for updating an existing project's editable fields.
@@ -320,6 +345,8 @@ pub struct UpdateProject {
     pub db_version: Option<String>,
     /// Updated optional database name; defaults to [`derive_db_name`] from the project slug when omitted.
     pub db_name: Option<String>,
+    /// Updated optional parent [`ProjectGroup`] ID, or `None` to ungroup the project.
+    pub group_id: Option<i64>,
 }
 
 /// Errors returned by project validation and SQLite registry operations.
@@ -435,6 +462,18 @@ pub enum RegistryError {
     /// No project exists with the specified ID.
     #[error("project with id {0} was not found")]
     ProjectNotFound(i64),
+
+    /// A project group name was empty or whitespace-only.
+    #[error("group name must not be empty")]
+    EmptyGroupName,
+
+    /// Another project group already uses the same name (case-insensitive).
+    #[error("group `{0}` already exists")]
+    DuplicateGroupName(String),
+
+    /// No project group exists with the specified ID.
+    #[error("project group with id {0} was not found")]
+    GroupNotFound(i64),
 }
 
 /// Auto-detects a conventional framework public subfolder under `root_path`.
@@ -1044,6 +1083,10 @@ mod tests {
             db_engine: None,
             db_version: None,
             db_name: None,
+            group_id: None,
+            sort_order: 0,
+            is_pinned: false,
+            last_started_at: None,
             created_at: 0,
             updated_at: 0,
         };

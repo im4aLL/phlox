@@ -66,6 +66,9 @@ pub const DB_FILE_NAME: &str = "phlox.db";
 /// Default filename for persisted first-run onboarding state (`~/.phlox/onboarding.json`).
 pub const ONBOARDING_FILE_NAME: &str = "onboarding.json";
 
+/// Default filename for persisted Projects UI state (`~/.phlox/ui-state.json`).
+pub const UI_STATE_FILE_NAME: &str = "ui-state.json";
+
 /// Default filename for user-defined custom PHP runtime URLs (`~/.phlox/custom-php-runtimes.json`).
 pub const CUSTOM_PHP_RUNTIMES_FILE_NAME: &str = "custom-php-runtimes.json";
 
@@ -113,6 +116,28 @@ pub fn bin_dir_from_phlox_dir(phlox_dir: &Path) -> PathBuf {
 /// Returns the onboarding state file path (`<phlox_dir>/onboarding.json`).
 pub fn onboarding_state_path(phlox_dir: &Path) -> PathBuf {
     phlox_dir.join(ONBOARDING_FILE_NAME)
+}
+
+/// Returns the Projects UI state file path (`<phlox_dir>/ui-state.json`).
+pub fn ui_state_path_from_phlox_dir(phlox_dir: &Path) -> PathBuf {
+    phlox_dir.join(UI_STATE_FILE_NAME)
+}
+
+/// Resolves the Projects UI state file path, using `override_dir` if provided or resolving the
+/// effective Phlox data directory otherwise.
+///
+/// # Errors
+///
+/// Returns [`CoreError::MissingHomeDir`] if `override_dir` is `None`, no Phlox directory env
+/// override is set, and `HOME` is unset.
+pub fn resolve_ui_state_path(override_dir: Option<&Path>) -> Result<PathBuf, CoreError> {
+    if let Some(dir) = override_dir {
+        return Ok(ui_state_path_from_phlox_dir(dir));
+    }
+
+    let phlox_dir = resolve_phlox_dir(None)?;
+
+    Ok(ui_state_path_from_phlox_dir(&phlox_dir))
 }
 
 /// Returns the user-defined custom PHP runtimes file path (`<phlox_dir>/custom-php-runtimes.json`).

@@ -111,6 +111,7 @@ impl RecoveryHarness {
                 db_engine: mysql_version.map(|_| "mysql".to_string()),
                 db_version: mysql_version.map(str::to_string),
                 db_name: None,
+                group_id: None,
             })
             .expect("register project");
 

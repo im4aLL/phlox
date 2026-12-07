@@ -90,6 +90,7 @@ fn end_to_end_shims_resolve_projects_propagate_exit_codes_and_fall_back_safely()
             db_engine: Some("mysql".to_string()),
             db_version: Some(mysql_ver.clone()),
             db_name: Some("laravel_app".to_string()),
+            group_id: None,
         })
         .expect("add mysql project");
 
@@ -104,6 +105,7 @@ fn end_to_end_shims_resolve_projects_propagate_exit_codes_and_fall_back_safely()
             db_engine: Some("postgresql".to_string()),
             db_version: Some(pg_ver.clone()),
             db_name: Some("pg_app".to_string()),
+            group_id: None,
         })
         .expect("add pg project");
 

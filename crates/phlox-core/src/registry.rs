@@ -13,12 +13,12 @@ use crate::project::{
     canonicalize_root_path, default_domain_for_slug, default_project_name, derive_db_name,
     is_reserved_domain, normalize_db_engine, normalize_db_name, normalize_domain,
     normalize_protocol, normalize_public_subfolder, slugify, DatabaseInstance, DbEngine,
-    NewProject, Project, RegistryError, UpdateProject, DEFAULT_PROTOCOL, PROTOCOL_HTTP,
-    PROTOCOL_HTTPS,
+    NewProject, Project, ProjectGroup, RegistryError, UpdateProject, DEFAULT_PROTOCOL,
+    PROTOCOL_HTTP, PROTOCOL_HTTPS,
 };
 
 /// Current SQLite schema version stored in `PRAGMA user_version`.
-const SCHEMA_VERSION: u32 = 2;
+const SCHEMA_VERSION: u32 = 3;
 
 /// Busy timeout applied to SQLite connections so GUI, daemon, and CLI shims coexist safely.
 const SQLITE_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -134,7 +134,7 @@ impl ProjectRegistry {
         &self.target
     }
 
-    /// Lists all registered projects ordered case-insensitively by name, then by ID.
+    /// Lists all registered projects ordered by pinned state, manual sort order, name, then ID.
     ///
     /// # Errors
     ///
@@ -142,9 +142,10 @@ impl ProjectRegistry {
     pub fn list_projects(&self) -> Result<Vec<Project>, RegistryError> {
         let mut stmt = self.conn.prepare(
             "SELECT id, name, slug, domain, protocol, root_path, public_subfolder,
-                    php_version, db_engine, db_version, db_name, created_at, updated_at
+                    php_version, db_engine, db_version, db_name, group_id, sort_order,
+                    is_pinned, last_started_at, created_at, updated_at
              FROM projects
-             ORDER BY name COLLATE NOCASE ASC, id ASC",
+             ORDER BY is_pinned DESC, sort_order ASC, name COLLATE NOCASE ASC, id ASC",
         )?;
 
         let rows = stmt.query_map([], map_project_row)?;
@@ -166,7 +167,8 @@ impl ProjectRegistry {
         self.conn
             .query_row(
                 "SELECT id, name, slug, domain, protocol, root_path, public_subfolder,
-                        php_version, db_engine, db_version, db_name, created_at, updated_at
+                        php_version, db_engine, db_version, db_name, group_id, sort_order,
+                        is_pinned, last_started_at, created_at, updated_at
                  FROM projects
                  WHERE id = ?1",
                 params![id],
@@ -223,19 +225,23 @@ impl ProjectRegistry {
             None => self.allocate_unique_slug_and_domain(&name)?,
         };
 
+        self.ensure_group_exists(input.group_id)?;
+
         let (db_engine, db_version, db_name) = self.resolve_db_config(
             input.db_engine.as_deref(),
             input.db_version.as_deref(),
             input.db_name.as_deref(),
             &slug,
         )?;
+        let sort_order = self.next_project_sort_order(input.group_id)?;
         let now = current_unix_timestamp();
 
         self.conn.execute(
             "INSERT INTO projects (
                 name, slug, domain, protocol, root_path, public_subfolder,
-                php_version, db_engine, db_version, db_name, created_at, updated_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                php_version, db_engine, db_version, db_name, group_id, sort_order,
+                created_at, updated_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
             params![
                 name,
                 slug,
@@ -247,6 +253,8 @@ impl ProjectRegistry {
                 db_engine,
                 db_version,
                 db_name,
+                input.group_id,
+                sort_order,
                 now,
                 now,
             ],
@@ -290,6 +298,8 @@ impl ProjectRegistry {
             &existing.slug,
         )?;
 
+        self.ensure_group_exists(input.group_id)?;
+
         if self.root_path_exists(&root_path_str, Some(id))? {
             return Err(RegistryError::DuplicateRootPath(canonical_root));
         }
@@ -298,6 +308,11 @@ impl ProjectRegistry {
             return Err(RegistryError::DuplicateDomain(domain));
         }
 
+        let sort_order = if existing.group_id != input.group_id {
+            self.next_project_sort_order(input.group_id)?
+        } else {
+            existing.sort_order
+        };
         let updated_at = current_unix_timestamp();
 
         self.conn.execute(
@@ -311,8 +326,10 @@ impl ProjectRegistry {
                  db_engine = ?7,
                  db_version = ?8,
                  db_name = ?9,
-                 updated_at = ?10
-             WHERE id = ?11",
+                 group_id = ?10,
+                 sort_order = ?11,
+                 updated_at = ?12
+             WHERE id = ?13",
             params![
                 name,
                 domain,
@@ -323,6 +340,8 @@ impl ProjectRegistry {
                 db_engine,
                 db_version,
                 db_name,
+                input.group_id,
+                sort_order,
                 updated_at,
                 id,
             ],
@@ -392,6 +411,279 @@ impl ProjectRegistry {
             .execute("DELETE FROM projects WHERE id = ?1", params![id])?;
 
         Ok(deleted > 0)
+    }
+
+    /// Lists all user-defined project groups ordered by manual sort order, name, then ID.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RegistryError::Sqlite`] if the query fails.
+    pub fn list_groups(&self) -> Result<Vec<ProjectGroup>, RegistryError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, name, sort_order, created_at, updated_at
+             FROM project_groups
+             ORDER BY sort_order ASC, name COLLATE NOCASE ASC, id ASC",
+        )?;
+
+        let rows = stmt.query_map([], map_group_row)?;
+        let mut groups = Vec::new();
+
+        for row in rows {
+            groups.push(row?);
+        }
+
+        Ok(groups)
+    }
+
+    /// Fetches a single project group by its ID, returning `None` if it does not exist.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RegistryError::Sqlite`] if the query fails.
+    pub fn get_group(&self, id: i64) -> Result<Option<ProjectGroup>, RegistryError> {
+        self.conn
+            .query_row(
+                "SELECT id, name, sort_order, created_at, updated_at
+                 FROM project_groups
+                 WHERE id = ?1",
+                params![id],
+                map_group_row,
+            )
+            .optional()
+            .map_err(RegistryError::from)
+    }
+
+    /// Creates a new project group with a unique case-insensitive name.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RegistryError::EmptyGroupName`] if `name` is blank,
+    /// [`RegistryError::DuplicateGroupName`] if another group uses the same name,
+    /// or [`RegistryError::Sqlite`] if the insert fails.
+    pub fn create_group(&self, name: &str) -> Result<ProjectGroup, RegistryError> {
+        let trimmed = name.trim();
+
+        if trimmed.is_empty() {
+            return Err(RegistryError::EmptyGroupName);
+        }
+
+        if self.group_name_exists(trimmed, None)? {
+            return Err(RegistryError::DuplicateGroupName(trimmed.to_string()));
+        }
+
+        let sort_order = self.next_group_sort_order()?;
+        let now = current_unix_timestamp();
+
+        self.conn.execute(
+            "INSERT INTO project_groups (name, sort_order, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![trimmed, sort_order, now, now],
+        )?;
+
+        let id = self.conn.last_insert_rowid();
+
+        self.get_group(id)?.ok_or(RegistryError::GroupNotFound(id))
+    }
+
+    /// Renames an existing project group after validating uniqueness.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RegistryError::GroupNotFound`] if `id` does not exist,
+    /// [`RegistryError::EmptyGroupName`] if `name` is blank,
+    /// [`RegistryError::DuplicateGroupName`] if another group uses the same name,
+    /// or [`RegistryError::Sqlite`] if the update fails.
+    pub fn rename_group(&self, id: i64, name: &str) -> Result<ProjectGroup, RegistryError> {
+        if self.get_group(id)?.is_none() {
+            return Err(RegistryError::GroupNotFound(id));
+        }
+
+        let trimmed = name.trim();
+
+        if trimmed.is_empty() {
+            return Err(RegistryError::EmptyGroupName);
+        }
+
+        if self.group_name_exists(trimmed, Some(id))? {
+            return Err(RegistryError::DuplicateGroupName(trimmed.to_string()));
+        }
+
+        let updated_at = current_unix_timestamp();
+
+        self.conn.execute(
+            "UPDATE project_groups
+             SET name = ?1,
+                 updated_at = ?2
+             WHERE id = ?3",
+            params![trimmed, updated_at, id],
+        )?;
+
+        self.get_group(id)?.ok_or(RegistryError::GroupNotFound(id))
+    }
+
+    /// Deletes a project group by ID; member projects are ungrouped via `ON DELETE SET NULL`.
+    ///
+    /// Returns `Ok(true)` if a row was deleted, or `Ok(false)` if no group matched `id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RegistryError::Sqlite`] if the delete fails.
+    pub fn delete_group(&self, id: i64) -> Result<bool, RegistryError> {
+        let deleted = self
+            .conn
+            .execute("DELETE FROM project_groups WHERE id = ?1", params![id])?;
+
+        Ok(deleted > 0)
+    }
+
+    /// Updates `sort_order` for each group ID in `ordered_ids` inside a single transaction.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RegistryError::Sqlite`] if the transaction or update fails.
+    pub fn reorder_groups(&self, ordered_ids: &[i64]) -> Result<(), RegistryError> {
+        let tx = self.conn.unchecked_transaction()?;
+        let updated_at = current_unix_timestamp();
+
+        for (idx, group_id) in ordered_ids.iter().enumerate() {
+            tx.execute(
+                "UPDATE project_groups
+                 SET sort_order = ?1,
+                     updated_at = ?2
+                 WHERE id = ?3",
+                params![idx as i64, updated_at, group_id],
+            )?;
+        }
+
+        tx.commit()?;
+
+        Ok(())
+    }
+
+    /// Assigns `project_id` to `group_id` (or ungroups it when `None`).
+    ///
+    /// If the destination group differs from the project's current group, the project is placed
+    /// at the end of the destination group's manual sort order.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RegistryError::ProjectNotFound`] if `project_id` does not exist,
+    /// [`RegistryError::GroupNotFound`] if `group_id` is `Some` and does not exist,
+    /// or [`RegistryError::Sqlite`] if the update fails.
+    pub fn set_project_group(
+        &self,
+        project_id: i64,
+        group_id: Option<i64>,
+    ) -> Result<Project, RegistryError> {
+        let existing = self
+            .get_project(project_id)?
+            .ok_or(RegistryError::ProjectNotFound(project_id))?;
+
+        self.ensure_group_exists(group_id)?;
+
+        let sort_order = if existing.group_id != group_id {
+            self.next_project_sort_order(group_id)?
+        } else {
+            existing.sort_order
+        };
+        let updated_at = current_unix_timestamp();
+
+        self.conn.execute(
+            "UPDATE projects
+             SET group_id = ?1,
+                 sort_order = ?2,
+                 updated_at = ?3
+             WHERE id = ?4",
+            params![group_id, sort_order, updated_at, project_id],
+        )?;
+
+        self.get_project(project_id)?
+            .ok_or(RegistryError::ProjectNotFound(project_id))
+    }
+
+    /// Sets the pinned state of `project_id` and returns the updated [`Project`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RegistryError::ProjectNotFound`] if `project_id` does not exist,
+    /// or [`RegistryError::Sqlite`] if the update fails.
+    pub fn set_project_pinned(
+        &self,
+        project_id: i64,
+        is_pinned: bool,
+    ) -> Result<Project, RegistryError> {
+        if self.get_project(project_id)?.is_none() {
+            return Err(RegistryError::ProjectNotFound(project_id));
+        }
+
+        let updated_at = current_unix_timestamp();
+
+        self.conn.execute(
+            "UPDATE projects
+             SET is_pinned = ?1,
+                 updated_at = ?2
+             WHERE id = ?3",
+            params![i64::from(is_pinned), updated_at, project_id],
+        )?;
+
+        self.get_project(project_id)?
+            .ok_or(RegistryError::ProjectNotFound(project_id))
+    }
+
+    /// Toggles the pinned state of `project_id` and returns the updated [`Project`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RegistryError::ProjectNotFound`] if `project_id` does not exist,
+    /// or [`RegistryError::Sqlite`] if the query or update fails.
+    pub fn toggle_project_pinned(&self, project_id: i64) -> Result<Project, RegistryError> {
+        let project = self
+            .get_project(project_id)?
+            .ok_or(RegistryError::ProjectNotFound(project_id))?;
+
+        self.set_project_pinned(project_id, !project.is_pinned)
+    }
+
+    /// Updates `sort_order` for each project ID in `ordered_ids` inside a single transaction.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RegistryError::Sqlite`] if the transaction or update fails.
+    pub fn reorder_projects(&self, ordered_ids: &[i64]) -> Result<(), RegistryError> {
+        let tx = self.conn.unchecked_transaction()?;
+        let updated_at = current_unix_timestamp();
+
+        for (idx, project_id) in ordered_ids.iter().enumerate() {
+            tx.execute(
+                "UPDATE projects
+                 SET sort_order = ?1,
+                     updated_at = ?2
+                 WHERE id = ?3",
+                params![idx as i64, updated_at, project_id],
+            )?;
+        }
+
+        tx.commit()?;
+
+        Ok(())
+    }
+
+    /// Records the current Unix timestamp as `last_started_at` for `project_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RegistryError::Sqlite`] if the update fails.
+    pub fn touch_project_last_started(&self, project_id: i64) -> Result<(), RegistryError> {
+        let now = current_unix_timestamp();
+
+        self.conn.execute(
+            "UPDATE projects
+             SET last_started_at = ?1
+             WHERE id = ?2",
+            params![now, project_id],
+        )?;
+
+        Ok(())
     }
 
     /// Fetches the persisted [`DatabaseInstance`] port allocation for `(engine, version)`, if any.
@@ -771,6 +1063,63 @@ impl ProjectRegistry {
         Ok(count > 0)
     }
 
+    /// Verifies that `group_id` exists in `project_groups` when `Some`.
+    fn ensure_group_exists(&self, group_id: Option<i64>) -> Result<(), RegistryError> {
+        let Some(gid) = group_id else {
+            return Ok(());
+        };
+
+        if self.get_group(gid)?.is_none() {
+            return Err(RegistryError::GroupNotFound(gid));
+        }
+
+        Ok(())
+    }
+
+    /// Checks whether a group with `name` (case-insensitive) already exists, optionally excluding `exclude_id`.
+    fn group_name_exists(
+        &self,
+        name: &str,
+        exclude_id: Option<i64>,
+    ) -> Result<bool, RegistryError> {
+        let count: i64 = match exclude_id {
+            Some(id) => self.conn.query_row(
+                "SELECT COUNT(1) FROM project_groups WHERE LOWER(name) = LOWER(?1) AND id != ?2",
+                params![name, id],
+                |row| row.get(0),
+            )?,
+            None => self.conn.query_row(
+                "SELECT COUNT(1) FROM project_groups WHERE LOWER(name) = LOWER(?1)",
+                params![name],
+                |row| row.get(0),
+            )?,
+        };
+
+        Ok(count > 0)
+    }
+
+    /// Computes the next `sort_order` value for a newly created project group.
+    fn next_group_sort_order(&self) -> Result<i64, RegistryError> {
+        let next: i64 = self.conn.query_row(
+            "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM project_groups",
+            [],
+            |row| row.get(0),
+        )?;
+
+        Ok(next)
+    }
+
+    /// Computes the next `sort_order` value for a project placed into `group_id` (or ungrouped).
+    fn next_project_sort_order(&self, group_id: Option<i64>) -> Result<i64, RegistryError> {
+        let next: i64 = self.conn.query_row(
+            "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM projects WHERE group_id IS ?1",
+            params![group_id],
+            |row| row.get(0),
+        )?;
+
+        Ok(next)
+    }
+
     /// Generates a unique URL-safe slug for a new project with an explicit custom domain.
     fn allocate_unique_slug(&self, name: &str) -> Result<String, RegistryError> {
         let base_slug = slugify(name);
@@ -843,10 +1192,18 @@ fn configure_connection(conn: &Connection) -> Result<(), RegistryError> {
     Ok(())
 }
 
-/// Creates and migrates the `projects` and `database_instances` tables.
+/// Creates and migrates the `project_groups`, `projects`, and `database_instances` tables.
 fn initialize_schema(conn: &Connection) -> Result<(), RegistryError> {
     conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS projects (
+        "CREATE TABLE IF NOT EXISTS project_groups (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+            sort_order INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS projects (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             name TEXT NOT NULL,
             slug TEXT NOT NULL UNIQUE,
@@ -858,6 +1215,10 @@ fn initialize_schema(conn: &Connection) -> Result<(), RegistryError> {
             db_engine TEXT,
             db_version TEXT,
             db_name TEXT,
+            group_id INTEGER REFERENCES project_groups(id) ON DELETE SET NULL,
+            sort_order INTEGER NOT NULL DEFAULT 0,
+            is_pinned INTEGER NOT NULL DEFAULT 0,
+            last_started_at INTEGER,
             created_at INTEGER NOT NULL,
             updated_at INTEGER NOT NULL
         );
@@ -873,6 +1234,15 @@ fn initialize_schema(conn: &Connection) -> Result<(), RegistryError> {
     )?;
 
     ensure_column_exists(conn, "projects", "db_name", "TEXT")?;
+    ensure_column_exists(
+        conn,
+        "projects",
+        "group_id",
+        "INTEGER REFERENCES project_groups(id) ON DELETE SET NULL",
+    )?;
+    ensure_column_exists(conn, "projects", "sort_order", "INTEGER NOT NULL DEFAULT 0")?;
+    ensure_column_exists(conn, "projects", "is_pinned", "INTEGER NOT NULL DEFAULT 0")?;
+    ensure_column_exists(conn, "projects", "last_started_at", "INTEGER")?;
 
     let current_version: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
 
@@ -883,7 +1253,7 @@ fn initialize_schema(conn: &Connection) -> Result<(), RegistryError> {
     Ok(())
 }
 
-/// Adds `column_name` to `table_name` if it does not already exist (idempotent v1 -> v2 migration).
+/// Adds `column_name` to `table_name` if it does not already exist for idempotent schema migrations.
 fn ensure_column_exists(
     conn: &Connection,
     table_name: &str,
@@ -910,6 +1280,7 @@ fn ensure_column_exists(
 /// Maps a SQLite result row into a [`Project`] domain struct.
 fn map_project_row(row: &Row<'_>) -> rusqlite::Result<Project> {
     let root_path_raw: String = row.get(5)?;
+    let is_pinned_raw: i64 = row.get(13)?;
 
     Ok(Project {
         id: row.get(0)?,
@@ -923,8 +1294,23 @@ fn map_project_row(row: &Row<'_>) -> rusqlite::Result<Project> {
         db_engine: row.get(8)?,
         db_version: row.get(9)?,
         db_name: row.get(10)?,
-        created_at: row.get(11)?,
-        updated_at: row.get(12)?,
+        group_id: row.get(11)?,
+        sort_order: row.get(12)?,
+        is_pinned: is_pinned_raw != 0,
+        last_started_at: row.get(14)?,
+        created_at: row.get(15)?,
+        updated_at: row.get(16)?,
+    })
+}
+
+/// Maps a SQLite result row into a [`ProjectGroup`] domain struct.
+fn map_group_row(row: &Row<'_>) -> rusqlite::Result<ProjectGroup> {
+    Ok(ProjectGroup {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        sort_order: row.get(2)?,
+        created_at: row.get(3)?,
+        updated_at: row.get(4)?,
     })
 }
 
