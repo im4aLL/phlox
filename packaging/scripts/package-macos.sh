@@ -178,7 +178,12 @@ if [ -n "$SIGNING_IDENTITY" ]; then
 
   codesign --verify --deep --strict --verbose=2 "$APP_DIR"
 else
-  echo "APPLE_SIGNING_IDENTITY not set; skipping macOS code signing (unsigned build)."
+  echo "APPLE_SIGNING_IDENTITY not set; applying ad-hoc macOS signature (not notarized)."
+  for bin in phloxd phlox-shim phlox; do
+    codesign --force --sign - "$MACOS_DIR/$bin"
+  done
+  codesign --force --deep --sign - "$APP_DIR"
+  codesign --verify --deep --strict "$APP_DIR"
 fi
 
 if [ "$SKIP_DMG" -eq 1 ]; then

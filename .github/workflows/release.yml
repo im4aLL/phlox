@@ -297,6 +297,8 @@ jobs:
       - name: Extract changelog notes for version
         id: notes
         shell: bash
+        env:
+          HAS_APPLE_SIGNING: ${{ secrets.APPLE_SIGNING_IDENTITY != '' }}
         run: |
           VERSION="${{ needs.prepare.outputs.version }}"
           awk -v ver="$VERSION" '
@@ -315,6 +317,9 @@ jobs:
           ' CHANGELOG.md | sed -e '/./,$!d' > release-notes.md
 
           if [ -s release-notes.md ]; then
+            if [ "${HAS_APPLE_SIGNING}" != "true" ]; then
+              printf '\n### macOS Installation Note\n\nPrebuilt macOS builds are currently ad-hoc signed and not notarized by Apple. If macOS says *"Phlox.app is damaged and can'\''t be opened"* after installing to `/Applications`, run:\n\n```bash\nxattr -cr /Applications/Phlox.app\n```\n' >> release-notes.md
+            fi
             echo "has_changelog=true" >> "$GITHUB_OUTPUT"
             echo "body_path=release-notes.md" >> "$GITHUB_OUTPUT"
             cat release-notes.md

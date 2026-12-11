@@ -30,6 +30,12 @@ Phlox is a pure-Rust desktop application and CLI shim suite that runs PHP projec
 
 Prebuilt packages for macOS (`.dmg`) and Linux (`.AppImage`, `.deb`, `.rpm`) are available on the [GitHub Releases](https://github.com/im4aLL/phlox/releases) page or at [phlox.habibhadi.com](https://phlox.habibhadi.com).
 
+> **macOS note:** Prebuilt macOS releases are currently ad-hoc signed and not notarized by Apple. If macOS says *"Phlox.app is damaged and can't be opened"* after moving it to `/Applications`, clear the download quarantine flag once:
+>
+> ```bash
+> xattr -cr /Applications/Phlox.app
+> ```
+
 ## Building from Source
 
 Requires the Rust toolchain (`cargo`).
