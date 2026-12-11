@@ -3,13 +3,24 @@ name: Release
 on:
   push:
     tags:
-      - "v*"
+      - "[0-9]*.*.*"
+      - "v[0-9]*.*.*"
   workflow_dispatch:
     inputs:
-      version:
-        description: "Optional version override (defaults to Cargo.toml workspace version)"
+      tag:
+        description: "Release tag to build and attach (defaults to Cargo.toml workspace version)"
         required: false
         type: string
+      publish_to_release:
+        description: "Attach built binaries and changelog to the GitHub Release"
+        required: false
+        default: true
+        type: boolean
+      draft:
+        description: "Create as draft if the GitHub Release does not exist yet"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -18,8 +29,46 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  prepare:
+    name: Prepare Release Metadata
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      publish: ${{ steps.meta.outputs.publish }}
+      draft: ${{ steps.meta.outputs.draft }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release tag and version
+        id: meta
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref_type }}" = "tag" ]; then
+            TAG="${GITHUB_REF_NAME}"
+            PUBLISH="true"
+            DRAFT="false"
+          else
+            if [ -n "${{ inputs.tag }}" ]; then
+              TAG="${{ inputs.tag }}"
+            else
+              TAG="$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version *= *"\([^"]*\)".*/\1/p' Cargo.toml | head -n 1)"
+            fi
+            PUBLISH="${{ inputs.publish_to_release }}"
+            DRAFT="${{ inputs.draft }}"
+          fi
+
+          VERSION="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "publish=${PUBLISH}" >> "$GITHUB_OUTPUT"
+          echo "draft=${DRAFT}" >> "$GITHUB_OUTPUT"
+
   build-macos:
     name: macOS (${{ matrix.arch }})
+    needs: [prepare]
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -35,20 +84,6 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-
-      - name: Resolve release version
-        id: meta
-        shell: bash
-        run: |
-          if [ -n "${{ inputs.version }}" ]; then
-            VERSION="${{ inputs.version }}"
-          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-            VERSION="${GITHUB_REF#refs/tags/v}"
-          else
-            VERSION="$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version *= *"\([^"]*\)".*/\1/p' Cargo.toml | head -n 1)"
-          fi
-          VERSION="${VERSION#v}"
-          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -107,7 +142,7 @@ jobs:
           ./packaging/scripts/package-macos.sh \
             --bin-dir "target/${{ matrix.target }}/release" \
             --out-dir "dist" \
-            --version "${{ steps.meta.outputs.version }}" \
+            --version "${{ needs.prepare.outputs.version }}" \
             --arch "${{ matrix.arch }}"
 
       - name: Clean up temporary signing keychain
@@ -127,6 +162,7 @@ jobs:
 
   build-linux:
     name: Linux (${{ matrix.arch }})
+    needs: [prepare]
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -144,20 +180,6 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-
-      - name: Resolve release version
-        id: meta
-        shell: bash
-        run: |
-          if [ -n "${{ inputs.version }}" ]; then
-            VERSION="${{ inputs.version }}"
-          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-            VERSION="${GITHUB_REF#refs/tags/v}"
-          else
-            VERSION="$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version *= *"\([^"]*\)".*/\1/p' Cargo.toml | head -n 1)"
-          fi
-          VERSION="${VERSION#v}"
-          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
 
       - name: Install Linux GPUI, tray, and packaging dependencies
         run: |
@@ -219,19 +241,19 @@ jobs:
           ./packaging/scripts/package-linux-appimage.sh \
             --bin-dir "target/${{ matrix.target }}/release" \
             --out-dir "dist" \
-            --version "${{ steps.meta.outputs.version }}" \
+            --version "${{ needs.prepare.outputs.version }}" \
             --arch "${{ matrix.arch }}"
 
           ./packaging/scripts/package-linux-deb.sh \
             --bin-dir "target/${{ matrix.target }}/release" \
             --out-dir "dist" \
-            --version "${{ steps.meta.outputs.version }}" \
+            --version "${{ needs.prepare.outputs.version }}" \
             --arch "${{ matrix.arch }}"
 
           ./packaging/scripts/package-linux-rpm.sh \
             --bin-dir "target/${{ matrix.target }}/release" \
             --out-dir "dist" \
-            --version "${{ steps.meta.outputs.version }}" \
+            --version "${{ needs.prepare.outputs.version }}" \
             --arch "${{ matrix.arch }}"
 
       - name: Upload Linux release artifacts
@@ -246,10 +268,13 @@ jobs:
 
   publish-release:
     name: Checksums & GitHub Release
-    needs: [build-macos, build-linux]
+    needs: [prepare, build-macos, build-linux]
     runs-on: ubuntu-24.04
 
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - name: Download all release artifacts
         uses: actions/download-artifact@v4
         with:
@@ -269,9 +294,42 @@ jobs:
           path: release-assets/SHA256SUMS.txt
           if-no-files-found: error
 
+      - name: Extract changelog notes for version
+        id: notes
+        shell: bash
+        run: |
+          VERSION="${{ needs.prepare.outputs.version }}"
+          awk -v ver="$VERSION" '
+            BEGIN { in_section = 0 }
+            /^## \[/ {
+              if (in_section) exit
+              if (index($0, "## [" ver "]") == 1) {
+                in_section = 1
+                next
+              }
+            }
+            /^\[[0-9]/ {
+              if (in_section) exit
+            }
+            in_section { print }
+          ' CHANGELOG.md | sed -e '/./,$!d' > release-notes.md
+
+          if [ -s release-notes.md ]; then
+            echo "has_changelog=true" >> "$GITHUB_OUTPUT"
+            echo "body_path=release-notes.md" >> "$GITHUB_OUTPUT"
+            cat release-notes.md
+          else
+            echo "has_changelog=false" >> "$GITHUB_OUTPUT"
+            echo "body_path=" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: needs.prepare.outputs.publish == 'true'
         uses: softprops/action-gh-release@v2
         with:
-          generate_release_notes: true
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          name: ${{ needs.prepare.outputs.tag }}
+          draft: ${{ needs.prepare.outputs.draft == 'true' }}
+          body_path: ${{ steps.notes.outputs.body_path }}
+          generate_release_notes: ${{ steps.notes.outputs.has_changelog != 'true' }}
           files: release-assets/*

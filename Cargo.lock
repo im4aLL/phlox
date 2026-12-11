@@ -5553,7 +5553,7 @@ dependencies = [
 
 [[package]]
 name = "phlox"
-version = "1.3.0"
+version = "1.4.0"
 dependencies = [
  "gpui-kit",
  "muda",
@@ -5568,7 +5568,7 @@ dependencies = [
 
 [[package]]
 name = "phlox-core"
-version = "1.3.0"
+version = "1.4.0"
 dependencies = [
  "flate2",
  "lzma-rs",
@@ -5584,14 +5584,14 @@ dependencies = [
 
 [[package]]
 name = "phlox-shim"
-version = "1.3.0"
+version = "1.4.0"
 dependencies = [
  "phlox-core",
 ]
 
 [[package]]
 name = "phloxd"
-version = "1.3.0"
+version = "1.4.0"
 dependencies = [
  "ctrlc",
  "libc",

@@ -4,6 +4,18 @@ All notable changes to Phlox are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.0] - 2026-12-11
+
+### Added
+
+- **Multi-version Composer support**: Added Composer 2.2.34 (LTS) and 1.10.28 alongside 2.11.3 in the runtime catalog for PHP 5.x, 7.x, and 8.x compatibility, per-project Composer version selection with SQLite schema v4 persistence, PHP compatibility hints in the UI, and versioned PHAR / machine-default dispatch in `phlox-shim`.
+- **Bundled legacy PHP 7.4 and 5.6**: Added PHP 7.4.30 and 5.6.39 to the built-in runtime catalog with pinned SHA-256 checksums and `sbin/php-fpm` binary resolution.
+- **Syntax-highlighted searchable log viewer**: Switched the Logs view to a read-only scrollable, selectable, and searchable editor powered by `tailspin` syntax highlighting for PHP and service logs.
+
+### Changed
+
+- **Closable runtime and log alerts**: Made notice and error alerts in the Runtimes and Logs views dismissible via close buttons.
+
 ## [1.3.0] - 2026-12-06
 
 ### Added
@@ -52,7 +64,8 @@ Initial release of Phlox - a native local PHP development environment for macOS 
 - **Onboarding, logs, diagnostics, and uninstall**: Guided First-Run Onboarding Wizard, live per-project and service log viewer, built-in Doctor health checks, and Clean Uninstall workflow.
 - **Cross-platform packaging**: Automated macOS (`.dmg` for `aarch64`/`x86_64`) and Linux (`.AppImage`, `.deb`, `.rpm` for `x86_64`/`aarch64`) packaging scripts and GitHub Actions release pipeline.
 
-[1.3.0]: https://github.com/im4aLL/phlox/releases/tag/v1.3.0
-[1.2.0]: https://github.com/im4aLL/phlox/releases/tag/v1.2.0
-[1.1.0]: https://github.com/im4aLL/phlox/releases/tag/v1.1.0
-[1.0.0]: https://github.com/im4aLL/phlox/releases/tag/v1.0.0
+[1.4.0]: https://github.com/im4aLL/phlox/releases/tag/1.4.0
+[1.3.0]: https://github.com/im4aLL/phlox/releases/tag/1.3.0
+[1.2.0]: https://github.com/im4aLL/phlox/releases/tag/1.2.0
+[1.1.0]: https://github.com/im4aLL/phlox/releases/tag/1.1.0
+[1.0.0]: https://github.com/im4aLL/phlox/releases/tag/1.0.0
