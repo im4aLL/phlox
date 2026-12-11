@@ -1442,18 +1442,32 @@ mod tests {
         );
         assert_eq!(mysql_linux.artifacts[0].strip_components, 1);
 
-        // MySQL 8.4.13.1 is not published for macos-x86_64, while 8.0.46 is.
+        // MySQL 8.4.13.1 is not published for macos-x86_64, while 8.0.46 and 5.7.28 are.
         assert!(catalog
             .resolve_download_plan(RuntimeKind::Mysql, "8.4.13.1", "macos-x86_64")
             .is_err());
         assert_eq!(
             catalog.available_mysql_versions("macos-x86_64"),
-            vec!["8.0.46"]
+            vec!["8.0.46", "5.7.28"]
         );
         assert_eq!(
             catalog.available_mysql_versions("macos-aarch64"),
-            vec!["8.4.13.1", "8.0.46"]
+            vec!["8.4.13.1", "8.0.46", "5.7.28"]
         );
+
+        let mysql_57 = catalog
+            .resolve_download_plan(RuntimeKind::Mysql, "5.7.28", "macos-aarch64")
+            .expect("resolve mysql 5.7 on macos-aarch64");
+        assert_eq!(mysql_57.artifacts.len(), 1);
+        assert_eq!(mysql_57.artifacts[0].archive_format, ArchiveFormat::TarGz);
+        assert_eq!(mysql_57.artifacts[0].strip_components, 0);
+        assert!(mysql_57.artifacts[0].sha256.is_some());
+        assert!(mysql_57
+            .expected_binaries()
+            .contains(&"bin/mysqld".to_string()));
+        assert!(mysql_57
+            .expected_binaries()
+            .contains(&"bin/mysql".to_string()));
 
         let mariadb_linux = catalog
             .resolve_download_plan(RuntimeKind::Mariadb, "11.8.10", "linux-x86_64")

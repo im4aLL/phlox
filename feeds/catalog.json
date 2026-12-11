@@ -403,7 +403,8 @@
       "caveats": [
         "Official cdn.mysql.com publishes .md5 and .asc sidecars rather than .sha256; Phlox pins SHA-256 in this catalog.",
         "MySQL 8.4.13.1 LTS provides linux-x86_64, linux-aarch64, and macos-aarch64 (macos15-arm64), but no macos-x86_64 tarball.",
-        "MySQL 8.0.46 provides all four targets including macos-x86_64 (macos15-x86_64)."
+        "MySQL 8.0.46 provides all four targets including macos-x86_64 (macos15-x86_64).",
+        "MySQL 5.7.28 is sourced from LocalWP Lightning Services (5.7.28+6) for legacy PHP 5.6 compatibility; macos-aarch64 runs the x86_64 binary via Rosetta 2, and linux-aarch64 is not published."
       ],
       "versions": {
         "8.4.13.1": {
@@ -472,6 +473,40 @@
               "url": "https://cdn.mysql.com/Downloads/MySQL-8.0/mysql-8.0.46-macos15-arm64.tar.gz",
               "md5_url": "https://cdn.mysql.com/Downloads/MySQL-8.0/mysql-8.0.46-macos15-arm64.tar.gz.md5",
               "archive_format": "tar.gz",
+              "binaries": {
+                "server": "bin/mysqld",
+                "client": "bin/mysql"
+              }
+            }
+          }
+        },
+        "5.7.28": {
+          "targets": {
+            "linux-x86_64": {
+              "url": "https://cdn.localwp.com/site-services-lightning/mysql/5.7.28+6/bin-linux-5.7.28.tar.gz",
+              "sha256": "e9ef019064ddca3294485349c47aafbea955d4e84f9713e71349f1a82da2ec92",
+              "archive_format": "tar.gz",
+              "strip_components": 0,
+              "binaries": {
+                "server": "bin/mysqld",
+                "client": "bin/mysql"
+              }
+            },
+            "macos-x86_64": {
+              "url": "https://cdn.localwp.com/site-services-lightning/mysql/5.7.28+6/bin-darwin-5.7.28.tar.gz",
+              "sha256": "81bc8f795ec7e9eff39bd385b8a83f9fee59d28190ca21002df13b244eb578c8",
+              "archive_format": "tar.gz",
+              "strip_components": 0,
+              "binaries": {
+                "server": "bin/mysqld",
+                "client": "bin/mysql"
+              }
+            },
+            "macos-aarch64": {
+              "url": "https://cdn.localwp.com/site-services-lightning/mysql/5.7.28+6/bin-darwin-5.7.28.tar.gz",
+              "sha256": "81bc8f795ec7e9eff39bd385b8a83f9fee59d28190ca21002df13b244eb578c8",
+              "archive_format": "tar.gz",
+              "strip_components": 0,
               "binaries": {
                 "server": "bin/mysqld",
                 "client": "bin/mysql"

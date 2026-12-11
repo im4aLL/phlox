@@ -257,7 +257,7 @@ impl MysqlSupervisor {
                 .stdout(stdout_stdio)
                 .stderr(stderr_stdio);
 
-            if engine == DbEngine::Mysql {
+            if engine == DbEngine::Mysql && mysql_supports_mysqlx_flag(version) {
                 // Disable MySQL X plugin so multiple MySQL 8.x instances never collide on host port 33060.
                 command.arg("--mysqlx=0");
             }
@@ -655,4 +655,28 @@ fn wait_for_mysql_ready(
             tcp_addr
         ),
     })
+}
+
+/// Returns `true` when the MySQL version supports the `--mysqlx=0` startup option (MySQL 8.0+).
+fn mysql_supports_mysqlx_flag(version: &str) -> bool {
+    version
+        .trim()
+        .split('.')
+        .next()
+        .and_then(|major| major.parse::<u32>().ok())
+        .is_some_and(|major| major >= 8)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::mysql_supports_mysqlx_flag;
+
+    #[test]
+    fn mysqlx_flag_enabled_only_for_mysql_8_and_newer() {
+        assert!(!mysql_supports_mysqlx_flag("5.7.28"));
+        assert!(!mysql_supports_mysqlx_flag("5.7.44"));
+        assert!(mysql_supports_mysqlx_flag("8.0.46"));
+        assert!(mysql_supports_mysqlx_flag("8.4.13.1"));
+        assert!(mysql_supports_mysqlx_flag("9.0.0"));
+    }
 }
