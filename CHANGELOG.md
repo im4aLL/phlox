@@ -4,6 +4,20 @@ All notable changes to Phlox are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.0] - 2026-12-11
+
+### Added
+
+- **Bundled MySQL 5.7.28**: Added MySQL 5.7.28 (LocalWP Lightning Services) to the built-in runtime catalog for `linux-x86_64`, `macos-x86_64`, and `macos-aarch64` (via Rosetta 2) with pinned SHA-256 checksums for legacy PHP 5.6 compatibility.
+
+### Changed
+
+- **macOS release signing**: Added ad-hoc signing for macOS release builds and documented the Gatekeeper installation note in `README.md`.
+
+### Fixed
+
+- **MySQL 5.7 startup flags**: Restricted `--mysqlx=0` in `phloxd` to MySQL 8.0+ so MySQL 5.7 instances start cleanly without aborting on an unknown variable.
+
 ## [1.4.0] - 2026-12-11
 
 ### Added
