@@ -1770,4 +1770,25 @@ mod tests {
             None
         );
     }
+
+    #[test]
+    fn embedded_catalog_exposes_legacy_php_74_and_56_as_combined_pinned_archives() {
+        let catalog = RuntimeCatalog::embedded().expect("embedded catalog should parse");
+
+        for target in ["macos-aarch64", "macos-x86_64", "linux-x86_64"] {
+            for version in ["7.4.30", "5.6.39"] {
+                let plan = catalog
+                    .resolve_download_plan(RuntimeKind::Php, version, target)
+                    .expect("legacy php version should resolve");
+
+                assert_eq!(plan.artifacts.len(), 1);
+                let artifact = &plan.artifacts[0];
+                assert!(artifact.sha256.is_some());
+                assert!(artifact.expected_binaries.contains(&"bin/php".to_string()));
+                assert!(artifact
+                    .expected_binaries
+                    .contains(&"sbin/php-fpm".to_string()));
+            }
+        }
+    }
 }

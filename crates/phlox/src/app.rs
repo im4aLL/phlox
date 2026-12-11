@@ -7,7 +7,7 @@ use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
-    input::{InputEvent, InputState},
+    input::{EditorState, InputEvent, InputState},
     sidebar::{
         Sidebar, SidebarFooter, SidebarGroup, SidebarHeader, SidebarMenu, SidebarMenuItem,
         SidebarToggleButton,
@@ -213,6 +213,8 @@ pub struct PhloxApp {
     pub(crate) group_name_input: Entity<InputState>,
     pub(crate) loaded_group_form_revision: Option<u64>,
     pub(crate) logs: LogsPanel,
+    pub(crate) logs_editor: Entity<EditorState>,
+    pub(crate) logs_editor_synced_content: String,
     pub(crate) doctor: DoctorPanel,
     pub(crate) runtime_downloads: RuntimeDownloadController,
     pub(crate) lifecycle: ProjectLifecycleController,
@@ -322,6 +324,14 @@ impl PhloxApp {
             },
         );
         let settings_inputs = crate::views::settings::SettingsPortInputs::new();
+        let logs_editor = cx.new(|cx| {
+            let mut state = EditorState::new(window, cx)
+                .soft_wrap(true)
+                .searchable(true);
+            state.set_highlighter_factory(crate::log_highlighter::log_highlighter_factory(), cx);
+            state.set_highlighter(crate::log_highlighter::LOG_HIGHLIGHTER_LANGUAGE, cx);
+            state
+        });
         Self {
             state,
             active_tab: ActiveTab::Projects,
@@ -334,6 +344,8 @@ impl PhloxApp {
             group_name_input,
             loaded_group_form_revision: None,
             logs: LogsPanel::open_default(),
+            logs_editor,
+            logs_editor_synced_content: String::new(),
             doctor: DoctorPanel::open_default(),
             runtime_downloads: RuntimeDownloadController::open_default(),
             lifecycle,
@@ -362,8 +374,11 @@ impl PhloxApp {
     fn init_runtime_hooks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Sync adaptive OS Light/Dark theme now and on live OS appearance changes.
         theme::sync_system_theme(window, cx);
-        self._appearance_sub = Some(cx.observe_window_appearance(window, |_, window, cx| {
+        self._appearance_sub = Some(cx.observe_window_appearance(window, |this, window, cx| {
             theme::sync_system_theme(window, cx);
+            this.logs_editor.update(cx, |state, cx| {
+                state.set_highlighter(crate::log_highlighter::LOG_HIGHLIGHTER_LANGUAGE, cx);
+            });
             cx.notify();
         }));
 
@@ -1150,7 +1165,9 @@ impl Render for PhloxApp {
             ActiveTab::Runtimes => {
                 crate::views::runtimes::render_runtimes_view(self, cx).into_any_element()
             }
-            ActiveTab::Logs => crate::views::logs::render_logs_view(self, cx).into_any_element(),
+            ActiveTab::Logs => {
+                crate::views::logs::render_logs_view(self, window, cx).into_any_element()
+            }
             ActiveTab::Doctor => {
                 crate::views::doctor::render_doctor_view(self, cx).into_any_element()
             }

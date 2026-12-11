@@ -1401,9 +1401,8 @@ impl ProcessSupervisor {
     /// Resolves the installed `php-fpm` binary for `php_version`.
     fn resolve_php_fpm_binary(&self, php_version: &str) -> Result<PathBuf, SupervisorError> {
         let install_dir = runtime_install_dir(&self.config.runtimes_dir, "php", php_version);
-        let binary = install_dir.join("php-fpm");
 
-        if binary.is_file() {
+        if let Some(binary) = phlox_core::find_php_fpm_binary(&install_dir) {
             return Ok(binary);
         }
 

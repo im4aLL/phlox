@@ -101,9 +101,19 @@ impl LogsPanel {
         self.last_notice.as_deref()
     }
 
+    /// Clears the active Logs informational or success banner.
+    pub fn clear_last_notice(&mut self) {
+        self.last_notice = None;
+    }
+
     /// Returns the latest error banner message, if any.
     pub fn last_error(&self) -> Option<&str> {
         self.last_error.as_deref()
+    }
+
+    /// Clears the active Logs error banner.
+    pub fn clear_last_error(&mut self) {
+        self.last_error = None;
     }
 
     /// Re-scans available project and service log files and reloads the active log tail.

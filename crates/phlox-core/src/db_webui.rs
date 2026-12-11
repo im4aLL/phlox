@@ -172,6 +172,20 @@ pub fn select_compatible_php_version(
     PhpSelection::Unavailable
 }
 
+/// Resolves the `php-fpm` binary inside a PHP runtime `install_dir`, supporting both
+/// relocatable `sbin/php-fpm` / `bin/php-fpm` layouts and flat `php-fpm` binaries.
+pub fn find_php_fpm_binary(install_dir: &Path) -> Option<PathBuf> {
+    for rel in ["sbin/php-fpm", "bin/php-fpm", "php-fpm"] {
+        let candidate = install_dir.join(rel);
+
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+
+    None
+}
+
 /// Scans `<runtimes_dir>/php/` for installed PHP versions containing a `php-fpm` binary,
 /// sorted from newest to oldest.
 pub fn discover_installed_php_fpm_versions(runtimes_dir: &Path) -> Vec<String> {
@@ -184,7 +198,7 @@ pub fn discover_installed_php_fpm_versions(runtimes_dir: &Path) -> Vec<String> {
         .filter_map(Result::ok)
         .filter_map(|entry| {
             let path = entry.path();
-            if !path.is_dir() || !path.join("php-fpm").is_file() {
+            if !path.is_dir() || find_php_fpm_binary(&path).is_none() {
                 return None;
             }
 
@@ -820,5 +834,35 @@ mod tests {
             build_adminer_url(8080, Some(&pg_target)),
             "http://adminer.test:8080/?pgsql=127.0.0.1%3A54321&username=postgres&db=pg_app"
         );
+    }
+
+    #[test]
+    fn find_php_fpm_binary_and_discovery_support_sbin_and_flat_layouts() {
+        let root = std::env::temp_dir().join(format!(
+            "phlox-db-webui-fpm-layout-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+
+        let php74_sbin = root.join("php/7.4.30/sbin");
+        let php84_root = root.join("php/8.4.23");
+        fs::create_dir_all(&php74_sbin).expect("create 7.4 sbin");
+        fs::create_dir_all(&php84_root).expect("create 8.4 root");
+        fs::write(php74_sbin.join("php-fpm"), b"fpm").expect("write 7.4 fpm");
+        fs::write(php84_root.join("php-fpm"), b"fpm").expect("write 8.4 fpm");
+
+        assert_eq!(
+            find_php_fpm_binary(&root.join("php/7.4.30")),
+            Some(php74_sbin.join("php-fpm"))
+        );
+        assert_eq!(
+            find_php_fpm_binary(&php84_root),
+            Some(php84_root.join("php-fpm"))
+        );
+
+        let discovered = discover_installed_php_fpm_versions(&root);
+        assert_eq!(discovered, vec!["8.4.23".to_string(), "7.4.30".to_string()]);
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

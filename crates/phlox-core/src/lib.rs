@@ -49,10 +49,10 @@ pub use config::{
 };
 pub use db_webui::{
     build_adminer_url, build_phpmyadmin_url, discover_installed_php_fpm_versions,
-    is_php_version_compatible, render_adminer_wrapper, render_phpmyadmin_config,
-    select_compatible_php_from_runtimes, select_compatible_php_version, write_adminer_wrapper,
-    write_phpmyadmin_config, DbWebUiTarget, DbWebUiTool, PhpSelection, RunningDbInstance,
-    ADMINER_DOMAIN, MAX_COMPATIBLE_PHP, MIN_COMPATIBLE_PHP, PMA_DOMAIN,
+    find_php_fpm_binary, is_php_version_compatible, render_adminer_wrapper,
+    render_phpmyadmin_config, select_compatible_php_from_runtimes, select_compatible_php_version,
+    write_adminer_wrapper, write_phpmyadmin_config, DbWebUiTarget, DbWebUiTool, PhpSelection,
+    RunningDbInstance, ADMINER_DOMAIN, MAX_COMPATIBLE_PHP, MIN_COMPATIBLE_PHP, PMA_DOMAIN,
 };
 pub use doctor::{
     check_ca_trust, check_daemon_and_services, check_path_and_shims, check_ports,

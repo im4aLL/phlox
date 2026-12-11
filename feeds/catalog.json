@@ -247,6 +247,78 @@
               "binary": "php-fpm"
             }
           }
+        },
+        "7.4.30": {
+          "cli": {
+            "linux-x86_64": {
+              "url": "https://cdn.localwp.com/site-services-lightning/php/7.4.30+6/bin-linux-7.4.30.tar.gz",
+              "sha256": "363ca0a5a1618e0df0e1e83efc88dccefde06bf4581680c3571d5736b2a5468e",
+              "binary": "bin/php"
+            },
+            "macos-x86_64": {
+              "url": "https://cdn.localwp.com/site-services-lightning/php/7.4.30+6/bin-darwin-7.4.30.tar.gz",
+              "sha256": "a89fdd0fab86a73cdc6f2fd2a29903f6b591415b68735d3e900f378377110c63",
+              "binary": "bin/php"
+            },
+            "macos-aarch64": {
+              "url": "https://cdn.localwp.com/site-services-lightning/php/7.4.30+6/bin-darwin-arm64-7.4.30.tar.gz",
+              "sha256": "1c7e5897047552bab9739a0ae14d14d1a5d2f936608e590579dcfefe05a8495d",
+              "binary": "bin/php"
+            }
+          },
+          "fpm": {
+            "linux-x86_64": {
+              "url": "https://cdn.localwp.com/site-services-lightning/php/7.4.30+6/bin-linux-7.4.30.tar.gz",
+              "sha256": "363ca0a5a1618e0df0e1e83efc88dccefde06bf4581680c3571d5736b2a5468e",
+              "binary": "sbin/php-fpm"
+            },
+            "macos-x86_64": {
+              "url": "https://cdn.localwp.com/site-services-lightning/php/7.4.30+6/bin-darwin-7.4.30.tar.gz",
+              "sha256": "a89fdd0fab86a73cdc6f2fd2a29903f6b591415b68735d3e900f378377110c63",
+              "binary": "sbin/php-fpm"
+            },
+            "macos-aarch64": {
+              "url": "https://cdn.localwp.com/site-services-lightning/php/7.4.30+6/bin-darwin-arm64-7.4.30.tar.gz",
+              "sha256": "1c7e5897047552bab9739a0ae14d14d1a5d2f936608e590579dcfefe05a8495d",
+              "binary": "sbin/php-fpm"
+            }
+          }
+        },
+        "5.6.39": {
+          "cli": {
+            "linux-x86_64": {
+              "url": "https://cdn.localwp.com/site-services-lightning/php/5.6.39+14/bin-linux.tar.gz",
+              "sha256": "cb3886b129643c94accb4b5fd126d821abac01c1522ae59b9317b6353cd85dc7",
+              "binary": "bin/php"
+            },
+            "macos-x86_64": {
+              "url": "https://cdn.localwp.com/site-services-lightning/php/5.6.39+14/bin-darwin.tar.gz",
+              "sha256": "8aac719c86841d226d8bdb4e6a70ebee82718271bbf8d867cc9144ce06a5003e",
+              "binary": "bin/php"
+            },
+            "macos-aarch64": {
+              "url": "https://cdn.localwp.com/site-services-lightning/php/5.6.39+14/bin-darwin.tar.gz",
+              "sha256": "8aac719c86841d226d8bdb4e6a70ebee82718271bbf8d867cc9144ce06a5003e",
+              "binary": "bin/php"
+            }
+          },
+          "fpm": {
+            "linux-x86_64": {
+              "url": "https://cdn.localwp.com/site-services-lightning/php/5.6.39+14/bin-linux.tar.gz",
+              "sha256": "cb3886b129643c94accb4b5fd126d821abac01c1522ae59b9317b6353cd85dc7",
+              "binary": "sbin/php-fpm"
+            },
+            "macos-x86_64": {
+              "url": "https://cdn.localwp.com/site-services-lightning/php/5.6.39+14/bin-darwin.tar.gz",
+              "sha256": "8aac719c86841d226d8bdb4e6a70ebee82718271bbf8d867cc9144ce06a5003e",
+              "binary": "sbin/php-fpm"
+            },
+            "macos-aarch64": {
+              "url": "https://cdn.localwp.com/site-services-lightning/php/5.6.39+14/bin-darwin.tar.gz",
+              "sha256": "8aac719c86841d226d8bdb4e6a70ebee82718271bbf8d867cc9144ce06a5003e",
+              "binary": "sbin/php-fpm"
+            }
+          }
         }
       }
     },

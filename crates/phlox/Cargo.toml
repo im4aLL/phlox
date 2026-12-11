@@ -10,6 +10,7 @@ muda.workspace = true
 phlox-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tailspin.workspace = true
 thiserror.workspace = true
 tray-icon.workspace = true
 ureq.workspace = true

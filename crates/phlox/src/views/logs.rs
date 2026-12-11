@@ -7,7 +7,9 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     clipboard::Clipboard,
     empty::{Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant, EmptyTitle},
-    h_flex, h_resizable, resizable_panel,
+    h_flex, h_resizable,
+    input::Editor,
+    resizable_panel,
     scroll::ScrollableElement as _,
     separator::Separator,
     switch::Switch,
@@ -23,7 +25,11 @@ use crate::runtime_downloads::format_bytes;
 use crate::theme::{self, StatusTone};
 
 /// Renders the Logs view with toolbar controls, resizable source sidebar, and monospace tail viewer.
-pub fn render_logs_view(app: &mut PhloxApp, cx: &mut Context<PhloxApp>) -> impl IntoElement {
+pub fn render_logs_view(
+    app: &mut PhloxApp,
+    window: &mut Window,
+    cx: &mut Context<PhloxApp>,
+) -> impl IntoElement {
     if let Some(err) = app.logs.init_error() {
         return v_flex()
             .size_full()
@@ -36,6 +42,7 @@ pub fn render_logs_view(app: &mut PhloxApp, cx: &mut Context<PhloxApp>) -> impl 
     }
 
     app.logs.ensure_fresh(app.projects.projects());
+    sync_logs_editor(app, window, cx);
 
     let has_selection = app.logs.selected_source().is_some();
     let auto_refresh = app.logs.auto_refresh();
@@ -114,18 +121,24 @@ pub fn render_logs_view(app: &mut PhloxApp, cx: &mut Context<PhloxApp>) -> impl 
             cx,
         ))
         .when_some(app.logs.last_notice(), |el, msg| {
-            el.child(theme::status_alert(
-                "logs-notice",
-                StatusTone::Success,
-                msg.to_string(),
-            ))
+            el.child(
+                theme::status_alert("logs-notice", StatusTone::Success, msg.to_string()).on_close(
+                    cx.listener(|this, _, _, cx| {
+                        this.logs.clear_last_notice();
+                        cx.notify();
+                    }),
+                ),
+            )
         })
         .when_some(app.logs.last_error(), |el, msg| {
-            el.child(theme::status_alert(
-                "logs-error",
-                StatusTone::Danger,
-                msg.to_string(),
-            ))
+            el.child(
+                theme::status_alert("logs-error", StatusTone::Danger, msg.to_string()).on_close(
+                    cx.listener(|this, _, _, cx| {
+                        this.logs.clear_last_error();
+                        cx.notify();
+                    }),
+                ),
+            )
         })
         .child(
             div().flex_1().min_h_0().w_full().child(
@@ -137,11 +150,22 @@ pub fn render_logs_view(app: &mut PhloxApp, cx: &mut Context<PhloxApp>) -> impl 
                         resizable_panel()
                             .size(px(240.0))
                             .size_range(px(180.0)..px(380.0))
-                            .child(div().size_full().pr_3().child(render_sources_pane(app, cx))),
+                            .child(
+                                div()
+                                    .size_full()
+                                    .min_h_0()
+                                    .pr_3()
+                                    .child(render_sources_pane(app, cx)),
+                            ),
                     )
                     .child(
-                        resizable_panel()
-                            .child(div().size_full().pl_2().child(render_viewer_pane(app, cx))),
+                        resizable_panel().child(
+                            div()
+                                .size_full()
+                                .min_h_0()
+                                .pl_2()
+                                .child(render_viewer_pane(app, cx)),
+                        ),
                     ),
             ),
         )
@@ -270,9 +294,6 @@ fn render_source_group(
 /// Renders the right monospace log tail viewer pane.
 fn render_viewer_pane(app: &PhloxApp, cx: &Context<PhloxApp>) -> impl IntoElement {
     let muted = cx.theme().muted_foreground;
-    let fg = cx.theme().foreground;
-    let secondary = cx.theme().secondary;
-    let radius = cx.theme().radius;
     let mono = cx.theme().mono_font_family.clone();
 
     let Some(source) = app.logs.selected_source() else {
@@ -323,18 +344,15 @@ fn render_viewer_pane(app: &PhloxApp, cx: &Context<PhloxApp>) -> impl IntoElemen
             .into_any_element()
     } else {
         div()
-            .id("logs-content-scroll")
             .flex_1()
             .min_h_0()
             .w_full()
-            .overflow_scrollbar()
-            .p_3()
-            .rounded(radius)
-            .bg(secondary)
-            .font_family(mono.clone())
-            .text_xs()
-            .text_color(fg)
-            .child(tail.content.clone())
+            .child(
+                Editor::new(&app.logs_editor)
+                    .readonly(true)
+                    .text_xs()
+                    .h(relative(1.0)),
+            )
             .into_any_element()
     };
 
@@ -405,6 +423,21 @@ fn render_viewer_pane(app: &PhloxApp, cx: &Context<PhloxApp>) -> impl IntoElemen
         .child(Separator::horizontal())
         .child(body)
         .into_any_element()
+}
+
+/// Synchronizes the read-only log [`EditorState`] buffer only when the active tail text changes.
+fn sync_logs_editor(app: &mut PhloxApp, window: &mut Window, cx: &mut Context<PhloxApp>) {
+    let content = app.logs.tail().content.as_str();
+
+    if app.logs_editor_synced_content == content {
+        return;
+    }
+
+    let next = content.to_string();
+    app.logs_editor_synced_content = next.clone();
+    app.logs_editor.update(cx, |state, cx| {
+        state.set_value(next, window, cx);
+    });
 }
 
 /// Stable string key for [`LogCategory`] element IDs.

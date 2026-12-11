@@ -246,18 +246,22 @@ pub fn render_runtimes_view(app: &mut PhloxApp, cx: &mut Context<PhloxApp>) -> i
                 .gap_3()
                 .when(form_open, |el| el.child(render_custom_php_form(app, cx)))
                 .when_some(app.runtimes.last_notice(), |el, msg| {
-                    el.child(theme::status_alert(
-                        "rt-notice",
-                        StatusTone::Success,
-                        msg.to_string(),
-                    ))
+                    el.child(
+                        theme::status_alert("rt-notice", StatusTone::Success, msg.to_string())
+                            .on_close(cx.listener(|this, _, _, cx| {
+                                this.runtimes.clear_last_notice();
+                                cx.notify();
+                            })),
+                    )
                 })
                 .when_some(app.runtimes.last_error(), |el, msg| {
-                    el.child(theme::status_alert(
-                        "rt-error",
-                        StatusTone::Danger,
-                        msg.to_string(),
-                    ))
+                    el.child(
+                        theme::status_alert("rt-error", StatusTone::Danger, msg.to_string())
+                            .on_close(cx.listener(|this, _, _, cx| {
+                                this.runtimes.clear_last_error();
+                                cx.notify();
+                            })),
+                    )
                 })
                 .when_some(render_download_jobs(app, "runtimes-dl", cx), |el, jobs| {
                     el.child(jobs)

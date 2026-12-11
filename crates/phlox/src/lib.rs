@@ -5,6 +5,7 @@ pub mod db_connection;
 pub mod db_webui_actions;
 pub mod doctor_panel;
 pub mod hosts_panel;
+pub mod log_highlighter;
 pub mod logs_panel;
 pub mod menu_bar;
 pub mod onboarding_wizard;

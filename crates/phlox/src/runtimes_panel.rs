@@ -148,9 +148,19 @@ impl RuntimesPanel {
         self.last_notice.as_deref()
     }
 
+    /// Clears the active Runtime Manager success notice banner.
+    pub fn clear_last_notice(&mut self) {
+        self.last_notice = None;
+    }
+
     /// Returns the latest error message produced by a Runtime Manager action, if any.
     pub fn last_error(&self) -> Option<&str> {
         self.last_error.as_deref()
+    }
+
+    /// Clears the active Runtime Manager error banner.
+    pub fn clear_last_error(&mut self) {
+        self.last_error = None;
     }
 
     /// Returns a human-readable reason why `entry` cannot currently be uninstalled, or `None`
