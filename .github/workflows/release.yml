@@ -40,7 +40,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Resolve release tag and version
         id: meta
@@ -76,14 +76,14 @@ jobs:
         include:
           - arch: aarch64
             target: aarch64-apple-darwin
-            runner: macos-14
+            runner: macos-15
           - arch: x86_64
             target: x86_64-apple-darwin
-            runner: macos-14
+            runner: macos-15
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -154,7 +154,7 @@ jobs:
           fi
 
       - name: Upload macOS release artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: phlox-macos-${{ matrix.arch }}
           path: dist/*.dmg
@@ -179,7 +179,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Install Linux GPUI, tray, and packaging dependencies
         run: |
@@ -257,7 +257,7 @@ jobs:
             --arch "${{ matrix.arch }}"
 
       - name: Upload Linux release artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: phlox-linux-${{ matrix.arch }}
           path: |
@@ -273,10 +273,10 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Download all release artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: release-assets
           merge-multiple: true
@@ -288,7 +288,7 @@ jobs:
           cat SHA256SUMS.txt
 
       - name: Upload SHA256SUMS.txt
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: phlox-checksums
           path: release-assets/SHA256SUMS.txt
@@ -325,7 +325,7 @@ jobs:
 
       - name: Publish GitHub Release
         if: needs.prepare.outputs.publish == 'true'
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ needs.prepare.outputs.tag }}
           name: ${{ needs.prepare.outputs.tag }}
