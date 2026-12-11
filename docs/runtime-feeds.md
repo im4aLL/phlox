@@ -15,7 +15,7 @@ All URLs, checksums, archive layouts, and execution checks were verified live on
 | MySQL 8.0 LTS | `cdn.mysql.com/Downloads/MySQL-8.0/` | Yes (`8.0.46`) | Yes (`8.0.46`) | Yes (`8.0.46`) | Yes (`8.0.46`) | `.md5` + `.asc` (pin SHA-256) |
 | MariaDB | `downloads.mariadb.org/rest-api/mariadb/` | Yes (`11.8.10`, `11.4.14`) | No (see caveats) | No (see caveats) | No (see caveats) | Upstream SHA-256 (REST API) |
 | PostgreSQL | `theseus-rs/postgresql-binaries` GitHub Releases | Yes (`17.12.0`, `18.7.0`, `19.0.0`) | Yes (`17.12.0`, `18.7.0`, `19.0.0`) | Yes (`17.12.0`, `18.7.0`, `19.0.0`) | Yes (`17.12.0`, `18.7.0`, `19.0.0`) | `.sha256` sidecar + GitHub SHA-256 |
-| Composer | `getcomposer.org` | Platform-independent (`2.11.3`) | Platform-independent (`2.11.3`) | Platform-independent (`2.11.3`) | Platform-independent (`2.11.3`) | `.sha256sum` sidecar |
+| Composer | `getcomposer.org` | Platform-independent (`2.11.3`, `2.2.34`, `1.10.28`) | Platform-independent (`2.11.3`, `2.2.34`, `1.10.28`) | Platform-independent (`2.11.3`, `2.2.34`, `1.10.28`) | Platform-independent (`2.11.3`, `2.2.34`, `1.10.28`) | `.sha256sum` sidecar |
 | phpMyAdmin | `files.phpmyadmin.net` | Platform-independent (`5.2.3`) | Platform-independent (`5.2.3`) | Platform-independent (`5.2.3`) | Platform-independent (`5.2.3`) | `.sha256` sidecar |
 | Adminer | `vrana/adminer` GitHub Releases | Platform-independent (`6.3.2`) | Platform-independent (`6.3.2`) | Platform-independent (`6.3.2`) | Platform-independent (`6.3.2`) | GitHub SHA-256 |
 
@@ -111,9 +111,12 @@ All URLs, checksums, archive layouts, and execution checks were verified live on
 ## 6. Composer PHAR
 
 - **Discovery API:** `https://getcomposer.org/versions`
-- **Verified Version:** `2.11.3` (`min-php: 7.2.5`)
-- **URL:** `https://getcomposer.org/download/2.11.3/composer.phar`
-- **Checksum URL:** `https://getcomposer.org/download/2.11.3/composer.phar.sha256sum`
+- **Verified Versions:**
+  - `2.11.3` (`min-php: 7.2.5`, Composer 2 stable for PHP 7.2.5+ and 8.x)
+  - `2.2.34` (`min-php: 5.3.0`, Composer 2.2 LTS for PHP 5.x, 7.x, and 8.x)
+  - `1.10.28` (`min-php: 5.3.0`, Composer 1.x final release for legacy PHP 5.x and 7.x projects)
+- **URL Pattern:** `https://getcomposer.org/download/<version>/composer.phar`
+- **Checksum URL Pattern:** `https://getcomposer.org/download/<version>/composer.phar.sha256sum`
 - **Layout:** Single standalone `.phar` file executed via the project's managed `php` CLI binary.
 
 ## 7. phpMyAdmin

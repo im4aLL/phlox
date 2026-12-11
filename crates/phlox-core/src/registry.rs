@@ -18,7 +18,7 @@ use crate::project::{
 };
 
 /// Current SQLite schema version stored in `PRAGMA user_version`.
-const SCHEMA_VERSION: u32 = 3;
+const SCHEMA_VERSION: u32 = 4;
 
 /// Busy timeout applied to SQLite connections so GUI, daemon, and CLI shims coexist safely.
 const SQLITE_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -37,6 +37,7 @@ pub struct ProjectRegistry {
     conn: Connection,
     target: String,
     allowed_php_versions: Vec<String>,
+    allowed_composer_versions: Vec<String>,
     allowed_mysql_versions: Vec<String>,
     allowed_mariadb_versions: Vec<String>,
     allowed_postgres_versions: Vec<String>,
@@ -114,6 +115,11 @@ impl ProjectRegistry {
         &self.allowed_php_versions
     }
 
+    /// Returns the catalog Composer versions available in this registry, newest first.
+    pub fn available_composer_versions(&self) -> &[String] {
+        &self.allowed_composer_versions
+    }
+
     /// Returns the catalog MySQL versions available for this registry's target platform.
     pub fn available_mysql_versions(&self) -> &[String] {
         &self.allowed_mysql_versions
@@ -142,7 +148,7 @@ impl ProjectRegistry {
     pub fn list_projects(&self) -> Result<Vec<Project>, RegistryError> {
         let mut stmt = self.conn.prepare(
             "SELECT id, name, slug, domain, protocol, root_path, public_subfolder,
-                    php_version, db_engine, db_version, db_name, group_id, sort_order,
+                    php_version, composer_version, db_engine, db_version, db_name, group_id, sort_order,
                     is_pinned, last_started_at, created_at, updated_at
              FROM projects
              ORDER BY is_pinned DESC, sort_order ASC, name COLLATE NOCASE ASC, id ASC",
@@ -167,7 +173,7 @@ impl ProjectRegistry {
         self.conn
             .query_row(
                 "SELECT id, name, slug, domain, protocol, root_path, public_subfolder,
-                        php_version, db_engine, db_version, db_name, group_id, sort_order,
+                        php_version, composer_version, db_engine, db_version, db_name, group_id, sort_order,
                         is_pinned, last_started_at, created_at, updated_at
                  FROM projects
                  WHERE id = ?1",
@@ -189,6 +195,7 @@ impl ProjectRegistry {
         let root_path_str = path_to_utf8(&canonical_root)?;
 
         self.validate_php_version(&input.php_version)?;
+        let composer_version = self.resolve_composer_version(input.composer_version.as_deref())?;
 
         let public_subfolder = normalize_public_subfolder(input.public_subfolder.as_deref())?;
         let name = resolve_new_project_name(input.name.as_deref(), &canonical_root);
@@ -239,9 +246,9 @@ impl ProjectRegistry {
         self.conn.execute(
             "INSERT INTO projects (
                 name, slug, domain, protocol, root_path, public_subfolder,
-                php_version, db_engine, db_version, db_name, group_id, sort_order,
+                php_version, composer_version, db_engine, db_version, db_name, group_id, sort_order,
                 created_at, updated_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
             params![
                 name,
                 slug,
@@ -250,6 +257,7 @@ impl ProjectRegistry {
                 root_path_str,
                 public_subfolder,
                 input.php_version,
+                composer_version,
                 db_engine,
                 db_version,
                 db_name,
@@ -289,6 +297,7 @@ impl ProjectRegistry {
         let protocol = normalize_protocol(&input.protocol)?;
 
         self.validate_php_version(&input.php_version)?;
+        let composer_version = self.resolve_composer_version(input.composer_version.as_deref())?;
 
         let public_subfolder = normalize_public_subfolder(input.public_subfolder.as_deref())?;
         let (db_engine, db_version, db_name) = self.resolve_db_config(
@@ -323,13 +332,14 @@ impl ProjectRegistry {
                  root_path = ?4,
                  public_subfolder = ?5,
                  php_version = ?6,
-                 db_engine = ?7,
-                 db_version = ?8,
-                 db_name = ?9,
-                 group_id = ?10,
-                 sort_order = ?11,
-                 updated_at = ?12
-             WHERE id = ?13",
+                 composer_version = ?7,
+                 db_engine = ?8,
+                 db_version = ?9,
+                 db_name = ?10,
+                 group_id = ?11,
+                 sort_order = ?12,
+                 updated_at = ?13
+             WHERE id = ?14",
             params![
                 name,
                 domain,
@@ -337,6 +347,7 @@ impl ProjectRegistry {
                 root_path_str,
                 public_subfolder,
                 input.php_version,
+                composer_version,
                 db_engine,
                 db_version,
                 db_name,
@@ -906,6 +917,7 @@ impl ProjectRegistry {
             None => RuntimeCatalog::embedded()?,
         };
         let allowed_php_versions = catalog.available_php_versions(target);
+        let allowed_composer_versions = catalog.available_composer_versions();
         let allowed_mysql_versions = catalog.available_mysql_versions(target);
         let allowed_mariadb_versions = catalog.available_mariadb_versions(target);
         let allowed_postgres_versions = catalog.available_postgres_versions(target);
@@ -914,6 +926,7 @@ impl ProjectRegistry {
             conn,
             target: target.to_string(),
             allowed_php_versions,
+            allowed_composer_versions,
             allowed_mysql_versions,
             allowed_mariadb_versions,
             allowed_postgres_versions,
@@ -1020,6 +1033,24 @@ impl ProjectRegistry {
         Err(RegistryError::UnsupportedPhpVersion {
             version: php_version.to_string(),
             target: self.target.clone(),
+        })
+    }
+
+    /// Normalizes and validates an optional Composer version against the runtime catalog.
+    fn resolve_composer_version(
+        &self,
+        raw_version: Option<&str>,
+    ) -> Result<Option<String>, RegistryError> {
+        let Some(version) = raw_version.map(str::trim).filter(|v| !v.is_empty()) else {
+            return Ok(None);
+        };
+
+        if self.allowed_composer_versions.iter().any(|v| v == version) {
+            return Ok(Some(version.to_string()));
+        }
+
+        Err(RegistryError::UnsupportedComposerVersion {
+            version: version.to_string(),
         })
     }
 
@@ -1212,6 +1243,7 @@ fn initialize_schema(conn: &Connection) -> Result<(), RegistryError> {
             root_path TEXT NOT NULL UNIQUE,
             public_subfolder TEXT,
             php_version TEXT NOT NULL,
+            composer_version TEXT,
             db_engine TEXT,
             db_version TEXT,
             db_name TEXT,
@@ -1233,6 +1265,7 @@ fn initialize_schema(conn: &Connection) -> Result<(), RegistryError> {
         );",
     )?;
 
+    ensure_column_exists(conn, "projects", "composer_version", "TEXT")?;
     ensure_column_exists(conn, "projects", "db_name", "TEXT")?;
     ensure_column_exists(
         conn,
@@ -1280,7 +1313,7 @@ fn ensure_column_exists(
 /// Maps a SQLite result row into a [`Project`] domain struct.
 fn map_project_row(row: &Row<'_>) -> rusqlite::Result<Project> {
     let root_path_raw: String = row.get(5)?;
-    let is_pinned_raw: i64 = row.get(13)?;
+    let is_pinned_raw: i64 = row.get(14)?;
 
     Ok(Project {
         id: row.get(0)?,
@@ -1291,15 +1324,16 @@ fn map_project_row(row: &Row<'_>) -> rusqlite::Result<Project> {
         root_path: PathBuf::from(root_path_raw),
         public_subfolder: row.get(6)?,
         php_version: row.get(7)?,
-        db_engine: row.get(8)?,
-        db_version: row.get(9)?,
-        db_name: row.get(10)?,
-        group_id: row.get(11)?,
-        sort_order: row.get(12)?,
+        composer_version: row.get(8)?,
+        db_engine: row.get(9)?,
+        db_version: row.get(10)?,
+        db_name: row.get(11)?,
+        group_id: row.get(12)?,
+        sort_order: row.get(13)?,
         is_pinned: is_pinned_raw != 0,
-        last_started_at: row.get(14)?,
-        created_at: row.get(15)?,
-        updated_at: row.get(16)?,
+        last_started_at: row.get(15)?,
+        created_at: row.get(16)?,
+        updated_at: row.get(17)?,
     })
 }
 

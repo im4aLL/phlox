@@ -6,7 +6,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use phlox_core::{
-    bin_dir_from_phlox_dir, composer_phar_path, db_socket_path, ensure_php_ini,
+    bin_dir_from_phlox_dir, composer_version_phar_path, db_socket_path, ensure_php_ini,
     install_shims_for_phlox_dir, run_dir_from_phlox_dir, runtime_install_dir, NewProject,
     ProjectRegistry,
 };
@@ -87,6 +87,7 @@ fn end_to_end_shims_resolve_projects_propagate_exit_codes_and_fall_back_safely()
             root_path: mysql_proj_root.clone(),
             public_subfolder: None,
             php_version: php_ver_mysql.clone(),
+            composer_version: Some("2.2.34".to_string()),
             db_engine: Some("mysql".to_string()),
             db_version: Some(mysql_ver.clone()),
             db_name: Some("laravel_app".to_string()),
@@ -102,6 +103,7 @@ fn end_to_end_shims_resolve_projects_propagate_exit_codes_and_fall_back_safely()
             root_path: pg_proj_root.clone(),
             public_subfolder: None,
             php_version: php_ver_pg.clone(),
+            composer_version: None,
             db_engine: Some("postgresql".to_string()),
             db_version: Some(pg_ver.clone()),
             db_name: Some("pg_app".to_string()),
@@ -202,10 +204,11 @@ fn end_to_end_shims_resolve_projects_propagate_exit_codes_and_fall_back_safely()
         assert_eq!(exit_out.status.code(), Some(42));
     }
 
-    // 3. `composer` falls back to host when composer.phar is absent, then uses project PHP when present.
+    // 3. `composer` uses host default for projects with `composer_version: None` (PG App),
+    // and uses the project's managed Composer version PHAR via project PHP for Laravel App.
     let composer_host_out = Command::new(phlox_bin.join("composer"))
         .arg("--version")
-        .current_dir(&mysql_nested_dir)
+        .current_dir(&pg_proj_root)
         .env_clear()
         .env("PHLOX_HOME", &phlox_home)
         .env("PATH", &combined_path)
@@ -218,7 +221,7 @@ fn end_to_end_shims_resolve_projects_propagate_exit_codes_and_fall_back_safely()
         "HOST_COMPOSER:--version"
     );
 
-    let phar = composer_phar_path(&runtimes_dir);
+    let phar = composer_version_phar_path(&runtimes_dir, "2.2.34");
     fs::create_dir_all(phar.parent().expect("phar dir")).expect("create composer dir");
     fs::write(&phar, b"mock-phar").expect("write composer.phar");
 

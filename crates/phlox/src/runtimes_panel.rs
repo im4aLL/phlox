@@ -57,7 +57,13 @@ impl RuntimeSection {
 }
 
 /// Fingerprint of project runtime references used to detect when cached inventory must refresh.
-type ProjectRuntimeFingerprint = (i64, String, Option<String>, Option<String>);
+type ProjectRuntimeFingerprint = (
+    i64,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
 
 /// State and renderer controller for the dedicated Runtime Manager tab.
 pub struct RuntimesPanel {
@@ -341,6 +347,7 @@ fn build_projects_fingerprint(projects: &[Project]) -> Vec<ProjectRuntimeFingerp
             (
                 project.id,
                 project.php_version.clone(),
+                project.composer_version.clone(),
                 project.db_engine.clone(),
                 project.db_version.clone(),
             )
@@ -389,6 +396,7 @@ mod tests {
             root_path: PathBuf::from(format!("/tmp/{name}")),
             public_subfolder: Some("public".to_string()),
             php_version: php_version.to_string(),
+            composer_version: None,
             db_engine: db_engine.map(|engine| engine.as_str().to_string()),
             db_version: db_version.map(str::to_string),
             db_name: db_engine.map(|_| format!("db_{id}")),

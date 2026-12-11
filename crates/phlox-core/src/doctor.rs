@@ -1564,6 +1564,7 @@ mod tests {
             root_path: project_root,
             public_subfolder: None,
             php_version: "8.4.23".to_string(),
+            composer_version: None,
             db_engine: None,
             db_version: None,
             db_name: None,

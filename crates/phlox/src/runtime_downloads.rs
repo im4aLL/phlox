@@ -168,6 +168,41 @@ impl RuntimeDownloadController {
         self.manager.as_deref()
     }
 
+    /// Returns installed managed Composer versions sorted newest first.
+    pub fn installed_composer_versions(&self) -> Vec<String> {
+        let Some(manager) = self.manager.as_deref() else {
+            return Vec::new();
+        };
+
+        manager
+            .catalog()
+            .available_composer_versions()
+            .into_iter()
+            .filter(|version| manager.is_installed(RuntimeKind::Composer, version, "any"))
+            .collect()
+    }
+
+    /// Returns the minimum PHP version required by Composer `version`, if defined in the catalog.
+    pub fn composer_min_php(&self, version: &str) -> Option<&str> {
+        self.manager.as_deref()?.catalog().composer_min_php(version)
+    }
+
+    /// Returns `true` when `php_version` satisfies the catalog `min_php` for `composer_version`.
+    pub fn is_php_compatible_with_composer(
+        &self,
+        php_version: &str,
+        composer_version: &str,
+    ) -> bool {
+        self.manager
+            .as_deref()
+            .map(|manager| {
+                manager
+                    .catalog()
+                    .is_php_compatible_with_composer(php_version, composer_version)
+            })
+            .unwrap_or(true)
+    }
+
     /// Returns the resolved platform target identifier (e.g. `"macos-aarch64"`), if initialized.
     pub fn target(&self) -> Option<&str> {
         self.target.as_deref()

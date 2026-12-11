@@ -261,7 +261,7 @@ pub(crate) fn uninstall_runtime_version(
     })?;
 
     if runtime == RuntimeKind::Composer {
-        reconcile_composer_phar_link_after_uninstall(manager.runtimes_root())?;
+        reconcile_composer_phar_link(manager.runtimes_root())?;
     }
 
     Ok(UninstallOutcome {
@@ -324,11 +324,9 @@ pub(crate) fn sync_composer_phar_link(
     Ok(link_path)
 }
 
-/// Updates `<runtimes_root>/composer/composer.phar` to point to the newest remaining Composer
-/// version after an uninstall, or removes it if no Composer versions remain installed.
-pub(crate) fn reconcile_composer_phar_link_after_uninstall(
-    runtimes_root: &Path,
-) -> Result<(), RuntimeError> {
+/// Updates `<runtimes_root>/composer/composer.phar` to point to the newest installed Composer
+/// version, or removes it if no Composer versions remain installed.
+pub(crate) fn reconcile_composer_phar_link(runtimes_root: &Path) -> Result<(), RuntimeError> {
     let mut remaining: Vec<String> =
         discover_installed_version_dirs(runtimes_root, RuntimeKind::Composer)
             .into_iter()
@@ -370,8 +368,10 @@ fn project_references_runtime(project: &Project, runtime: RuntimeKind, version: 
             project.parsed_db_engine() == Some(DbEngine::Postgresql)
                 && project.db_version.as_deref().map(str::trim) == Some(version)
         }
-        RuntimeKind::Composer
-        | RuntimeKind::Caddy
+        RuntimeKind::Composer => {
+            project.composer_version.as_deref().map(str::trim) == Some(version)
+        }
+        RuntimeKind::Caddy
         | RuntimeKind::Httpd
         | RuntimeKind::PhpMyAdmin
         | RuntimeKind::Adminer => false,

@@ -115,6 +115,7 @@ impl DbTestHarness {
                 root_path: project_dir,
                 public_subfolder: None,
                 php_version: php_version.to_string(),
+                composer_version: None,
                 db_engine: db_engine.map(str::to_string),
                 db_version: db_version.map(str::to_string),
                 db_name: None,

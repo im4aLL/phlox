@@ -212,6 +212,9 @@ pub struct Project {
     pub public_subfolder: Option<String>,
     /// Configured PHP version string from the runtime catalog (e.g. `"8.4.23"`).
     pub php_version: String,
+    /// Optional managed Composer version string (e.g. `"2.2.34"`), or `None` to use the machine's default `composer`.
+    #[serde(default)]
+    pub composer_version: Option<String>,
     /// Optional database engine identifier (`"mysql"`, `"mariadb"`, `"postgresql"`, or `None` for None/SQLite).
     pub db_engine: Option<String>,
     /// Optional database version string from the runtime catalog (e.g. `"8.4.13.1"`).
@@ -314,6 +317,8 @@ pub struct NewProject {
     pub public_subfolder: Option<String>,
     /// Required PHP version string bounded by the catalog for the target platform.
     pub php_version: String,
+    /// Optional managed Composer version string, or `None` to use the machine's default `composer`.
+    pub composer_version: Option<String>,
     /// Optional database engine (`"mysql"`, `"mariadb"`, `"postgresql"`, or `None`/`"sqlite"`).
     pub db_engine: Option<String>,
     /// Optional database version string (required when `db_engine` is a managed engine).
@@ -339,6 +344,8 @@ pub struct UpdateProject {
     pub public_subfolder: Option<String>,
     /// Updated PHP version string bounded by the catalog for the target platform.
     pub php_version: String,
+    /// Updated optional managed Composer version string, or `None` to use the machine's default `composer`.
+    pub composer_version: Option<String>,
     /// Updated optional database engine (`"mysql"`, `"mariadb"`, `"postgresql"`, or `None`/`"sqlite"`).
     pub db_engine: Option<String>,
     /// Updated optional database version string (required when `db_engine` is a managed engine).
@@ -393,6 +400,13 @@ pub enum RegistryError {
         version: String,
         /// Target platform identifier (e.g. `macos-aarch64`).
         target: String,
+    },
+
+    /// The requested Composer version is not available in the runtime catalog.
+    #[error("Composer version `{version}` is not available in the runtime catalog")]
+    UnsupportedComposerVersion {
+        /// Requested Composer version string.
+        version: String,
     },
 
     /// Another registered project already uses the same canonical root path.
@@ -1080,6 +1094,7 @@ mod tests {
             root_path: root.clone(),
             public_subfolder: Some("public".to_string()),
             php_version: "8.4.23".to_string(),
+            composer_version: None,
             db_engine: None,
             db_version: None,
             db_name: None,

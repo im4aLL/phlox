@@ -12,9 +12,9 @@ use thiserror::Error;
 
 use crate::error::CoreError;
 use crate::paths::{
-    bin_dir_from_phlox_dir, composer_phar_path, db_socket_path, php_ini_path_from_phlox_dir,
-    postgres_socket_dir, resolve_phlox_dir, run_dir_from_phlox_dir, runtime_install_dir,
-    DB_FILE_NAME, PHLOX_DB_ENV, PHLOX_RUNTIMES_ENV, RUNTIMES_DIR_NAME,
+    bin_dir_from_phlox_dir, composer_version_phar_path, db_socket_path,
+    php_ini_path_from_phlox_dir, postgres_socket_dir, resolve_phlox_dir, run_dir_from_phlox_dir,
+    runtime_install_dir, DB_FILE_NAME, PHLOX_DB_ENV, PHLOX_RUNTIMES_ENV, RUNTIMES_DIR_NAME,
 };
 use crate::project::{DbEngine, Project};
 
@@ -510,10 +510,23 @@ fn plan_composer(
     user_args: &[OsString],
     ctx: &ShimContext,
 ) -> Result<ShimExecutionPlan, ShimError> {
-    let phar_path = composer_phar_path(&ctx.runtimes_dir);
+    let Some(composer_version) = project
+        .composer_version
+        .as_deref()
+        .map(str::trim)
+        .filter(|version| !version.is_empty())
+    else {
+        return resolve_host_plan(ShimTool::Composer, user_args, ctx);
+    };
+
+    let phar_path = composer_version_phar_path(&ctx.runtimes_dir, composer_version);
 
     if !phar_path.is_file() {
-        return resolve_host_plan(ShimTool::Composer, user_args, ctx);
+        return Err(ShimError::MissingRuntime {
+            project: project.name.clone(),
+            runtime: format!("Composer {composer_version}"),
+            expected_dir: runtime_install_dir(&ctx.runtimes_dir, "composer", composer_version),
+        });
     }
 
     let php_bin = find_php_binary(&ctx.runtimes_dir, &project.php_version, &project.name)?;
@@ -899,12 +912,19 @@ fn open_readonly_connection(db_path: &Path) -> Result<Connection, ShimError> {
 
 /// Queries all project rows from an open read-only SQLite connection.
 fn query_projects_from_connection(conn: &Connection) -> rusqlite::Result<Vec<Project>> {
-    let mut stmt = conn.prepare(
+    let has_composer_col = table_has_column(conn, "projects", "composer_version")?;
+    let sql = if has_composer_col {
         "SELECT id, name, slug, domain, protocol, root_path, public_subfolder,
-                php_version, db_engine, db_version, db_name, created_at, updated_at
+                php_version, composer_version, db_engine, db_version, db_name, created_at, updated_at
          FROM projects
-         ORDER BY id ASC",
-    )?;
+         ORDER BY id ASC"
+    } else {
+        "SELECT id, name, slug, domain, protocol, root_path, public_subfolder,
+                php_version, NULL AS composer_version, db_engine, db_version, db_name, created_at, updated_at
+         FROM projects
+         ORDER BY id ASC"
+    };
+    let mut stmt = conn.prepare(sql)?;
 
     let rows = stmt.query_map([], map_project_row)?;
     let mut projects = Vec::new();
@@ -914,6 +934,24 @@ fn query_projects_from_connection(conn: &Connection) -> rusqlite::Result<Vec<Pro
     }
 
     Ok(projects)
+}
+
+/// Returns `true` when `table_name` contains `column_name`.
+fn table_has_column(
+    conn: &Connection,
+    table_name: &str,
+    column_name: &str,
+) -> rusqlite::Result<bool> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table_name})"))?;
+    let columns = stmt.query_map([], |row| row.get::<_, String>(1))?;
+
+    for col in columns {
+        if col? == column_name {
+            return Ok(true);
+        }
+    }
+
+    Ok(false)
 }
 
 /// Maps a SQLite result row from `projects` into a [`Project`] domain struct.
@@ -929,15 +967,16 @@ fn map_project_row(row: &Row<'_>) -> rusqlite::Result<Project> {
         root_path: PathBuf::from(root_path_raw),
         public_subfolder: row.get(6)?,
         php_version: row.get(7)?,
-        db_engine: row.get(8)?,
-        db_version: row.get(9)?,
-        db_name: row.get(10)?,
+        composer_version: row.get(8)?,
+        db_engine: row.get(9)?,
+        db_version: row.get(10)?,
+        db_name: row.get(11)?,
         group_id: None,
         sort_order: 0,
         is_pinned: false,
         last_started_at: None,
-        created_at: row.get(11)?,
-        updated_at: row.get(12)?,
+        created_at: row.get(12)?,
+        updated_at: row.get(13)?,
     })
 }
 
@@ -1114,6 +1153,7 @@ mod tests {
             root_path,
             public_subfolder: Some("public".to_string()),
             php_version: php_version.to_string(),
+            composer_version: None,
             db_engine: db_engine.map(str::to_string),
             db_version: db_version.map(str::to_string),
             db_name: db_engine.map(|_| format!("db_{id}")),

@@ -18,12 +18,10 @@ use crate::catalog::{
 };
 use crate::db_webui::write_adminer_wrapper;
 use crate::error::CoreError;
-use crate::paths::{
-    composer_phar_path, resolve_phlox_dir, resolve_runtimes_dir, runtime_install_dir,
-};
+use crate::paths::{resolve_phlox_dir, resolve_runtimes_dir, runtime_install_dir};
 use crate::project::Project;
 use crate::runtime_inventory::{
-    inspect_all_runtime_versions, inspect_runtime_versions, sync_composer_phar_link,
+    inspect_all_runtime_versions, inspect_runtime_versions, reconcile_composer_phar_link,
     uninstall_runtime_version,
 };
 
@@ -536,7 +534,7 @@ impl RuntimeManager {
         }
 
         if plan.runtime == RuntimeKind::Composer {
-            if let Err(err) = sync_composer_phar_link(&self.runtimes_root, &plan.version) {
+            if let Err(err) = reconcile_composer_phar_link(&self.runtimes_root) {
                 on_progress(DownloadProgress {
                     runtime: plan.runtime,
                     version: plan.version.clone(),
@@ -586,15 +584,7 @@ impl RuntimeManager {
             expected.iter().all(|rel| final_dir.join(rel).is_file())
         };
 
-        if !binaries_present {
-            return false;
-        }
-
-        if plan.runtime == RuntimeKind::Composer {
-            return composer_phar_path(&self.runtimes_root).is_file();
-        }
-
-        true
+        binaries_present
     }
 
     /// Downloads, verifies, and extracts a single [`DownloadArtifact`] inside the staging area.

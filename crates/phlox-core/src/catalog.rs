@@ -618,6 +618,24 @@ impl RuntimeCatalog {
         self.available_versions(RuntimeKind::Composer, "any")
     }
 
+    /// Returns the minimum PHP version required by Composer `version` (e.g. `"7.2.5"` or `"5.3.0"`), if defined.
+    pub fn composer_min_php(&self, version: &str) -> Option<&str> {
+        self.runtimes
+            .composer
+            .versions
+            .get(version)
+            .and_then(|entry| entry.min_php.as_deref())
+    }
+
+    /// Returns `true` when `php_version` satisfies the catalog `min_php` requirement for `composer_version`.
+    pub fn is_php_compatible_with_composer(&self, php_version: &str, composer_version: &str) -> bool {
+        let Some(min_php) = self.composer_min_php(composer_version) else {
+            return true;
+        };
+
+        version_at_least(php_version, min_php)
+    }
+
     /// Returns platform-independent phpMyAdmin versions available in the catalog, newest first.
     pub fn available_phpmyadmin_versions(&self) -> Vec<String> {
         self.available_versions(RuntimeKind::PhpMyAdmin, "any")
@@ -1287,6 +1305,23 @@ fn parse_version_key(version: &str) -> Vec<u32> {
         .collect()
 }
 
+/// Returns `true` when `version` is greater than or equal to `min_version` by numeric segments.
+fn version_at_least(version: &str, min_version: &str) -> bool {
+    let left = parse_version_key(version);
+    let right = parse_version_key(min_version);
+    let max_len = left.len().max(right.len());
+
+    for idx in 0..max_len {
+        let l = left.get(idx).copied().unwrap_or(0);
+        let r = right.get(idx).copied().unwrap_or(0);
+        if l != r {
+            return l > r;
+        }
+    }
+
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1528,23 +1563,35 @@ mod tests {
     fn resolves_composer_download_plan() {
         let catalog = RuntimeCatalog::embedded().expect("parse embedded catalog");
 
-        assert_eq!(catalog.available_composer_versions(), vec!["2.11.3"]);
+        assert_eq!(
+            catalog.available_composer_versions(),
+            vec!["2.11.3", "2.2.34", "1.10.28"]
+        );
+        assert_eq!(catalog.composer_min_php("2.11.3"), Some("7.2.5"));
+        assert_eq!(catalog.composer_min_php("2.2.34"), Some("5.3.0"));
+        assert_eq!(catalog.composer_min_php("1.10.28"), Some("5.3.0"));
+        assert!(!catalog.is_php_compatible_with_composer("5.6.40", "2.11.3"));
+        assert!(catalog.is_php_compatible_with_composer("5.6.40", "2.2.34"));
+        assert!(catalog.is_php_compatible_with_composer("5.6.40", "1.10.28"));
+        assert!(catalog.is_php_compatible_with_composer("8.4.23", "2.11.3"));
 
-        for target in [
-            "linux-x86_64",
-            "linux-aarch64",
-            "macos-x86_64",
-            "macos-aarch64",
-        ] {
-            let plan = catalog
-                .resolve_download_plan(RuntimeKind::Composer, "2.11.3", target)
-                .expect("resolve composer plan");
-            assert_eq!(plan.artifacts.len(), 1);
-            assert_eq!(plan.artifacts[0].label, "composer");
-            assert_eq!(plan.artifacts[0].archive_format, ArchiveFormat::Phar);
-            assert!(plan.artifacts[0].sha256.is_some());
-            assert!(plan.artifacts[0].sha256_url.is_some());
-            assert_eq!(plan.expected_binaries(), vec!["composer.phar"]);
+        for version in ["2.11.3", "2.2.34", "1.10.28"] {
+            for target in [
+                "linux-x86_64",
+                "linux-aarch64",
+                "macos-x86_64",
+                "macos-aarch64",
+            ] {
+                let plan = catalog
+                    .resolve_download_plan(RuntimeKind::Composer, version, target)
+                    .expect("resolve composer plan");
+                assert_eq!(plan.artifacts.len(), 1);
+                assert_eq!(plan.artifacts[0].label, "composer");
+                assert_eq!(plan.artifacts[0].archive_format, ArchiveFormat::Phar);
+                assert!(plan.artifacts[0].sha256.is_some());
+                assert!(plan.artifacts[0].sha256_url.is_some());
+                assert_eq!(plan.expected_binaries(), vec!["composer.phar"]);
+            }
         }
 
         assert!(catalog

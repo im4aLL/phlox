@@ -1647,6 +1647,15 @@ fn render_project_row(
                                             format!("PHP {}", project.php_version),
                                             StatusTone::Accent,
                                         ))
+                                        .when_some(
+                                            project.composer_version.as_ref(),
+                                            |el, composer_ver| {
+                                                el.child(theme::status_tag(
+                                                    format!("Composer {composer_ver}"),
+                                                    StatusTone::Neutral,
+                                                ))
+                                            },
+                                        )
                                         .child(theme::status_tag(db_tag_label, StatusTone::Neutral))
                                         .child(
                                             Button::new(format!("proj-proto-{pid}"))

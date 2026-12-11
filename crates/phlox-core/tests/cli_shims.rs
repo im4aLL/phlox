@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use phlox_core::{
-    composer_phar_path, db_socket_path, ensure_php_ini, install_shims_for_phlox_dir,
+    composer_version_phar_path, db_socket_path, ensure_php_ini, install_shims_for_phlox_dir,
     load_projects_readonly, postgres_socket_dir, resolve_project_for_dir, resolve_shim_execution,
     run_dir_from_phlox_dir, runtime_install_dir, NewProject, ProjectRegistry, ShimContext,
     ShimError, ShimTool,
@@ -116,6 +116,7 @@ fn resolves_php_composer_mysql_and_psql_plans_from_sqlite_registry() {
             root_path: outer_root.clone(),
             public_subfolder: None,
             php_version: php_a.clone(),
+            composer_version: None,
             db_engine: None,
             db_version: None,
             db_name: None,
@@ -131,6 +132,7 @@ fn resolves_php_composer_mysql_and_psql_plans_from_sqlite_registry() {
             root_path: nested_mysql_root.clone(),
             public_subfolder: None,
             php_version: php_b.clone(),
+            composer_version: Some("2.2.34".to_string()),
             db_engine: Some("mysql".to_string()),
             db_version: Some(mysql_ver.clone()),
             db_name: Some("inner_mysql_db".to_string()),
@@ -146,6 +148,7 @@ fn resolves_php_composer_mysql_and_psql_plans_from_sqlite_registry() {
             root_path: pg_root.clone(),
             public_subfolder: None,
             php_version: php_a.clone(),
+            composer_version: None,
             db_engine: Some("postgresql".to_string()),
             db_version: Some(pg_ver.clone()),
             db_name: Some("pg_app_db".to_string()),
@@ -161,6 +164,7 @@ fn resolves_php_composer_mysql_and_psql_plans_from_sqlite_registry() {
             root_path: mariadb_root.clone(),
             public_subfolder: None,
             php_version: php_a.clone(),
+            composer_version: None,
             db_engine: Some("mariadb".to_string()),
             db_version: Some(mariadb_ver.clone()),
             db_name: None,
@@ -247,18 +251,26 @@ fn resolves_php_composer_mysql_and_psql_plans_from_sqlite_registry() {
         ]
     );
 
-    // 2. Composer falls back to host `composer` when managed PHAR is not installed yet.
-    let composer_fallback = resolve_shim_execution(
+    // 2a. Composer uses host `composer` when project is configured for system default (`None`).
+    let composer_default = resolve_shim_execution(
+        ShimTool::Composer,
+        &[OsString::from("--version")],
+        &make_ctx(&outer_root, BTreeMap::new()),
+    )
+    .expect("composer system default");
+
+    assert_eq!(composer_default.program, host_bin.join("composer"));
+
+    // 2b. Composer returns MissingRuntime when the project selects a managed version not installed yet.
+    let composer_missing = resolve_shim_execution(
         ShimTool::Composer,
         &[OsString::from("--version")],
         &make_ctx(&nested_deep, BTreeMap::new()),
-    )
-    .expect("composer fallback");
+    );
+    assert!(matches!(composer_missing, Err(ShimError::MissingRuntime { .. })));
 
-    assert_eq!(composer_fallback.program, host_bin.join("composer"));
-
-    // Once managed composer.phar is installed, composer runs through project's php + php.ini.
-    let phar_path = composer_phar_path(&runtimes_dir);
+    // Once the selected Composer version PHAR is installed, composer runs through project's php + php.ini.
+    let phar_path = composer_version_phar_path(&runtimes_dir, "2.2.34");
     fs::create_dir_all(phar_path.parent().expect("phar parent")).expect("create composer dir");
     fs::write(&phar_path, b"mock-phar").expect("write composer.phar");
 
@@ -279,6 +291,15 @@ fn resolves_php_composer_mysql_and_psql_plans_from_sqlite_registry() {
         composer_managed.args.last(),
         Some(&OsString::from("install"))
     );
+
+    // Outer project (system default) still uses host `composer` even when managed PHARs exist.
+    let composer_still_default = resolve_shim_execution(
+        ShimTool::Composer,
+        &[OsString::from("--version")],
+        &make_ctx(&outer_root, BTreeMap::new()),
+    )
+    .expect("composer still system default");
+    assert_eq!(composer_still_default.program, host_bin.join("composer"));
 
     // 3. MySQL uses --host=127.0.0.1 --port=<port> -u root when socket file does not exist yet.
     let mysql_tcp_plan = resolve_shim_execution(
@@ -456,6 +477,7 @@ fn resolves_symlinked_project_roots_and_nested_subdirectories_with_longest_prefi
             root_path: outer_symlink.clone(),
             public_subfolder: None,
             php_version: php_a,
+            composer_version: None,
             db_engine: None,
             db_version: None,
             db_name: None,
@@ -471,6 +493,7 @@ fn resolves_symlinked_project_roots_and_nested_subdirectories_with_longest_prefi
             root_path: real_inner.clone(),
             public_subfolder: None,
             php_version: php_b,
+            composer_version: None,
             db_engine: None,
             db_version: None,
             db_name: None,

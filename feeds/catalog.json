@@ -568,6 +568,20 @@
           "sha256": "04f8b003da4e3a2459056591fbfebd02b4dc3e5adeb158616b90cf55a65113ec",
           "min_php": "7.2.5",
           "filename": "composer.phar"
+        },
+        "2.2.34": {
+          "url": "https://getcomposer.org/download/2.2.34/composer.phar",
+          "sha256_url": "https://getcomposer.org/download/2.2.34/composer.phar.sha256sum",
+          "sha256": "8ccdb1cb7916d8e383802388065308e2f3360f0d94f96490d1eb7a4b603fd3ef",
+          "min_php": "5.3.0",
+          "filename": "composer.phar"
+        },
+        "1.10.28": {
+          "url": "https://getcomposer.org/download/1.10.28/composer.phar",
+          "sha256_url": "https://getcomposer.org/download/1.10.28/composer.phar.sha256sum",
+          "sha256": "0915af36eb01e3f0e16cd309adff7051832b9ef014e38371756804b20425cd5a",
+          "min_php": "5.3.0",
+          "filename": "composer.phar"
         }
       }
     },

@@ -333,6 +333,7 @@ mod tests {
                 root_path: project_dir,
                 public_subfolder: None,
                 php_version: registry.available_php_versions()[0].clone(),
+                composer_version: None,
                 db_engine: Some("mysql".to_string()),
                 db_version: Some(mysql_ver.clone()),
                 db_name: None,

@@ -206,6 +206,95 @@ fn render_project_form(app: &PhloxApp, cx: &mut Context<PhloxApp>) -> AnyElement
         );
     }
 
+    let installed_composers = app.runtime_downloads.installed_composer_versions();
+    let mut composer_chips = h_flex().flex_wrap().gap_1p5().child(
+        option_chip(
+            "pf-composer-default",
+            "System default",
+            form.composer_version.is_none(),
+        )
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.sync_form_from_inputs(cx);
+            if let Some(f) = this.projects.active_form_mut() {
+                f.composer_version = None;
+            }
+            cx.notify();
+        })),
+    );
+    for version in &installed_composers {
+        let v = version.clone();
+        composer_chips = composer_chips.child(
+            option_chip(
+                format!("pf-composer-{version}"),
+                version.clone(),
+                form.composer_version.as_deref() == Some(version.as_str()),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.sync_form_from_inputs(cx);
+                if let Some(f) = this.projects.active_form_mut() {
+                    f.composer_version = Some(v.clone());
+                }
+                cx.notify();
+            })),
+        );
+    }
+    if let Some(selected) = form.composer_version.as_deref() {
+        if !installed_composers.iter().any(|ver| ver == selected) {
+            let v = selected.to_string();
+            composer_chips = composer_chips.child(
+                option_chip(
+                    format!("pf-composer-missing-{selected}"),
+                    format!("{selected} (not installed)"),
+                    true,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.sync_form_from_inputs(cx);
+                    if let Some(f) = this.projects.active_form_mut() {
+                        f.composer_version = Some(v.clone());
+                    }
+                    cx.notify();
+                })),
+            );
+        }
+    }
+
+    let composer_compat_warning = form.composer_version.as_deref().and_then(|selected| {
+        if app
+            .runtime_downloads
+            .is_php_compatible_with_composer(&form.php_version, selected)
+        {
+            None
+        } else {
+            let min_php = app
+                .runtime_downloads
+                .composer_min_php(selected)
+                .unwrap_or("newer PHP");
+            Some(format!(
+                "Composer {selected} requires PHP >= {min_php} (selected PHP is {}).",
+                form.php_version
+            ))
+        }
+    });
+
+    let composer_field = v_flex()
+        .gap_1()
+        .child(composer_chips)
+        .when(installed_composers.is_empty(), |el| {
+            el.child(
+                div()
+                    .text_xs()
+                    .text_color(muted)
+                    .child("Install Composer versions in Runtimes to choose a managed version."),
+            )
+        })
+        .when_some(composer_compat_warning, |el, warning| {
+            el.child(theme::status_alert(
+                "pf-composer-compat-warn",
+                StatusTone::Warning,
+                warning,
+            ))
+        });
+
     let proto_btn = |id: &'static str, label: &'static str, value: &'static str| {
         option_chip(id, label, form.protocol == value).on_click(cx.listener(
             move |this, _, _, cx| {
@@ -391,6 +480,7 @@ fn render_project_form(app: &PhloxApp, cx: &mut Context<PhloxApp>) -> AnyElement
             muted,
         ))
         .child(form_row("PHP version", php_row, muted))
+        .child(form_row("Composer", composer_field, muted))
         .child(form_row("Database", engine_row, muted))
         .when(form.db_engine.is_some(), |el| {
             el.child(form_row("DB version", version_row, muted))

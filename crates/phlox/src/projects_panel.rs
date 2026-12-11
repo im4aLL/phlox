@@ -50,6 +50,8 @@ pub struct ProjectFormState {
     pub public_subfolder: String,
     /// Assigned PHP version.
     pub php_version: String,
+    /// Optional managed Composer version, or `None` to use the machine's default `composer`.
+    pub composer_version: Option<String>,
     /// Optional managed database engine.
     pub db_engine: Option<DbEngine>,
     /// Selected database engine version.
@@ -80,6 +82,7 @@ impl ProjectFormState {
             root_path: String::new(),
             public_subfolder: String::new(),
             php_version: default_php_version,
+            composer_version: None,
             db_engine: None,
             db_version: String::new(),
             db_name: String::new(),
@@ -108,6 +111,7 @@ impl ProjectFormState {
             root_path: project.root_path.display().to_string(),
             public_subfolder: project.public_subfolder.clone().unwrap_or_default(),
             php_version: project.php_version.clone(),
+            composer_version: project.composer_version.clone(),
             db_engine: parsed_engine,
             db_version,
             db_name: project.db_name.clone().unwrap_or_default(),
@@ -1033,6 +1037,7 @@ impl ProjectsPanel {
                     root_path,
                     public_subfolder,
                     php_version: form.php_version.clone(),
+                    composer_version: form.composer_version.clone(),
                     db_engine,
                     db_version,
                     db_name,
@@ -1048,6 +1053,7 @@ impl ProjectsPanel {
                     root_path,
                     public_subfolder,
                     php_version: form.php_version.clone(),
+                    composer_version: form.composer_version.clone(),
                     db_engine,
                     db_version,
                     db_name,
@@ -1064,6 +1070,10 @@ impl ProjectsPanel {
                 };
 
                 downloads.ensure_installed(RuntimeKind::Php, &saved.php_version);
+
+                if let Some(composer_version) = saved.composer_version.as_deref() {
+                    downloads.ensure_installed(RuntimeKind::Composer, composer_version);
+                }
 
                 if let (Some(engine), Some(version)) =
                     (saved.parsed_db_engine(), saved.db_version.as_deref())
@@ -1588,6 +1598,7 @@ mod tests {
                 root_path: dir_a.clone(),
                 public_subfolder: None,
                 php_version: php_ver.clone(),
+                composer_version: None,
                 db_engine: Some("mysql".to_string()),
                 db_version: Some(mysql_ver.clone()),
                 db_name: Some("preserve_db".to_string()),
@@ -1602,6 +1613,7 @@ mod tests {
                 root_path: dir_b.clone(),
                 public_subfolder: None,
                 php_version: php_ver,
+                composer_version: None,
                 db_engine: Some("mysql".to_string()),
                 db_version: Some(mysql_ver),
                 db_name: Some("drop_db".to_string()),
@@ -1674,6 +1686,7 @@ mod tests {
                 root_path: project_dir.clone(),
                 public_subfolder: Some("public".to_string()),
                 php_version: php_ver.clone(),
+                composer_version: None,
                 db_engine: None,
                 db_version: None,
                 db_name: None,
@@ -1858,6 +1871,7 @@ mod tests {
                 root_path: dir_a.clone(),
                 public_subfolder: None,
                 php_version: php_ver.clone(),
+                composer_version: None,
                 db_engine: None,
                 db_version: None,
                 db_name: None,
@@ -1872,6 +1886,7 @@ mod tests {
                 root_path: dir_b.clone(),
                 public_subfolder: None,
                 php_version: php_ver.clone(),
+                composer_version: None,
                 db_engine: None,
                 db_version: None,
                 db_name: None,
@@ -1886,6 +1901,7 @@ mod tests {
                 root_path: dir_c.clone(),
                 public_subfolder: None,
                 php_version: php_ver,
+                composer_version: None,
                 db_engine: None,
                 db_version: None,
                 db_name: None,
@@ -1988,6 +2004,7 @@ mod tests {
                 root_path: dir_a.clone(),
                 public_subfolder: None,
                 php_version: php_ver,
+                composer_version: None,
                 db_engine: None,
                 db_version: None,
                 db_name: None,
@@ -2039,6 +2056,7 @@ mod tests {
                 root_path: dir_a.clone(),
                 public_subfolder: None,
                 php_version: php_ver.clone(),
+                composer_version: None,
                 db_engine: None,
                 db_version: None,
                 db_name: None,
@@ -2053,6 +2071,7 @@ mod tests {
                 root_path: dir_b.clone(),
                 public_subfolder: None,
                 php_version: php_ver.clone(),
+                composer_version: None,
                 db_engine: None,
                 db_version: None,
                 db_name: None,
@@ -2067,6 +2086,7 @@ mod tests {
                 root_path: dir_c.clone(),
                 public_subfolder: None,
                 php_version: php_ver,
+                composer_version: None,
                 db_engine: None,
                 db_version: None,
                 db_name: None,

@@ -87,6 +87,7 @@ fn crud_persists_across_reopened_database() {
                 root_path: project_dir.clone(),
                 public_subfolder: detect_public_subfolder(&project_dir),
                 php_version: php_first.clone(),
+                composer_version: None,
                 db_engine: None,
                 db_version: None,
                 db_name: None,
@@ -128,6 +129,7 @@ fn crud_persists_across_reopened_database() {
                     root_path: updated_dir.clone(),
                     public_subfolder: Some("/web/".to_string()),
                     php_version: php_second.clone(),
+                    composer_version: None,
                     db_engine: None,
                     db_version: None,
                     db_name: None,
@@ -223,6 +225,7 @@ fn removing_project_never_deletes_files_on_disk() {
             root_path: project_dir.clone(),
             public_subfolder: Some("public".to_string()),
             php_version,
+            composer_version: None,
             db_engine: None,
             db_version: None,
             db_name: None,
@@ -269,6 +272,7 @@ fn rejects_duplicate_and_invalid_paths_subfolders_and_php_versions() {
             root_path: temp.path().join("does-not-exist"),
             public_subfolder: None,
             php_version: valid_php.clone(),
+            composer_version: None,
             db_engine: None,
             db_version: None,
             db_name: None,
@@ -286,6 +290,7 @@ fn rejects_duplicate_and_invalid_paths_subfolders_and_php_versions() {
             root_path: regular_file,
             public_subfolder: None,
             php_version: valid_php.clone(),
+            composer_version: None,
             db_engine: None,
             db_version: None,
             db_name: None,
@@ -303,6 +308,7 @@ fn rejects_duplicate_and_invalid_paths_subfolders_and_php_versions() {
             root_path: dir_a.clone(),
             public_subfolder: None,
             php_version: "5.6.40".to_string(),
+            composer_version: None,
             db_engine: None,
             db_version: None,
             db_name: None,
@@ -320,6 +326,7 @@ fn rejects_duplicate_and_invalid_paths_subfolders_and_php_versions() {
             root_path: dir_a.clone(),
             public_subfolder: Some("../etc".to_string()),
             php_version: valid_php.clone(),
+            composer_version: None,
             db_engine: None,
             db_version: None,
             db_name: None,
@@ -337,6 +344,7 @@ fn rejects_duplicate_and_invalid_paths_subfolders_and_php_versions() {
             root_path: dir_a.clone(),
             public_subfolder: None,
             php_version: valid_php.clone(),
+            composer_version: None,
             db_engine: None,
             db_version: None,
             db_name: None,
@@ -352,6 +360,7 @@ fn rejects_duplicate_and_invalid_paths_subfolders_and_php_versions() {
             root_path: dir_b.clone(),
             public_subfolder: None,
             php_version: valid_php.clone(),
+            composer_version: None,
             db_engine: None,
             db_version: None,
             db_name: None,
@@ -368,6 +377,7 @@ fn rejects_duplicate_and_invalid_paths_subfolders_and_php_versions() {
             root_path: dir_a.join("."),
             public_subfolder: None,
             php_version: valid_php.clone(),
+            composer_version: None,
             db_engine: None,
             db_version: None,
             db_name: None,
@@ -387,6 +397,7 @@ fn rejects_duplicate_and_invalid_paths_subfolders_and_php_versions() {
                 root_path: dir_a.clone(),
                 public_subfolder: None,
                 php_version: valid_php.clone(),
+                composer_version: None,
                 db_engine: None,
                 db_version: None,
                 db_name: None,
@@ -407,6 +418,7 @@ fn rejects_duplicate_and_invalid_paths_subfolders_and_php_versions() {
                 root_path: dir_a,
                 public_subfolder: None,
                 php_version: valid_php.clone(),
+                composer_version: None,
                 db_engine: None,
                 db_version: None,
                 db_name: None,
@@ -427,6 +439,7 @@ fn rejects_duplicate_and_invalid_paths_subfolders_and_php_versions() {
                 root_path: dir_b,
                 public_subfolder: None,
                 php_version: valid_php,
+                composer_version: None,
                 db_engine: None,
                 db_version: None,
                 db_name: None,
@@ -457,6 +470,7 @@ fn disambiguates_slug_and_domain_for_same_folder_name() {
             root_path: first_dir,
             public_subfolder: None,
             php_version: valid_php.clone(),
+            composer_version: None,
             db_engine: None,
             db_version: None,
             db_name: None,
@@ -472,6 +486,7 @@ fn disambiguates_slug_and_domain_for_same_folder_name() {
             root_path: second_dir,
             public_subfolder: None,
             php_version: valid_php,
+            composer_version: None,
             db_engine: None,
             db_version: None,
             db_name: None,
@@ -508,6 +523,7 @@ fn validates_custom_domains_prevents_duplicates_and_rejects_reserved_domains() {
             root_path: dir_a.clone(),
             public_subfolder: None,
             php_version: valid_php.clone(),
+            composer_version: None,
             db_engine: None,
             db_version: None,
             db_name: None,
@@ -524,6 +540,7 @@ fn validates_custom_domains_prevents_duplicates_and_rejects_reserved_domains() {
             root_path: dir_a.clone(),
             public_subfolder: None,
             php_version: valid_php.clone(),
+            composer_version: None,
             db_engine: None,
             db_version: None,
             db_name: None,
@@ -541,6 +558,7 @@ fn validates_custom_domains_prevents_duplicates_and_rejects_reserved_domains() {
             root_path: dir_a.clone(),
             public_subfolder: None,
             php_version: valid_php.clone(),
+            composer_version: None,
             db_engine: None,
             db_version: None,
             db_name: None,
@@ -558,6 +576,7 @@ fn validates_custom_domains_prevents_duplicates_and_rejects_reserved_domains() {
             root_path: dir_b.clone(),
             public_subfolder: None,
             php_version: valid_php.clone(),
+            composer_version: None,
             db_engine: None,
             db_version: None,
             db_name: None,
@@ -575,6 +594,7 @@ fn validates_custom_domains_prevents_duplicates_and_rejects_reserved_domains() {
             root_path: dir_b.clone(),
             public_subfolder: None,
             php_version: valid_php.clone(),
+            composer_version: None,
             db_engine: None,
             db_version: None,
             db_name: None,
@@ -594,6 +614,7 @@ fn validates_custom_domains_prevents_duplicates_and_rejects_reserved_domains() {
                 root_path: dir_b.clone(),
                 public_subfolder: None,
                 php_version: valid_php.clone(),
+                composer_version: None,
                 db_engine: None,
                 db_version: None,
                 db_name: None,
@@ -614,6 +635,7 @@ fn validates_custom_domains_prevents_duplicates_and_rejects_reserved_domains() {
                 root_path: dir_b,
                 public_subfolder: None,
                 php_version: valid_php.clone(),
+                composer_version: None,
                 db_engine: None,
                 db_version: None,
                 db_name: None,
@@ -632,6 +654,7 @@ fn validates_custom_domains_prevents_duplicates_and_rejects_reserved_domains() {
             root_path: dir_pma,
             public_subfolder: None,
             php_version: valid_php,
+            composer_version: None,
             db_engine: None,
             db_version: None,
             db_name: None,
@@ -665,6 +688,7 @@ fn persists_and_toggles_project_protocol_across_reopened_database() {
                 root_path: secure_dir.clone(),
                 public_subfolder: None,
                 php_version: valid_php.clone(),
+                composer_version: None,
                 db_engine: None,
                 db_version: None,
                 db_name: None,
@@ -683,6 +707,7 @@ fn persists_and_toggles_project_protocol_across_reopened_database() {
                 root_path: plain_dir.clone(),
                 public_subfolder: None,
                 php_version: valid_php.clone(),
+                composer_version: None,
                 db_engine: None,
                 db_version: None,
                 db_name: None,
@@ -700,6 +725,7 @@ fn persists_and_toggles_project_protocol_across_reopened_database() {
                 root_path: plain_dir,
                 public_subfolder: None,
                 php_version: valid_php,
+                composer_version: None,
                 db_engine: None,
                 db_version: None,
                 db_name: None,
@@ -770,6 +796,7 @@ fn persists_project_db_config_and_validates_versions_across_reopen() {
                 root_path: mysql_dir.clone(),
                 public_subfolder: None,
                 php_version: valid_php.clone(),
+                composer_version: None,
                 db_engine: Some("mysql".to_string()),
                 db_version: Some("8.4.13.1".to_string()),
                 db_name: None,
@@ -790,6 +817,7 @@ fn persists_project_db_config_and_validates_versions_across_reopen() {
                 root_path: mariadb_dir.clone(),
                 public_subfolder: None,
                 php_version: valid_php.clone(),
+                composer_version: None,
                 db_engine: Some("MariaDB".to_string()),
                 db_version: Some("11.8.10".to_string()),
                 db_name: Some("custom_maria_db".to_string()),
@@ -810,6 +838,7 @@ fn persists_project_db_config_and_validates_versions_across_reopen() {
                 root_path: sqlite_dir.clone(),
                 public_subfolder: None,
                 php_version: valid_php.clone(),
+                composer_version: None,
                 db_engine: Some("sqlite".to_string()),
                 db_version: None,
                 db_name: None,
@@ -832,6 +861,7 @@ fn persists_project_db_config_and_validates_versions_across_reopen() {
                     root_path: sqlite_dir.clone(),
                     public_subfolder: None,
                     php_version: valid_php.clone(),
+                    composer_version: None,
                     db_engine: Some("mysql".to_string()),
                     db_version: None,
                     db_name: None,
@@ -852,6 +882,7 @@ fn persists_project_db_config_and_validates_versions_across_reopen() {
                     root_path: sqlite_dir,
                     public_subfolder: None,
                     php_version: valid_php,
+                    composer_version: None,
                     db_engine: Some("mysql".to_string()),
                     db_version: Some("5.5.0".to_string()),
                     db_name: None,
@@ -1073,6 +1104,7 @@ fn validates_postgres_versions_and_persists_ports_avoiding_5432() {
                 root_path: pg_site.clone(),
                 public_subfolder: None,
                 php_version: "8.4.23".to_string(),
+                composer_version: None,
                 db_engine: Some("postgres".to_string()),
                 db_version: Some("18.7.0".to_string()),
                 db_name: None,
@@ -1091,6 +1123,7 @@ fn validates_postgres_versions_and_persists_ports_avoiding_5432() {
             root_path: bad_site.clone(),
             public_subfolder: None,
             php_version: "8.4.23".to_string(),
+            composer_version: None,
             db_engine: Some("postgresql".to_string()),
             db_version: Some("12.0.0".to_string()),
             db_name: None,
@@ -1223,6 +1256,7 @@ fn migrates_v2_database_to_v3_with_groups_and_ordering_columns() {
         .expect("get migrated project after group delete")
         .expect("migrated project still exists");
     assert_eq!(after_delete.group_id, None);
+    assert_eq!(after_delete.composer_version, None);
 
     drop(registry);
 
@@ -1230,7 +1264,7 @@ fn migrates_v2_database_to_v3_with_groups_and_ordering_columns() {
     let version: u32 = conn
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .expect("read user_version");
-    assert_eq!(version, 3);
+    assert_eq!(version, 4);
 }
 
 #[test]
@@ -1301,6 +1335,7 @@ fn group_crud_validation_reordering_and_delete_ungroups_projects() {
                 root_path: site_dir.clone(),
                 public_subfolder: None,
                 php_version: php_ver,
+                composer_version: None,
                 db_engine: None,
                 db_version: None,
                 db_name: None,
@@ -1349,6 +1384,7 @@ fn project_group_assignment_pinning_reordering_and_last_started() {
         root_path: dir_a.clone(),
         public_subfolder: None,
         php_version: php_ver.clone(),
+        composer_version: None,
         db_engine: None,
         db_version: None,
         db_name: None,
@@ -1367,6 +1403,7 @@ fn project_group_assignment_pinning_reordering_and_last_started() {
             root_path: dir_a,
             public_subfolder: None,
             php_version: php_ver.clone(),
+            composer_version: None,
             db_engine: None,
             db_version: None,
             db_name: None,
@@ -1381,6 +1418,7 @@ fn project_group_assignment_pinning_reordering_and_last_started() {
             root_path: dir_b,
             public_subfolder: None,
             php_version: php_ver.clone(),
+            composer_version: None,
             db_engine: None,
             db_version: None,
             db_name: None,
@@ -1395,6 +1433,7 @@ fn project_group_assignment_pinning_reordering_and_last_started() {
             root_path: dir_c,
             public_subfolder: None,
             php_version: php_ver,
+            composer_version: None,
             db_engine: None,
             db_version: None,
             db_name: None,
@@ -1503,4 +1542,85 @@ fn projects_ui_state_roundtrip_and_missing_file_default() {
     for mode in ProjectSortMode::ALL {
         assert!(!mode.label().is_empty());
     }
+}
+
+#[test]
+fn composer_version_persists_validates_and_tracks_runtime_usage() {
+    let temp = TempDir::new("composer-version");
+    let db_path = temp.path().join("phlox.db");
+    let proj_dir = temp.path().join("legacy-php56");
+    fs::create_dir_all(&proj_dir).expect("create project dir");
+
+    let registry = ProjectRegistry::open(&db_path).expect("open registry");
+    let php_ver = default_php_version(&registry);
+
+    assert_eq!(
+        registry.available_composer_versions(),
+        &["2.11.3", "2.2.34", "1.10.28"]
+    );
+
+    // Rejects unknown Composer version.
+    let err = registry
+        .add_project(NewProject {
+            name: Some("Legacy".to_string()),
+            domain: None,
+            protocol: None,
+            root_path: proj_dir.clone(),
+            public_subfolder: None,
+            php_version: php_ver.clone(),
+            composer_version: Some("9.9.9".to_string()),
+            db_engine: None,
+            db_version: None,
+            db_name: None,
+            group_id: None,
+        })
+        .expect_err("reject unknown composer version");
+    assert!(matches!(err, RegistryError::UnsupportedComposerVersion { .. }));
+
+    // Persists selected Composer 2.2.34 and reports runtime usage.
+    let added = registry
+        .add_project(NewProject {
+            name: Some("Legacy".to_string()),
+            domain: None,
+            protocol: None,
+            root_path: proj_dir.clone(),
+            public_subfolder: None,
+            php_version: php_ver.clone(),
+            composer_version: Some("2.2.34".to_string()),
+            db_engine: None,
+            db_version: None,
+            db_name: None,
+            group_id: None,
+        })
+        .expect("add project with composer 2.2.34");
+    assert_eq!(added.composer_version.as_deref(), Some("2.2.34"));
+
+    let refs = phlox_core::projects_referencing_runtime(
+        phlox_core::RuntimeKind::Composer,
+        "2.2.34",
+        std::slice::from_ref(&added),
+    );
+    assert_eq!(refs.len(), 1);
+    assert_eq!(refs[0].project_id, added.id);
+
+    // Updating to None switches back to machine default composer.
+    let updated = registry
+        .update_project(
+            added.id,
+            UpdateProject {
+                name: added.name.clone(),
+                domain: added.domain.clone(),
+                protocol: added.protocol.clone(),
+                root_path: added.root_path.clone(),
+                public_subfolder: added.public_subfolder.clone(),
+                php_version: added.php_version.clone(),
+                composer_version: None,
+                db_engine: None,
+                db_version: None,
+                db_name: None,
+                group_id: None,
+            },
+        )
+        .expect("update project to system default composer");
+    assert_eq!(updated.composer_version, None);
 }

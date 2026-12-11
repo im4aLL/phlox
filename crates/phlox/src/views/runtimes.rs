@@ -697,6 +697,17 @@ fn render_runtime_row(
                 .when(is_custom_php, |el| {
                     el.child(theme::status_tag("Custom", StatusTone::Accent))
                 })
+                .when_some(
+                    (runtime == RuntimeKind::Composer)
+                        .then(|| app.runtime_downloads.composer_min_php(&entry.version))
+                        .flatten(),
+                    |el, min_php| {
+                        el.child(theme::status_tag(
+                            format!("PHP >= {min_php}"),
+                            StatusTone::Neutral,
+                        ))
+                    },
+                )
                 .child(if entry.installed {
                     theme::status_tag("Installed", StatusTone::Success)
                 } else if is_downloading {

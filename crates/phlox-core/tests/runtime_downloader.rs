@@ -992,6 +992,7 @@ fn downloads_verifies_and_links_composer_phar_for_phlox_shim() {
             root_path: project_dir.clone(),
             public_subfolder: None,
             php_version: "8.4.23".to_string(),
+            composer_version: Some("2.11.3".to_string()),
             db_engine: None,
             db_version: None,
             db_name: None,
@@ -1017,7 +1018,7 @@ fn downloads_verifies_and_links_composer_phar_for_phlox_shim() {
     .expect("resolve composer shim plan");
 
     assert_eq!(plan.program, php_dir.join("php"));
-    assert!(plan.args.contains(&expected_shim_path.into_os_string()));
+    assert!(plan.args.contains(&expected_versioned.into_os_string()));
     assert_eq!(plan.args.last().unwrap(), "install");
 
     let _ = fs::remove_dir_all(&phlox_dir);
@@ -1099,6 +1100,7 @@ fn inspects_installed_runtimes_and_uninstalls_only_unused_versions() {
         root_path: PathBuf::from("/tmp/alpha-shop"),
         public_subfolder: Some("public".to_string()),
         php_version: "8.4.23".to_string(),
+        composer_version: None,
         db_engine: Some(DbEngine::Mysql.as_str().to_string()),
         db_version: Some("8.4.13.1".to_string()),
         db_name: Some("alpha_shop".to_string()),

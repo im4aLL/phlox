@@ -108,6 +108,7 @@ impl RecoveryHarness {
                 root_path: project_dir.clone(),
                 public_subfolder: subfolder.map(str::to_string),
                 php_version: php_version.to_string(),
+                composer_version: None,
                 db_engine: mysql_version.map(|_| "mysql".to_string()),
                 db_version: mysql_version.map(str::to_string),
                 db_name: None,

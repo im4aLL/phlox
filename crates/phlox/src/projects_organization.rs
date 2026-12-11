@@ -252,6 +252,7 @@ mod tests {
             root_path: PathBuf::from(root_path),
             public_subfolder: None,
             php_version: php_version.to_string(),
+            composer_version: None,
             db_engine: db_engine.map(str::to_string),
             db_version: None,
             db_name: None,
