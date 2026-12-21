@@ -25,10 +25,10 @@ const SCHEMA_VERSION: u32 = 5;
 const SQLITE_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Well-known host and Phlox service ports that auto-allocated fallback database ports avoid.
-const RESERVED_DB_PORTS: &[u16] = &[80, 443, 1025, 2019, 3306, 5432, 8025, 18080, 33060, 53535];
+const RESERVED_DB_PORTS: &[u16] = &[80, 443, 1025, 2019, 3306, 5432, 6379, 8025, 18080, 33060, 53535];
 
 /// Core Phlox web/DNS/auxiliary infrastructure ports that even user-selected database ports must avoid.
-const RESERVED_INFRA_PORTS: &[u16] = &[80, 443, 1025, 2019, 8025, 18080, 53535];
+const RESERVED_INFRA_PORTS: &[u16] = &[80, 443, 1025, 2019, 6379, 8025, 18080, 53535];
 
 /// Maximum attempts when requesting a free non-reserved loopback port from the OS.
 const EPHEMERAL_PORT_MAX_ATTEMPTS: usize = 64;

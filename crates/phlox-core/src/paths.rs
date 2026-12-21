@@ -227,6 +227,26 @@ pub fn mailpit_log_path(phlox_dir: &Path) -> PathBuf {
     service_log_path(phlox_dir, "mailpit")
 }
 
+/// Returns the Valkey service diagnostic log path (`<phlox_dir>/logs/services/valkey.log`).
+pub fn valkey_log_path(phlox_dir: &Path) -> PathBuf {
+    service_log_path(phlox_dir, "valkey")
+}
+
+/// Returns the generated Valkey configuration path (`<phlox_dir>/config/valkey.conf`).
+pub fn valkey_conf_path(phlox_dir: &Path) -> PathBuf {
+    config_dir_from_phlox_dir(phlox_dir).join("valkey.conf")
+}
+
+/// Returns the isolated Valkey persistence directory (`<phlox_dir>/data/valkey`).
+pub fn valkey_data_dir(phlox_dir: &Path) -> PathBuf {
+    data_dir_from_phlox_dir(phlox_dir).join("valkey")
+}
+
+/// Returns the Valkey PID file path (`<run_dir>/valkey.pid`).
+pub fn valkey_pid_path(run_dir: &Path) -> PathBuf {
+    run_dir.join("valkey.pid")
+}
+
 /// Returns Caddy's persistent data directory (`<phlox_dir>/caddy`).
 pub fn caddy_data_dir_from_phlox_dir(phlox_dir: &Path) -> PathBuf {
     phlox_dir.join(CADDY_DIR_NAME)

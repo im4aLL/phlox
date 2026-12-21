@@ -517,7 +517,7 @@ mod tests {
 
         // Install CLI shims and configure zsh + fish PATH in tempdir home.
         let installed_count = wizard.install_cli_shims().expect("install shims");
-        assert_eq!(installed_count, 4);
+        assert_eq!(installed_count, phlox_core::ShimTool::ALL.len());
         assert!(wizard.shims_installed());
 
         let first_zsh = wizard

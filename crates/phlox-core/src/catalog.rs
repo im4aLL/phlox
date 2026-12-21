@@ -41,11 +41,14 @@ pub enum RuntimeKind {
     /// Mailpit local SMTP testing server and Web UI.
     #[serde(rename = "mailpit")]
     Mailpit,
+    /// Valkey (Redis-compatible) cache and queue server.
+    #[serde(rename = "valkey")]
+    Valkey,
 }
 
 impl RuntimeKind {
     /// All runtime kinds managed by Phlox in display order.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Php,
         Self::Mysql,
         Self::Mariadb,
@@ -56,6 +59,7 @@ impl RuntimeKind {
         Self::PhpMyAdmin,
         Self::Adminer,
         Self::Mailpit,
+        Self::Valkey,
     ];
 
     /// Returns the canonical lowercase directory and catalog key for this runtime.
@@ -71,6 +75,7 @@ impl RuntimeKind {
             Self::PhpMyAdmin => "phpmyadmin",
             Self::Adminer => "adminer",
             Self::Mailpit => "mailpit",
+            Self::Valkey => "valkey",
         }
     }
 
@@ -87,6 +92,7 @@ impl RuntimeKind {
             Self::PhpMyAdmin => "phpMyAdmin",
             Self::Adminer => "Adminer",
             Self::Mailpit => "Mailpit",
+            Self::Valkey => "Valkey",
         }
     }
 
@@ -228,6 +234,9 @@ pub struct CatalogRuntimes {
     /// Mailpit local email testing server feed metadata and version matrix.
     #[serde(default)]
     pub mailpit: StandardRuntimeCatalog,
+    /// Valkey cache and queue server feed metadata and version matrix.
+    #[serde(default)]
+    pub valkey: StandardRuntimeCatalog,
 }
 
 /// PHP runtime feed definition in `feeds/catalog.json`.
@@ -569,6 +578,14 @@ impl RuntimeCatalog {
                 .filter(|(_version, entry)| entry.targets.contains_key(target))
                 .map(|(version, _entry)| version.clone())
                 .collect(),
+            RuntimeKind::Valkey => self
+                .runtimes
+                .valkey
+                .versions
+                .iter()
+                .filter(|(_version, entry)| entry.targets.contains_key(target))
+                .map(|(version, _entry)| version.clone())
+                .collect(),
         };
 
         sort_versions_descending(&mut versions);
@@ -864,6 +881,17 @@ impl RuntimeCatalog {
                     artifact,
                     self.runtimes.mailpit.archive_format,
                     self.runtimes.mailpit.strip_components,
+                )]
+            }
+            RuntimeKind::Valkey => {
+                let artifact =
+                    resolve_standard_artifact(&self.runtimes.valkey, runtime, version, target)?;
+
+                vec![build_download_artifact(
+                    "valkey",
+                    artifact,
+                    self.runtimes.valkey.archive_format,
+                    self.runtimes.valkey.strip_components,
                 )]
             }
         };

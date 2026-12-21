@@ -53,7 +53,7 @@ fn end_to_end_shims_resolve_projects_propagate_exit_codes_and_fall_back_safely()
 
     // Install php, composer, mysql, psql symlinks into tempdir `<phlox_home>/bin`.
     let installed = install_shims_for_phlox_dir(&shim_bin, &phlox_home).expect("install shims");
-    assert_eq!(installed.len(), 4);
+    assert_eq!(installed.len(), phlox_core::ShimTool::ALL.len());
 
     // Populate SQLite project registry and immediately close it (no daemon/GUI running).
     let registry = ProjectRegistry::open(&db_path).expect("open registry");

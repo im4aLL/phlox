@@ -12,6 +12,9 @@ pub const DEFAULT_MAILPIT_SMTP_PORT: u16 = 1025;
 /// Default HTTP Web UI port for the managed Mailpit service.
 pub const DEFAULT_MAILPIT_HTTP_PORT: u16 = 8025;
 
+/// Default TCP port for the managed Valkey (Redis-compatible) service.
+pub const DEFAULT_VALKEY_PORT: u16 = 6379;
+
 /// Reserved local domain used when exposing Mailpit over HTTPS via Caddy.
 pub const MAILPIT_DOMAIN: &str = "mailpit.test";
 
@@ -21,16 +24,19 @@ pub const MAILPIT_DOMAIN: &str = "mailpit.test";
 pub enum AuxiliaryServiceId {
     /// Mailpit local SMTP catcher and Web UI.
     Mailpit,
+    /// Valkey (Redis-compatible) cache and queue service.
+    Valkey,
 }
 
 impl AuxiliaryServiceId {
     /// All global auxiliary services in display order.
-    pub const ALL: [Self; 1] = [Self::Mailpit];
+    pub const ALL: [Self; 2] = [Self::Mailpit, Self::Valkey];
 
     /// Returns the canonical lowercase key stored in SQLite and used in IPC/logs.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Mailpit => "mailpit",
+            Self::Valkey => "valkey",
         }
     }
 
@@ -38,6 +44,7 @@ impl AuxiliaryServiceId {
     pub fn parse(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
             "mailpit" => Some(Self::Mailpit),
+            "valkey" => Some(Self::Valkey),
             _ => None,
         }
     }
@@ -46,6 +53,7 @@ impl AuxiliaryServiceId {
     pub fn display_name(self) -> &'static str {
         match self {
             Self::Mailpit => "Mailpit",
+            Self::Valkey => "Valkey",
         }
     }
 
@@ -53,6 +61,7 @@ impl AuxiliaryServiceId {
     pub fn runtime_kind(self) -> RuntimeKind {
         match self {
             Self::Mailpit => RuntimeKind::Mailpit,
+            Self::Valkey => RuntimeKind::Valkey,
         }
     }
 
@@ -65,6 +74,14 @@ impl AuxiliaryServiceId {
                 autostart: false,
                 primary_port: DEFAULT_MAILPIT_SMTP_PORT,
                 secondary_port: Some(DEFAULT_MAILPIT_HTTP_PORT),
+                expose_https: false,
+            },
+            Self::Valkey => AuxiliaryServiceConfig {
+                service_id: self,
+                enabled: false,
+                autostart: false,
+                primary_port: DEFAULT_VALKEY_PORT,
+                secondary_port: None,
                 expose_https: false,
             },
         }
@@ -105,6 +122,11 @@ impl AuxiliaryServiceConfig {
     /// Returns the effective HTTP Web UI port for Mailpit.
     pub fn http_port(&self) -> u16 {
         self.secondary_port.unwrap_or(DEFAULT_MAILPIT_HTTP_PORT)
+    }
+
+    /// Returns the effective TCP port for Valkey.
+    pub fn valkey_port(&self) -> u16 {
+        self.primary_port
     }
 }
 

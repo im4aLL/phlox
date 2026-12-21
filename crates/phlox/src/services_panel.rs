@@ -1,5 +1,6 @@
-//! State controller for the Services panel managing global auxiliary services (starting with Mailpit).
+//! State controller for the Services panel managing global auxiliary services (Mailpit, Valkey).
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use phlox_core::{
@@ -14,7 +15,7 @@ pub struct ServicesPanel {
     dirty: bool,
     inputs_dirty: bool,
     feedback: Option<Result<String, String>>,
-    dismissed_error: Option<String>,
+    dismissed_errors: BTreeMap<AuxiliaryServiceId, String>,
 }
 
 impl ServicesPanel {
@@ -31,7 +32,7 @@ impl ServicesPanel {
             dirty: true,
             inputs_dirty: false,
             feedback: None,
-            dismissed_error: None,
+            dismissed_errors: BTreeMap::new(),
         }
     }
 
@@ -45,14 +46,17 @@ impl ServicesPanel {
         self.feedback = None;
     }
 
-    /// Dismisses a daemon-reported service error message until a different error occurs.
-    pub fn dismiss_service_error(&mut self, error: String) {
-        self.dismissed_error = Some(error);
+    /// Dismisses a daemon-reported error message for `service_id` until a different error occurs.
+    pub fn dismiss_service_error(&mut self, service_id: AuxiliaryServiceId, error: String) {
+        self.dismissed_errors.insert(service_id, error);
     }
 
-    /// Returns `true` if `error` should be displayed (has not been dismissed by the user).
-    pub fn should_show_service_error(&self, error: &str) -> bool {
-        self.dismissed_error.as_deref() != Some(error)
+    /// Returns `true` if `error` for `service_id` should be displayed (has not been dismissed).
+    pub fn should_show_service_error(&self, service_id: AuxiliaryServiceId, error: &str) -> bool {
+        self.dismissed_errors
+            .get(&service_id)
+            .map(String::as_str)
+            != Some(error)
     }
 
     /// Returns the most recent success or error feedback banner, if any.
@@ -98,7 +102,7 @@ impl ServicesPanel {
         self.statuses = loaded;
         self.dirty = false;
         self.inputs_dirty = true;
-        self.dismissed_error = None;
+        self.dismissed_errors.clear();
     }
 
     /// Starts or stops `service_id` via IPC and updates cached state and feedback.
@@ -129,12 +133,12 @@ impl ServicesPanel {
                 } else {
                     "stopped"
                 };
-                self.dismissed_error = None;
+                self.dismissed_errors.remove(&service_id);
                 self.feedback = Some(Ok(format!("{} {verb}.", service_id.display_name())));
                 self.replace_status(updated);
             }
             Err(err) => {
-                self.dismissed_error = None;
+                self.dismissed_errors.remove(&service_id);
                 self.feedback = Some(Err(err.to_string()));
             }
         }
@@ -222,6 +226,67 @@ impl ServicesPanel {
             owned.push(http);
         }
         owned
+    }
+
+    /// Validates and persists a custom TCP port for Valkey, restarting if running.
+    pub fn apply_valkey_port(&mut self, raw_port: &str, ipc_client: Option<&IpcClient>) {
+        let port = match parse_port(raw_port, "Valkey port") {
+            Ok(port) => port,
+            Err(msg) => {
+                self.feedback = Some(Err(msg));
+                return;
+            }
+        };
+
+        const RESERVED_INFRA_PORTS: &[u16] = &[80, 443, 1025, 2019, 8025, 18080, 53535];
+        if RESERVED_INFRA_PORTS.contains(&port) {
+            self.feedback = Some(Err(format!(
+                "Port {port} is reserved for Phlox infrastructure services. Choose a different port for Valkey."
+            )));
+            return;
+        }
+
+        let mailpit_cfg = self.load_config(AuxiliaryServiceId::Mailpit);
+        if port == mailpit_cfg.smtp_port() || port == mailpit_cfg.http_port() {
+            self.feedback = Some(Err(format!(
+                "Port {port} collides with Mailpit's configured port (SMTP {}, HTTP UI {}). Choose a different port for Valkey.",
+                mailpit_cfg.smtp_port(),
+                mailpit_cfg.http_port()
+            )));
+            return;
+        }
+
+        let is_running = self
+            .status_for(AuxiliaryServiceId::Valkey)
+            .is_some_and(|s| s.state == AuxiliaryServiceState::Running);
+        let active_port = is_running
+            .then(|| {
+                self.status_for(AuxiliaryServiceId::Valkey)
+                    .map(|s| s.primary_port)
+            })
+            .flatten();
+
+        if active_port != Some(port) {
+            if let Some(conflict) = probe_port_conflict("Valkey", "127.0.0.1", port, true) {
+                self.feedback = Some(Err(conflict.summary()));
+                return;
+            }
+        }
+
+        let mut cfg = self.load_config(AuxiliaryServiceId::Valkey);
+        cfg.primary_port = port;
+
+        if let Err(err) = self.save_config(&cfg) {
+            self.feedback = Some(Err(err));
+            return;
+        }
+
+        if is_running {
+            self.restart_service(AuxiliaryServiceId::Valkey, ipc_client);
+        } else {
+            self.feedback = Some(Ok(format!("Saved Valkey port ({port}).")));
+            self.refresh(ipc_client);
+        }
     }
 
     /// Toggles autostart for `service_id` and persists it to SQLite.
@@ -329,22 +394,41 @@ fn load_offline_statuses(db_path: Option<&std::path::Path>) -> Vec<AuxiliaryServ
                 .as_ref()
                 .and_then(|reg| reg.get_auxiliary_service_config(service_id).ok())
                 .unwrap_or_else(|| service_id.default_config());
-            let http_port = cfg.http_port();
 
-            AuxiliaryServiceStatus {
-                service_id,
-                state: AuxiliaryServiceState::Stopped,
-                version: None,
-                pid: None,
-                primary_port: cfg.smtp_port(),
-                secondary_port: Some(http_port),
-                web_ui_url: Some(format!("http://127.0.0.1:{http_port}")),
-                https_url: None,
-                expose_https: cfg.expose_https,
-                enabled: cfg.enabled,
-                autostart: cfg.autostart,
-                memory_bytes: None,
-                last_error: None,
+            match service_id {
+                AuxiliaryServiceId::Mailpit => {
+                    let http_port = cfg.http_port();
+                    AuxiliaryServiceStatus {
+                        service_id,
+                        state: AuxiliaryServiceState::Stopped,
+                        version: None,
+                        pid: None,
+                        primary_port: cfg.smtp_port(),
+                        secondary_port: Some(http_port),
+                        web_ui_url: Some(format!("http://127.0.0.1:{http_port}")),
+                        https_url: None,
+                        expose_https: cfg.expose_https,
+                        enabled: cfg.enabled,
+                        autostart: cfg.autostart,
+                        memory_bytes: None,
+                        last_error: None,
+                    }
+                }
+                AuxiliaryServiceId::Valkey => AuxiliaryServiceStatus {
+                    service_id,
+                    state: AuxiliaryServiceState::Stopped,
+                    version: None,
+                    pid: None,
+                    primary_port: cfg.valkey_port(),
+                    secondary_port: None,
+                    web_ui_url: None,
+                    https_url: None,
+                    expose_https: false,
+                    enabled: cfg.enabled,
+                    autostart: cfg.autostart,
+                    memory_bytes: None,
+                    last_error: None,
+                },
             }
         })
         .collect()
@@ -466,6 +550,65 @@ mod tests {
         assert!(updated.expose_https);
         assert_eq!(updated.primary_port, smtp);
         assert_eq!(updated.secondary_port, Some(http));
+
+        let _ = std::fs::remove_dir_all(db_path.parent().unwrap());
+    }
+
+    #[test]
+    fn dismisses_service_errors_independently() {
+        let mut panel = ServicesPanel::with_db_path(None);
+        panel.dismiss_service_error(AuxiliaryServiceId::Mailpit, "mailpit err".to_string());
+
+        assert!(!panel.should_show_service_error(AuxiliaryServiceId::Mailpit, "mailpit err"));
+        assert!(panel.should_show_service_error(AuxiliaryServiceId::Valkey, "valkey err"));
+
+        panel.dismiss_service_error(AuxiliaryServiceId::Valkey, "valkey err".to_string());
+
+        assert!(!panel.should_show_service_error(AuxiliaryServiceId::Mailpit, "mailpit err"));
+        assert!(!panel.should_show_service_error(AuxiliaryServiceId::Valkey, "valkey err"));
+        assert!(panel.should_show_service_error(AuxiliaryServiceId::Valkey, "new err"));
+    }
+
+    #[test]
+    fn apply_valkey_port_validates_conflicts_reserved_and_persists_offline() {
+        let db_path = temp_db_path("valkey-port");
+        let mut panel = ServicesPanel::with_db_path(Some(db_path.clone()));
+        panel.refresh(None);
+
+        // Reject invalid input, reserved infrastructure port, and Mailpit's configured port.
+        panel.apply_valkey_port("0", None);
+        assert!(matches!(panel.feedback(), Some(Err(_))));
+
+        panel.apply_valkey_port("80", None);
+        assert!(matches!(panel.feedback(), Some(Err(msg)) if msg.contains("reserved")));
+
+        panel.apply_valkey_port("8025", None);
+        assert!(matches!(panel.feedback(), Some(Err(msg)) if msg.contains("reserved")));
+
+        // Custom Mailpit port collision is also rejected even when not in the static list.
+        let custom_smtp = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let custom_http = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        panel.apply_mailpit_ports(&custom_smtp.to_string(), &custom_http.to_string(), None);
+        panel.apply_valkey_port(&custom_http.to_string(), None);
+        assert!(matches!(panel.feedback(), Some(Err(msg)) if msg.contains("Mailpit")));
+
+        // Reject an occupied port.
+        let blocker = TcpListener::bind("127.0.0.1:0").expect("bind blocker");
+        let occupied = blocker.local_addr().unwrap().port();
+        panel.apply_valkey_port(&occupied.to_string(), None);
+        assert!(matches!(panel.feedback(), Some(Err(msg)) if msg.contains(&occupied.to_string())));
+        drop(blocker);
+
+        // Persist free port and autostart offline.
+        let free_port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        panel.apply_valkey_port(&free_port.to_string(), None);
+        panel.toggle_autostart(AuxiliaryServiceId::Valkey, None);
+
+        let updated = panel
+            .status_for(AuxiliaryServiceId::Valkey)
+            .expect("updated valkey status");
+        assert_eq!(updated.primary_port, free_port);
+        assert!(updated.autostart);
 
         let _ = std::fs::remove_dir_all(db_path.parent().unwrap());
     }

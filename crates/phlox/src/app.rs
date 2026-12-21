@@ -93,7 +93,7 @@ pub enum ActiveTab {
     Projects,
     /// Runtime Manager view for installing, inspecting disk usage of, and uninstalling runtimes.
     Runtimes,
-    /// Global auxiliary services view (Mailpit, future Valkey/Memcached).
+    /// Global auxiliary services view (Mailpit, Valkey).
     Services,
     /// Per-project PHP error logs and service diagnostic logs viewer.
     Logs,

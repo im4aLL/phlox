@@ -756,6 +756,52 @@
           }
         }
       }
+    },
+    "valkey": {
+      "source": "im4aLL/phlox GitHub Releases (built from valkey-io/valkey)",
+      "releases_api_url": "https://api.github.com/repos/im4aLL/phlox/releases",
+      "checksum_policy": "pinned_sha256",
+      "archive_format": "tar.gz",
+      "strip_components": 0,
+      "notes": "Relocatable Valkey tarballs containing bin/valkey-server, bin/valkey-cli, and BSD-3-Clause COPYING built by .github/workflows/build-valkey.yml. SHA-256 digests are pinned once the CI release valkey-8.1.1 is published.",
+      "versions": {
+        "8.1.1": {
+          "targets": {
+            "linux-x86_64": {
+              "url": "https://github.com/im4aLL/phlox/releases/download/valkey-8.1.1/valkey-8.1.1-linux-x86_64.tar.gz",
+              "sha256_url": "https://github.com/im4aLL/phlox/releases/download/valkey-8.1.1/valkey-8.1.1-linux-x86_64.tar.gz.sha256",
+              "binaries": {
+                "server": "bin/valkey-server",
+                "client": "bin/valkey-cli"
+              }
+            },
+            "linux-aarch64": {
+              "url": "https://github.com/im4aLL/phlox/releases/download/valkey-8.1.1/valkey-8.1.1-linux-aarch64.tar.gz",
+              "sha256_url": "https://github.com/im4aLL/phlox/releases/download/valkey-8.1.1/valkey-8.1.1-linux-aarch64.tar.gz.sha256",
+              "binaries": {
+                "server": "bin/valkey-server",
+                "client": "bin/valkey-cli"
+              }
+            },
+            "macos-x86_64": {
+              "url": "https://github.com/im4aLL/phlox/releases/download/valkey-8.1.1/valkey-8.1.1-macos-x86_64.tar.gz",
+              "sha256_url": "https://github.com/im4aLL/phlox/releases/download/valkey-8.1.1/valkey-8.1.1-macos-x86_64.tar.gz.sha256",
+              "binaries": {
+                "server": "bin/valkey-server",
+                "client": "bin/valkey-cli"
+              }
+            },
+            "macos-aarch64": {
+              "url": "https://github.com/im4aLL/phlox/releases/download/valkey-8.1.1/valkey-8.1.1-macos-aarch64.tar.gz",
+              "sha256_url": "https://github.com/im4aLL/phlox/releases/download/valkey-8.1.1/valkey-8.1.1-macos-aarch64.tar.gz.sha256",
+              "binaries": {
+                "server": "bin/valkey-server",
+                "client": "bin/valkey-cli"
+              }
+            }
+          }
+        }
+      }
     }
   }
 }

@@ -28,7 +28,7 @@ pub mod uninstall;
 pub use archive::{extract_archive, ArchiveError};
 pub use auxiliary::{
     AuxiliaryServiceConfig, AuxiliaryServiceId, AuxiliaryServiceState, AuxiliaryServiceStatus,
-    DEFAULT_MAILPIT_HTTP_PORT, DEFAULT_MAILPIT_SMTP_PORT, MAILPIT_DOMAIN,
+    DEFAULT_MAILPIT_HTTP_PORT, DEFAULT_MAILPIT_SMTP_PORT, DEFAULT_VALKEY_PORT, MAILPIT_DOMAIN,
 };
 pub use ca_trust::{
     apply_ca_trust_plan_to_root, build_ca_trust_plan, build_elevated_ca_trust_command,
@@ -49,9 +49,9 @@ pub use config::{
     apply_sendmail_path_to_ini, build_caddy_bootstrap_config,
     build_caddy_bootstrap_config_with_storage, build_caddy_config, ensure_php_ini,
     ensure_php_ini_at, project_url, render_default_php_ini, render_httpd_conf, render_php_fpm_conf,
-    sync_php_ini_sendmail, ApacheHttpdConfig, ApacheVhostConfig, CaddyConfig, CaddyRouteConfig,
-    PhpFpmConfig, DEFAULT_APACHE_PORT, DEFAULT_CADDY_ADMIN_ADDR, DEFAULT_HTTPS_PORT,
-    DEFAULT_HTTP_PORT,
+    render_valkey_conf, sync_php_ini_sendmail, ApacheHttpdConfig, ApacheVhostConfig, CaddyConfig,
+    CaddyRouteConfig, PhpFpmConfig, ValkeyConfig, DEFAULT_APACHE_PORT, DEFAULT_CADDY_ADMIN_ADDR,
+    DEFAULT_HTTPS_PORT, DEFAULT_HTTP_PORT,
 };
 pub use db_webui::{
     build_adminer_url, build_phpmyadmin_url, discover_installed_php_fpm_versions,
@@ -104,14 +104,16 @@ pub use paths::{
     project_error_log_path, project_logs_dir, resolve_db_path, resolve_phlox_dir,
     resolve_runtimes_dir, resolve_socket_path, resolve_ui_state_path, run_dir_from_phlox_dir,
     runtime_install_dir, service_log_path, service_logs_dir, tmp_dir_from_phlox_dir,
-    ui_state_path_from_phlox_dir, BIN_DIR_NAME, CADDY_DIR_NAME, CADDY_LOCAL_CA_REL_PATH,
+    ui_state_path_from_phlox_dir, valkey_conf_path, valkey_data_dir, valkey_log_path,
+    valkey_pid_path, BIN_DIR_NAME, CADDY_DIR_NAME, CADDY_LOCAL_CA_REL_PATH,
     COMPOSER_DIR_NAME, COMPOSER_PHAR_FILE_NAME, DATA_DIR_NAME, ONBOARDING_FILE_NAME,
     PHLOX_DATA_DIR_ENV, PHLOX_DB_ENV, PHLOX_HOME_ENV, PHLOX_RUNTIMES_ENV, PHLOX_SOCKET_ENV,
     PHP_INI_FILE_NAME, PROJECT_LOGS_DIR_NAME, SERVICE_LOGS_DIR_NAME, TMP_DIR_NAME,
     UI_STATE_FILE_NAME,
 };
 pub use ports::{
-    check_caddy_ports, check_mailpit_ports, probe_port_conflict, PortCheckOptions, PortConflict,
+    check_caddy_ports, check_mailpit_ports, check_valkey_ports, probe_port_conflict,
+    PortCheckOptions, PortConflict,
 };
 pub use process_memory::{current_process_rss_bytes, ProcessMemorySnapshot};
 pub use project::{

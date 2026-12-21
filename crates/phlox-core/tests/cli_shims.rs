@@ -437,7 +437,7 @@ fn resolves_php_composer_mysql_and_psql_plans_from_sqlite_registry() {
     let fake_shim = temp.join("phlox-shim");
     write_mock_executable(&fake_shim);
     let installed = install_shims_for_phlox_dir(&fake_shim, &phlox_dir).expect("install shims");
-    assert_eq!(installed.len(), 4);
+    assert_eq!(installed.len(), ShimTool::ALL.len());
 
     let _ = fs::remove_dir_all(&temp);
 }

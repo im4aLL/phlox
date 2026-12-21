@@ -19,6 +19,7 @@ All URLs, checksums, archive layouts, and execution checks were verified live on
 | phpMyAdmin | `files.phpmyadmin.net` | Platform-independent (`5.2.3`) | Platform-independent (`5.2.3`) | Platform-independent (`5.2.3`) | Platform-independent (`5.2.3`) | `.sha256` sidecar |
 | Adminer | `vrana/adminer` GitHub Releases | Platform-independent (`6.3.2`) | Platform-independent (`6.3.2`) | Platform-independent (`6.3.2`) | Platform-independent (`6.3.2`) | GitHub SHA-256 |
 | Mailpit | `axllent/mailpit` GitHub Releases | Yes (`1.35.1`) | Yes (`1.35.1`) | Yes (`1.35.1`) | Yes (`1.35.1`) | GitHub SHA-256 |
+| Valkey | `im4aLL/phlox` GitHub Releases (from `valkey-io/valkey`) | Yes (`8.1.1`, CI build) | Yes (`8.1.1`, CI build) | Yes (`8.1.1`, CI build) | Yes (`8.1.1`, CI build) | `.sha256` sidecar (pin SHA-256 after release) |
 
 ---
 
@@ -148,6 +149,18 @@ All URLs, checksums, archive layouts, and execution checks were verified live on
   - `macos-aarch64`: `https://github.com/axllent/mailpit/releases/download/v<version>/mailpit-darwin-arm64.tar.gz`
 - **Archive Layout:** Flat `.tar.gz` (`strip_components: 0`) containing the static `mailpit` executable binary.
 - **Checksum Strategy:** GitHub Releases API `digest` (SHA-256) pinned in `feeds/catalog.json`.
+
+## 10. Valkey
+
+- **Upstream Source:** `https://github.com/valkey-io/valkey` (BSD-3-Clause fork of Redis)
+- **CI Build Workflow:** `.github/workflows/build-valkey.yml` (`workflow_dispatch`) compiles relocatable `valkey-server` and `valkey-cli` binaries with `USE_TLS=no MALLOC=libc`, includes the upstream `COPYING` BSD-3-Clause license notice, generates `.sha256` sidecars, and optionally publishes them to a GitHub Release (`valkey-<version>`).
+- **URL Pattern:**
+  - `linux-x86_64`: `https://github.com/im4aLL/phlox/releases/download/valkey-<version>/valkey-<version>-linux-x86_64.tar.gz`
+  - `linux-aarch64`: `https://github.com/im4aLL/phlox/releases/download/valkey-<version>/valkey-<version>-linux-aarch64.tar.gz`
+  - `macos-x86_64`: `https://github.com/im4aLL/phlox/releases/download/valkey-<version>/valkey-<version>-macos-x86_64.tar.gz`
+  - `macos-aarch64`: `https://github.com/im4aLL/phlox/releases/download/valkey-<version>/valkey-<version>-macos-aarch64.tar.gz`
+- **Archive Layout:** Flat `.tar.gz` (`strip_components: 0`) containing `bin/valkey-server`, `bin/valkey-cli`, and `COPYING`.
+- **Checksum Strategy:** Each release artifact ships with a matching `.tar.gz.sha256` sidecar file. Pinned `sha256` entries in `feeds/catalog.json` are pending the first `valkey-8.1.1` CI release publication.
 
 ---
 

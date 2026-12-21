@@ -31,6 +31,7 @@ use crate::config::DaemonConfig;
 use crate::mailpit::{discover_installed_mailpit, MailpitSupervisor};
 use crate::mysql::{project_mysql_socket_path, MysqlSupervisor};
 use crate::postgres::PostgresSupervisor;
+use crate::valkey::{discover_installed_valkey, ValkeySupervisor};
 use crate::process::{
     append_daemon_log, open_log_stdio, remove_file_if_exists, stop_all_processes, ManagedProcess,
     DEFAULT_STOP_GRACE_PERIOD,
@@ -193,6 +194,7 @@ pub struct ProcessSupervisor {
     mailpit: MailpitSupervisor,
     mailpit_https_synced: bool,
     mailpit_caddy_error: Option<String>,
+    valkey: ValkeySupervisor,
     httpd: Option<ManagedProcess>,
     caddy: Option<ManagedProcess>,
     caddy_listening_http: bool,
@@ -215,6 +217,7 @@ impl ProcessSupervisor {
             mailpit: MailpitSupervisor::new(),
             mailpit_https_synced: false,
             mailpit_caddy_error: None,
+            valkey: ValkeySupervisor::new(),
             httpd: None,
             caddy: None,
             caddy_listening_http: false,
@@ -318,6 +321,9 @@ impl ProcessSupervisor {
             }
         }
         if let Some(pid) = self.mailpit.pid() {
+            root_pids.push(pid);
+        }
+        if let Some(pid) = self.valkey.pid() {
             root_pids.push(pid);
         }
 
@@ -870,6 +876,11 @@ impl ProcessSupervisor {
                     self.mailpit_caddy_error = None;
                 }
             }
+            AuxiliaryServiceId::Valkey => {
+                self.valkey.start(&self.config, &cfg)?;
+                cfg.enabled = true;
+                let _ = registry.upsert_auxiliary_service_config(&cfg);
+            }
         }
 
         Ok(self.build_auxiliary_service_status(service))
@@ -897,6 +908,11 @@ impl ProcessSupervisor {
                 self.sync_mailpit_php_ini();
                 let _ = self.sync_caddy();
             }
+            AuxiliaryServiceId::Valkey => {
+                self.valkey.stop();
+                cfg.enabled = false;
+                let _ = registry.upsert_auxiliary_service_config(&cfg);
+            }
         }
 
         Ok(self.build_auxiliary_service_status(service))
@@ -917,16 +933,19 @@ impl ProcessSupervisor {
                 self.mailpit_https_synced = false;
                 self.mailpit_caddy_error = None;
             }
+            AuxiliaryServiceId::Valkey => {
+                self.valkey.stop();
+            }
         }
 
         if let Err(err) = self.start_auxiliary_service(service) {
-            if service == AuxiliaryServiceId::Mailpit {
-                if let Ok(registry) = ProjectRegistry::open(&self.config.db_path) {
-                    if let Ok(mut cfg) = registry.get_auxiliary_service_config(service) {
-                        cfg.enabled = false;
-                        let _ = registry.upsert_auxiliary_service_config(&cfg);
-                    }
+            if let Ok(registry) = ProjectRegistry::open(&self.config.db_path) {
+                if let Ok(mut cfg) = registry.get_auxiliary_service_config(service) {
+                    cfg.enabled = false;
+                    let _ = registry.upsert_auxiliary_service_config(&cfg);
                 }
+            }
+            if service == AuxiliaryServiceId::Mailpit {
                 self.sync_mailpit_php_ini();
                 let _ = self.sync_caddy();
             }
@@ -1017,6 +1036,47 @@ impl ProcessSupervisor {
                     last_error,
                 }
             }
+            AuxiliaryServiceId::Valkey => {
+                let running = self.valkey.is_running();
+                let installed_version = discover_installed_valkey(&self.config.runtimes_dir)
+                    .map(|(version, _bin)| version);
+                let version = self
+                    .valkey
+                    .version()
+                    .map(str::to_string)
+                    .or(installed_version);
+                let pid = if running { self.valkey.pid() } else { None };
+                let port = if running {
+                    self.valkey.port()
+                } else {
+                    cfg.valkey_port()
+                };
+                let memory_bytes = pid.and_then(|p| {
+                    ProcessMemorySnapshot::capture()
+                        .and_then(|snapshot| snapshot.combined_tree_rss_bytes(&[p]))
+                });
+                let last_error = self.valkey.last_error().map(str::to_string);
+
+                AuxiliaryServiceStatus {
+                    service_id,
+                    state: if running {
+                        AuxiliaryServiceState::Running
+                    } else {
+                        AuxiliaryServiceState::Stopped
+                    },
+                    version,
+                    pid,
+                    primary_port: port,
+                    secondary_port: None,
+                    web_ui_url: None,
+                    https_url: None,
+                    expose_https: false,
+                    enabled: cfg.enabled,
+                    autostart: cfg.autostart,
+                    memory_bytes,
+                    last_error,
+                }
+            }
         }
     }
 
@@ -1070,6 +1130,9 @@ impl ProcessSupervisor {
         processes.extend(self.postgres.take_all_processes());
         if let Some(mailpit) = self.mailpit.take_process() {
             processes.push(mailpit);
+        }
+        if let Some(valkey) = self.valkey.take_process() {
+            processes.push(valkey);
         }
         self.mailpit_https_synced = false;
         self.mailpit_caddy_error = None;
@@ -1605,6 +1668,7 @@ impl ProcessSupervisor {
         self.mysql.reap_exited();
         self.postgres.reap_exited();
         self.mailpit.reap_if_exited();
+        self.valkey.reap_if_exited();
     }
 
     /// Loads a single project record from the configured SQLite registry.

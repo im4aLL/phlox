@@ -10,6 +10,7 @@ pub mod process;
 pub mod recovery;
 pub mod server;
 pub mod supervisor;
+pub mod valkey;
 
 pub use caddy_client::{CaddyAdminClient, CaddyApiError};
 pub use config::{

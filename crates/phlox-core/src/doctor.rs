@@ -22,7 +22,9 @@ use crate::config::{DEFAULT_CADDY_ADMIN_ADDR, DEFAULT_HTTPS_PORT, DEFAULT_HTTP_P
 use crate::ipc::DaemonStatus;
 use crate::logs::{list_log_sources, read_log_tail, LogCategory};
 use crate::paths::{bin_dir_from_phlox_dir, caddy_local_ca_cert_path, DB_FILE_NAME};
-use crate::ports::{check_caddy_ports, check_mailpit_ports, PortCheckOptions, PortConflict};
+use crate::ports::{
+    check_caddy_ports, check_mailpit_ports, check_valkey_ports, PortCheckOptions, PortConflict,
+};
 use crate::project::Project;
 use crate::registry::ProjectRegistry;
 use crate::setup::{check_setup_status, parse_dns_addr, CommandRunner, SetupConfig, SetupPlatform};
@@ -481,6 +483,49 @@ pub fn check_ports(ctx: &DoctorContext) -> DiagnosticCheck {
                         });
 
                         if owned_by_managed_mailpit {
+                            continue;
+                        }
+
+                        let already_recorded = conflicts.iter().any(|existing| {
+                            existing.port == conflict.port && existing.service == conflict.service
+                        });
+
+                        if !already_recorded {
+                            conflicts.push(conflict);
+                        }
+                    }
+                }
+            }
+
+            if let Ok(valkey_cfg) =
+                registry.get_auxiliary_service_config(AuxiliaryServiceId::Valkey)
+            {
+                details.push(format!(
+                    "Configured Valkey port: {} (enabled: {})",
+                    valkey_cfg.valkey_port(),
+                    if valkey_cfg.enabled { "yes" } else { "no" }
+                ));
+
+                if valkey_cfg.enabled {
+                    let managed_valkey = ctx.daemon_status.as_ref().and_then(|status| {
+                        status.auxiliary_services.iter().find(|svc| {
+                            svc.service_id == AuxiliaryServiceId::Valkey
+                                && svc.state == AuxiliaryServiceState::Running
+                        })
+                    });
+
+                    if let Some(running) = managed_valkey {
+                        details.push(format!(
+                            "Phlox managed Valkey active on 127.0.0.1:{}",
+                            running.primary_port
+                        ));
+                    }
+
+                    for conflict in check_valkey_ports(valkey_cfg.valkey_port()) {
+                        let owned_by_managed_valkey = managed_valkey
+                            .is_some_and(|running| conflict.port == running.primary_port);
+
+                        if owned_by_managed_valkey {
                             continue;
                         }
 

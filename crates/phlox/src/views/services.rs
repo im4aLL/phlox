@@ -1,4 +1,4 @@
-//! GPUI Services view for managing global auxiliary services (starting with Mailpit).
+//! GPUI Services view for managing global auxiliary services (Mailpit, Valkey).
 
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::component::{
@@ -12,7 +12,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use phlox_core::{
-    AuxiliaryServiceId, AuxiliaryServiceState, AuxiliaryServiceStatus, MAILPIT_DOMAIN,
+    AuxiliaryServiceId, AuxiliaryServiceState, AuxiliaryServiceStatus, LogCategory, MAILPIT_DOMAIN,
 };
 
 use crate::app::{ActiveTab, PhloxApp};
@@ -25,6 +25,8 @@ pub struct ServicesInputs {
     pub mailpit_smtp: Option<Entity<InputState>>,
     /// Editable HTTP Web UI port input for Mailpit.
     pub mailpit_http: Option<Entity<InputState>>,
+    /// Editable TCP port input for Valkey.
+    pub valkey_port: Option<Entity<InputState>>,
 }
 
 impl Default for ServicesInputs {
@@ -39,6 +41,7 @@ impl ServicesInputs {
         Self {
             mailpit_smtp: None,
             mailpit_http: None,
+            valkey_port: None,
         }
     }
 
@@ -53,6 +56,13 @@ impl ServicesInputs {
     fn http_input(&mut self, window: &mut Window, cx: &mut App) -> Entity<InputState> {
         self.mailpit_http
             .get_or_insert_with(|| cx.new(|cx| InputState::new(window, cx).placeholder("8025")))
+            .clone()
+    }
+
+    /// Ensures the Valkey TCP port input exists and returns a cloned entity handle.
+    fn valkey_port_input(&mut self, window: &mut Window, cx: &mut App) -> Entity<InputState> {
+        self.valkey_port
+            .get_or_insert_with(|| cx.new(|cx| InputState::new(window, cx).placeholder("6379")))
             .clone()
     }
 }
@@ -71,16 +81,24 @@ pub fn render_services_view(
         .status_for(AuxiliaryServiceId::Mailpit)
         .cloned()
         .unwrap_or_else(default_mailpit_status);
+    let valkey = app
+        .services
+        .status_for(AuxiliaryServiceId::Valkey)
+        .cloned()
+        .unwrap_or_else(default_valkey_status);
 
     let sync_inputs = app.services.take_inputs_dirty();
     let smtp_input = app.services_inputs.smtp_input(window, cx);
     let http_input = app.services_inputs.http_input(window, cx);
+    let valkey_port_input = app.services_inputs.valkey_port_input(window, cx);
 
     if sync_inputs {
         let smtp_str = mailpit.primary_port.to_string();
         let http_str = mailpit.secondary_port.unwrap_or(8025).to_string();
+        let valkey_port_str = valkey.primary_port.to_string();
         smtp_input.update(cx, |state, cx| state.set_value(smtp_str, window, cx));
         http_input.update(cx, |state, cx| state.set_value(http_str, window, cx));
+        valkey_port_input.update(cx, |state, cx| state.set_value(valkey_port_str, window, cx));
     }
 
     let feedback = app.services.feedback().cloned();
@@ -103,13 +121,31 @@ pub fn render_services_view(
     if let Some(err) = mailpit
         .last_error
         .clone()
-        .filter(|e| app.services.should_show_service_error(e))
+        .filter(|e| app.services.should_show_service_error(AuxiliaryServiceId::Mailpit, e))
     {
         let dismissed = err.clone();
         content = content.child(
             theme::status_alert("mailpit-last-err", StatusTone::Warning, err).on_close(
                 cx.listener(move |this, _, _, cx| {
-                    this.services.dismiss_service_error(dismissed.clone());
+                    this.services
+                        .dismiss_service_error(AuxiliaryServiceId::Mailpit, dismissed.clone());
+                    cx.notify();
+                }),
+            ),
+        );
+    }
+
+    if let Some(err) = valkey
+        .last_error
+        .clone()
+        .filter(|e| app.services.should_show_service_error(AuxiliaryServiceId::Valkey, e))
+    {
+        let dismissed = err.clone();
+        content = content.child(
+            theme::status_alert("valkey-last-err", StatusTone::Warning, err).on_close(
+                cx.listener(move |this, _, _, cx| {
+                    this.services
+                        .dismiss_service_error(AuxiliaryServiceId::Valkey, dismissed.clone());
                     cx.notify();
                 }),
             ),
@@ -117,6 +153,7 @@ pub fn render_services_view(
     }
 
     content = content.child(render_mailpit_card(&mailpit, smtp_input, http_input, cx));
+    content = content.child(render_valkey_card(&valkey, valkey_port_input, cx));
 
     div()
         .size_full()
@@ -144,6 +181,263 @@ fn default_mailpit_status() -> AuxiliaryServiceStatus {
         memory_bytes: None,
         last_error: None,
     }
+}
+
+/// Builds a stopped default [`AuxiliaryServiceStatus`] snapshot for Valkey.
+fn default_valkey_status() -> AuxiliaryServiceStatus {
+    let cfg = AuxiliaryServiceId::Valkey.default_config();
+
+    AuxiliaryServiceStatus {
+        service_id: AuxiliaryServiceId::Valkey,
+        state: AuxiliaryServiceState::Stopped,
+        version: None,
+        pid: None,
+        primary_port: cfg.valkey_port(),
+        secondary_port: None,
+        web_ui_url: None,
+        https_url: None,
+        expose_https: false,
+        enabled: cfg.enabled,
+        autostart: cfg.autostart,
+        memory_bytes: None,
+        last_error: None,
+    }
+}
+
+/// Returns the status badge label and tone for an auxiliary service snapshot.
+fn service_status_badge(is_installed: bool, is_running: bool) -> (&'static str, StatusTone) {
+    if !is_installed {
+        ("Not Installed", StatusTone::Warning)
+    } else if is_running {
+        ("Running", StatusTone::Success)
+    } else {
+        ("Stopped", StatusTone::Neutral)
+    }
+}
+
+/// Renders the shared title, status badge, and description block for an auxiliary service card.
+fn render_service_card_heading(
+    title: &'static str,
+    description: &'static str,
+    badge_label: &'static str,
+    badge_tone: StatusTone,
+    cx: &App,
+) -> impl IntoElement {
+    let theme = cx.theme();
+    let fg = theme.foreground;
+    let muted = theme.muted_foreground;
+
+    v_flex()
+        .flex_1()
+        .min_w_0()
+        .gap_1()
+        .child(
+            h_flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(div().text_sm().font_semibold().text_color(fg).child(title))
+                .child(theme::status_tag(badge_label, badge_tone)),
+        )
+        .child(div().text_xs().text_color(muted).child(description))
+}
+
+/// Renders the Valkey auxiliary service card with status, controls, and port settings.
+fn render_valkey_card(
+    valkey: &AuxiliaryServiceStatus,
+    port_input: Entity<InputState>,
+    cx: &mut Context<PhloxApp>,
+) -> impl IntoElement {
+    let theme = cx.theme();
+    let muted = theme.muted_foreground;
+    let border_color = theme.border;
+    let card_bg = theme.background;
+    let radius = theme.radius;
+    let is_running = valkey.state == AuxiliaryServiceState::Running;
+    let is_installed = valkey.version.is_some();
+    let (badge_label, badge_tone) = service_status_badge(is_installed, is_running);
+    let version_text = valkey.version.as_deref().unwrap_or("not installed");
+    let conn_addr = format!("127.0.0.1:{}", valkey.primary_port);
+
+    let mut meta_parts = vec![
+        format!("Version: {version_text}"),
+        format!("Endpoint: {conn_addr} (ext-redis compatible)"),
+    ];
+    if let Some(pid) = valkey.pid {
+        meta_parts.push(format!("PID: {pid}"));
+    }
+    if let Some(mem) = valkey.memory_bytes {
+        meta_parts.push(format!("Memory: {}", format_bytes(mem)));
+    }
+
+    let copy_addr = conn_addr.clone();
+    let feedback_addr = conn_addr.clone();
+    let info_row = h_flex()
+        .w_full()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .child(div().text_xs().text_color(muted).child(meta_parts.join("  |  ")))
+        .child(
+            h_flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    Button::new("valkey-copy-endpoint")
+                        .outline()
+                        .small()
+                        .label("Copy Endpoint")
+                        .on_click(cx.listener(move |this, _ev, _window, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(copy_addr.clone()));
+                            this.services.set_feedback(Ok(format!(
+                                "Copied Valkey endpoint {feedback_addr}."
+                            )));
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    Button::new("valkey-view-logs")
+                        .outline()
+                        .small()
+                        .label("Logs")
+                        .on_click(cx.listener(|this, _ev, _window, cx| {
+                            this.active_tab = ActiveTab::Logs;
+                            this.logs.select_source(LogCategory::Service, "valkey");
+                            cx.notify();
+                        })),
+                ),
+        );
+
+    v_flex()
+        .w_full()
+        .p_4()
+        .gap_3()
+        .rounded(radius)
+        .bg(card_bg)
+        .border_1()
+        .border_color(border_color)
+        .child(
+            h_flex()
+                .w_full()
+                .flex_wrap()
+                .items_start()
+                .justify_between()
+                .gap_3()
+                .child(render_service_card_heading(
+                    "Valkey",
+                    "Local Redis-compatible cache, session, and queue service.",
+                    badge_label,
+                    badge_tone,
+                    cx,
+                ))
+                .child(render_valkey_actions(is_installed, is_running, cx)),
+        )
+        .child(info_row)
+        .child(render_valkey_port_controls(valkey, port_input, cx))
+}
+
+/// Renders Install/Start/Stop/Restart buttons for Valkey.
+fn render_valkey_actions(
+    is_installed: bool,
+    is_running: bool,
+    cx: &mut Context<PhloxApp>,
+) -> impl IntoElement {
+    let mut actions = h_flex().flex_wrap().items_center().gap_2();
+
+    if !is_installed {
+        return actions.child(
+            Button::new("valkey-go-runtimes")
+                .primary()
+                .small()
+                .label("Install in Runtimes")
+                .on_click(cx.listener(|this, _ev, _window, cx| {
+                    this.active_tab = ActiveTab::Runtimes;
+                    this.runtimes.mark_dirty();
+                    cx.notify();
+                })),
+        );
+    }
+
+    actions = actions
+        .child(
+            Button::new("valkey-toggle")
+                .when(is_running, |b| b.danger().outline())
+                .when(!is_running, |b| b.primary())
+                .small()
+                .label(if is_running { "Stop" } else { "Start" })
+                .on_click(cx.listener(|this, _ev, _window, cx| {
+                    let client = this.ipc_client();
+                    this.services
+                        .toggle_service(AuxiliaryServiceId::Valkey, client.as_ref());
+                    cx.notify();
+                })),
+        )
+        .child(
+            Button::new("valkey-restart")
+                .outline()
+                .small()
+                .label("Restart")
+                .disabled(!is_running)
+                .on_click(cx.listener(|this, _ev, _window, cx| {
+                    let client = this.ipc_client();
+                    this.services
+                        .restart_service(AuxiliaryServiceId::Valkey, client.as_ref());
+                    cx.notify();
+                })),
+        );
+
+    actions
+}
+
+/// Renders editable port and autostart controls for Valkey.
+fn render_valkey_port_controls(
+    valkey: &AuxiliaryServiceStatus,
+    port_input: Entity<InputState>,
+    cx: &mut Context<PhloxApp>,
+) -> impl IntoElement {
+    let muted = cx.theme().muted_foreground;
+    let port_for_apply = port_input.clone();
+
+    h_flex()
+        .items_center()
+        .gap_2()
+        .flex_wrap()
+        .child(
+            h_flex()
+                .items_center()
+                .gap_1p5()
+                .child(div().text_xs().text_color(muted).child("Port"))
+                .child(div().w(px(88.0)).child(Input::new(&port_input).small())),
+        )
+        .child(
+            Button::new("valkey-apply-port")
+                .outline()
+                .small()
+                .label("Apply Port")
+                .on_click(cx.listener(move |this, _ev, _window, cx| {
+                    let raw = port_for_apply.read(cx).value().to_string();
+                    let client = this.ipc_client();
+                    this.services.apply_valkey_port(&raw, client.as_ref());
+                    cx.notify();
+                })),
+        )
+        .child(
+            Button::new("valkey-autostart")
+                .outline()
+                .small()
+                .label(if valkey.autostart {
+                    "Autostart: On"
+                } else {
+                    "Autostart: Off"
+                })
+                .on_click(cx.listener(|this, _ev, _window, cx| {
+                    let client = this.ipc_client();
+                    this.services
+                        .toggle_autostart(AuxiliaryServiceId::Valkey, client.as_ref());
+                    cx.notify();
+                })),
+        )
 }
 
 /// Renders the Services screen heading and refresh action button.
@@ -200,17 +494,10 @@ fn render_mailpit_card(
     let border_color = theme.border;
     let radius = theme.radius;
     let muted = theme.muted_foreground;
-    let fg = theme.foreground;
 
     let is_running = mailpit.state == AuxiliaryServiceState::Running;
     let is_installed = mailpit.version.is_some();
-    let (badge_label, badge_tone) = if is_running {
-        ("Running", StatusTone::Success)
-    } else if is_installed {
-        ("Stopped", StatusTone::Neutral)
-    } else {
-        ("Not Installed", StatusTone::Warning)
-    };
+    let (badge_label, badge_tone) = service_status_badge(is_installed, is_running);
 
     let version_text = mailpit
         .version
@@ -246,32 +533,13 @@ fn render_mailpit_card(
                 .items_start()
                 .justify_between()
                 .gap_3()
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap_1()
-                        .child(
-                            h_flex()
-                                .flex_wrap()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .font_semibold()
-                                        .text_color(fg)
-                                        .child("Mailpit"),
-                                )
-                                .child(theme::status_tag(badge_label, badge_tone)),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(muted)
-                                .child("Local SMTP catcher and email inspection Web UI. Automatically wires PHP mail() when running."),
-                        ),
-                )
+                .child(render_service_card_heading(
+                    "Mailpit",
+                    "Local SMTP catcher and email inspection Web UI. Automatically wires PHP mail() when running.",
+                    badge_label,
+                    badge_tone,
+                    cx,
+                ))
                 .child(render_mailpit_actions(is_installed, is_running, &web_ui_url, cx)),
         )
         .child(

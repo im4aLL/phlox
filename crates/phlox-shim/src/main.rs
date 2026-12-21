@@ -45,7 +45,7 @@ fn parse_dispatch_mode(
         if let Some(tool_name) = first.strip_prefix(PHLOX_SHIM_TOOL_FLAG_PREFIX) {
             let tool = ShimTool::from_name(tool_name).ok_or_else(|| {
                 format!(
-                    "unsupported shim tool `{tool_name}` (expected php, composer, mysql, or psql)"
+                    "unsupported shim tool `{tool_name}` (expected php, composer, mysql, psql, valkey-cli, or redis-cli)"
                 )
             })?;
 
@@ -67,7 +67,7 @@ fn parse_dispatch_mode(
         let env_str = raw_env.to_string_lossy();
         let tool = ShimTool::from_name(&env_str).ok_or_else(|| {
             format!(
-                "unsupported {PHLOX_SHIM_TOOL_ENV} value `{env_str}` (expected php, composer, mysql, or psql)"
+                "unsupported {PHLOX_SHIM_TOOL_ENV} value `{env_str}` (expected php, composer, mysql, psql, valkey-cli, or redis-cli)"
             )
         })?;
 
@@ -95,7 +95,7 @@ fn print_usage() {
 
     println!("phlox-shim {}", env!("CARGO_PKG_VERSION"));
     println!("Phlox home directory: {phlox_dir}");
-    println!("Supported multi-call symlinks: php, composer, mysql, psql");
+    println!("Supported multi-call symlinks: php, composer, mysql, psql, valkey-cli, redis-cli");
     println!("Testing overrides: --phlox-shim-tool=<tool> or {PHLOX_SHIM_TOOL_ENV}=<tool>");
 }
 
