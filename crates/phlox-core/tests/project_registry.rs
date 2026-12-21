@@ -1264,7 +1264,7 @@ fn migrates_v2_database_to_v3_with_groups_and_ordering_columns() {
     let version: u32 = conn
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .expect("read user_version");
-    assert_eq!(version, 4);
+    assert_eq!(version, 5);
 }
 
 #[test]

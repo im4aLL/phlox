@@ -102,6 +102,8 @@ pub struct CaddyRouteConfig {
     pub domain: String,
     /// Site protocol (`"http"` or `"https"`).
     pub protocol: String,
+    /// Optional explicit upstream `host:port` override (defaults to Apache `httpd` when `None`).
+    pub upstream: Option<String>,
 }
 
 /// Input parameters for building Caddy's full JSON configuration for `/load`.
@@ -201,6 +203,74 @@ pub fn ensure_php_ini_at(path: &Path, php_version: &str) -> Result<PathBuf, Core
             source,
         }),
     }
+}
+
+/// Updates or removes the managed `sendmail_path` directive inside a shared `php.ini` file.
+///
+/// Creates the default `php.ini` first if missing, preserves all other user edits, and replaces
+/// only the `sendmail_path` line immediately following `; phlox-managed-sendmail`.
+///
+/// # Errors
+///
+/// Returns [`CoreError`] if reading or writing `php.ini` fails.
+pub fn sync_php_ini_sendmail(
+    phlox_dir: &Path,
+    php_version: &str,
+    sendmail_path: Option<&str>,
+) -> Result<PathBuf, CoreError> {
+    let path = ensure_php_ini(phlox_dir, php_version)?;
+    let content = std::fs::read_to_string(&path).map_err(|source| CoreError::ReadFile {
+        path: path.clone(),
+        source,
+    })?;
+
+    let updated = apply_sendmail_path_to_ini(&content, sendmail_path);
+
+    if updated != content {
+        std::fs::write(&path, updated).map_err(|source| CoreError::WriteFile {
+            path: path.clone(),
+            source,
+        })?;
+    }
+
+    Ok(path)
+}
+
+/// Applies or removes the managed `sendmail_path` directive in an in-memory `php.ini` string.
+pub fn apply_sendmail_path_to_ini(content: &str, sendmail_path: Option<&str>) -> String {
+    const MARKER: &str = "; phlox-managed-sendmail";
+
+    let mut lines: Vec<String> = Vec::new();
+    let mut skip_next_sendmail = false;
+
+    for line in content.lines() {
+        let trimmed = line.trim();
+
+        if trimmed == MARKER {
+            skip_next_sendmail = true;
+            continue;
+        }
+
+        if skip_next_sendmail {
+            skip_next_sendmail = false;
+            if trimmed.starts_with("sendmail_path") {
+                continue;
+            }
+        }
+
+        lines.push(line.to_string());
+    }
+
+    if let Some(cmd) = sendmail_path.map(str::trim).filter(|c| !c.is_empty()) {
+        let escaped = cmd.replace('\\', "\\\\").replace('"', "\\\"");
+        lines.push(MARKER.to_string());
+        lines.push(format!("sendmail_path = \"{escaped}\""));
+    }
+
+    let mut out = lines.join("\n");
+    out.push('\n');
+
+    out
 }
 
 /// Renders a foreground `php-fpm` configuration file for one shared PHP version master.
@@ -367,7 +437,8 @@ pub fn build_caddy_config(config: &CaddyConfig) -> Value {
     let mut https_domains = Vec::new();
 
     for route in &config.routes {
-        let proxy_route = build_caddy_proxy_route(&route.domain, &config.apache_upstream);
+        let upstream = route.upstream.as_deref().unwrap_or(&config.apache_upstream);
+        let proxy_route = build_caddy_proxy_route(&route.domain, upstream);
 
         if route.protocol.eq_ignore_ascii_case("https") {
             https_routes.push(proxy_route);
@@ -731,10 +802,12 @@ mod tests {
                 CaddyRouteConfig {
                     domain: "app.test".to_string(),
                     protocol: "http".to_string(),
+                    upstream: None,
                 },
                 CaddyRouteConfig {
                     domain: "secure.test".to_string(),
                     protocol: "https".to_string(),
+                    upstream: None,
                 },
             ],
             redirect_http_to_https: true,
@@ -808,6 +881,7 @@ mod tests {
             routes: vec![CaddyRouteConfig {
                 domain: "secure.test".to_string(),
                 protocol: "https".to_string(),
+                upstream: None,
             }],
             redirect_http_to_https: true,
             storage_dir: None,
@@ -828,6 +902,7 @@ mod tests {
             routes: vec![CaddyRouteConfig {
                 domain: "secure.test".to_string(),
                 protocol: "https".to_string(),
+                upstream: None,
             }],
             redirect_http_to_https: false,
             storage_dir: None,
@@ -955,6 +1030,7 @@ mod tests {
             routes: vec![CaddyRouteConfig {
                 domain: "client-co.test".to_string(),
                 protocol: "https".to_string(),
+                upstream: None,
             }],
             redirect_http_to_https: true,
             storage_dir: Some(PathBuf::from("/Users/Jane Doe/.phlox/caddy \"data\"")),

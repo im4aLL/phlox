@@ -7,6 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{params, Connection, OptionalExtension, Row};
 
+use crate::auxiliary::{AuxiliaryServiceConfig, AuxiliaryServiceId};
 use crate::catalog::{current_target, RuntimeCatalog};
 use crate::paths::{ensure_parent_dir, resolve_db_path};
 use crate::project::{
@@ -18,16 +19,16 @@ use crate::project::{
 };
 
 /// Current SQLite schema version stored in `PRAGMA user_version`.
-const SCHEMA_VERSION: u32 = 4;
+const SCHEMA_VERSION: u32 = 5;
 
 /// Busy timeout applied to SQLite connections so GUI, daemon, and CLI shims coexist safely.
 const SQLITE_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Well-known host and Phlox service ports that auto-allocated fallback database ports avoid.
-const RESERVED_DB_PORTS: &[u16] = &[80, 443, 2019, 3306, 5432, 18080, 33060, 53535];
+const RESERVED_DB_PORTS: &[u16] = &[80, 443, 1025, 2019, 3306, 5432, 8025, 18080, 33060, 53535];
 
-/// Core Phlox web/DNS infrastructure ports that even user-selected database ports must avoid.
-const RESERVED_INFRA_PORTS: &[u16] = &[80, 443, 2019, 18080, 53535];
+/// Core Phlox web/DNS/auxiliary infrastructure ports that even user-selected database ports must avoid.
+const RESERVED_INFRA_PORTS: &[u16] = &[80, 443, 1025, 2019, 8025, 18080, 53535];
 
 /// Maximum attempts when requesting a free non-reserved loopback port from the OS.
 const EPHEMERAL_PORT_MAX_ATTEMPTS: usize = 64;
@@ -1177,6 +1178,108 @@ impl ProjectRegistry {
         }
     }
 
+    /// Fetches the persisted configuration for a global auxiliary service, falling back to its defaults.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RegistryError::Sqlite`] if querying SQLite fails.
+    pub fn get_auxiliary_service_config(
+        &self,
+        service_id: AuxiliaryServiceId,
+    ) -> Result<AuxiliaryServiceConfig, RegistryError> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT service_id, enabled, autostart, primary_port, secondary_port, expose_https
+                 FROM auxiliary_services
+                 WHERE service_id = ?1",
+                params![service_id.as_str()],
+                map_auxiliary_service_row,
+            )
+            .optional()?;
+
+        Ok(row.unwrap_or_else(|| service_id.default_config()))
+    }
+
+    /// Lists configurations for all supported global auxiliary services in display order.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RegistryError::Sqlite`] if querying SQLite fails.
+    pub fn list_auxiliary_service_configs(
+        &self,
+    ) -> Result<Vec<AuxiliaryServiceConfig>, RegistryError> {
+        let mut configs = Vec::with_capacity(AuxiliaryServiceId::ALL.len());
+
+        for service_id in AuxiliaryServiceId::ALL {
+            configs.push(self.get_auxiliary_service_config(service_id)?);
+        }
+
+        Ok(configs)
+    }
+
+    /// Persists the configuration for a global auxiliary service in SQLite.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RegistryError::Sqlite`] if updating SQLite fails or ports are invalid.
+    pub fn upsert_auxiliary_service_config(
+        &self,
+        config: &AuxiliaryServiceConfig,
+    ) -> Result<AuxiliaryServiceConfig, RegistryError> {
+        if config.primary_port == 0 {
+            return Err(RegistryError::PortAllocationFailed {
+                engine: config.service_id.as_str().to_string(),
+                version: "service".to_string(),
+                reason: "primary port must be between 1 and 65535".to_string(),
+            });
+        }
+
+        if let Some(secondary) = config.secondary_port {
+            if secondary == 0 {
+                return Err(RegistryError::PortAllocationFailed {
+                    engine: config.service_id.as_str().to_string(),
+                    version: "service".to_string(),
+                    reason: "secondary port must be between 1 and 65535".to_string(),
+                });
+            }
+
+            if secondary == config.primary_port {
+                return Err(RegistryError::PortAllocationFailed {
+                    engine: config.service_id.as_str().to_string(),
+                    version: "service".to_string(),
+                    reason: "secondary port must differ from primary port".to_string(),
+                });
+            }
+        }
+
+        let now = current_unix_timestamp();
+
+        self.conn.execute(
+            "INSERT INTO auxiliary_services (
+                service_id, enabled, autostart, primary_port, secondary_port, expose_https, created_at, updated_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)
+            ON CONFLICT(service_id) DO UPDATE SET
+                enabled = excluded.enabled,
+                autostart = excluded.autostart,
+                primary_port = excluded.primary_port,
+                secondary_port = excluded.secondary_port,
+                expose_https = excluded.expose_https,
+                updated_at = excluded.updated_at",
+            params![
+                config.service_id.as_str(),
+                i64::from(config.enabled),
+                i64::from(config.autostart),
+                i64::from(config.primary_port),
+                config.secondary_port.map(i64::from),
+                i64::from(config.expose_https),
+                now,
+            ],
+        )?;
+
+        Ok(config.clone())
+    }
+
     /// Generates a unique slug and corresponding non-reserved default `.test` domain for a new project.
     fn allocate_unique_slug_and_domain(
         &self,
@@ -1262,6 +1365,17 @@ fn initialize_schema(conn: &Connection) -> Result<(), RegistryError> {
             created_at INTEGER NOT NULL,
             updated_at INTEGER NOT NULL,
             PRIMARY KEY (engine, version)
+        );
+
+        CREATE TABLE IF NOT EXISTS auxiliary_services (
+            service_id TEXT PRIMARY KEY,
+            enabled INTEGER NOT NULL DEFAULT 0,
+            autostart INTEGER NOT NULL DEFAULT 0,
+            primary_port INTEGER NOT NULL CHECK (primary_port > 0 AND primary_port <= 65535),
+            secondary_port INTEGER CHECK (secondary_port IS NULL OR (secondary_port > 0 AND secondary_port <= 65535)),
+            expose_https INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
         );",
     )?;
 
@@ -1453,4 +1567,30 @@ fn current_unix_timestamp() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs() as i64)
         .unwrap_or(0)
+}
+
+/// Maps a row from `auxiliary_services` into an [`AuxiliaryServiceConfig`].
+fn map_auxiliary_service_row(row: &Row<'_>) -> rusqlite::Result<AuxiliaryServiceConfig> {
+    let raw_id: String = row.get(0)?;
+    let service_id = AuxiliaryServiceId::parse(&raw_id).ok_or_else(|| {
+        rusqlite::Error::FromSqlConversionFailure(
+            0,
+            rusqlite::types::Type::Text,
+            format!("unknown auxiliary service id: {raw_id}").into(),
+        )
+    })?;
+    let enabled = row.get::<_, i64>(1)? != 0;
+    let autostart = row.get::<_, i64>(2)? != 0;
+    let primary_port = row.get::<_, i64>(3)? as u16;
+    let secondary_port = row.get::<_, Option<i64>>(4)?.map(|p| p as u16);
+    let expose_https = row.get::<_, i64>(5)? != 0;
+
+    Ok(AuxiliaryServiceConfig {
+        service_id,
+        enabled,
+        autostart,
+        primary_port,
+        secondary_port,
+        expose_https,
+    })
 }

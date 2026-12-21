@@ -723,6 +723,39 @@
           "entrypoint": "index.php"
         }
       }
+    },
+    "mailpit": {
+      "source": "axllent/mailpit GitHub Releases",
+      "releases_api_url": "https://api.github.com/repos/axllent/mailpit/releases/latest",
+      "checksum_policy": "upstream_sha256",
+      "archive_format": "tar.gz",
+      "strip_components": 0,
+      "versions": {
+        "1.35.1": {
+          "targets": {
+            "linux-x86_64": {
+              "url": "https://github.com/axllent/mailpit/releases/download/v1.35.1/mailpit-linux-amd64.tar.gz",
+              "sha256": "f4c0d62fcb32faa9747037990dc7667a255224055c9ed482511448fd85e94e20",
+              "binary": "mailpit"
+            },
+            "linux-aarch64": {
+              "url": "https://github.com/axllent/mailpit/releases/download/v1.35.1/mailpit-linux-arm64.tar.gz",
+              "sha256": "50d1fbf5d9bb63c0eb283ec6061ae3bbe22ad37ec18115687303355514730874",
+              "binary": "mailpit"
+            },
+            "macos-x86_64": {
+              "url": "https://github.com/axllent/mailpit/releases/download/v1.35.1/mailpit-darwin-amd64.tar.gz",
+              "sha256": "53ef44158d9219f17f6373f7f5abee0febe65f1affecff3808b2390e7932484b",
+              "binary": "mailpit"
+            },
+            "macos-aarch64": {
+              "url": "https://github.com/axllent/mailpit/releases/download/v1.35.1/mailpit-darwin-arm64.tar.gz",
+              "sha256": "b4a10f859ceaef30f19aa320571a4ea0c885d127e67dcede2bb4da66dd15443a",
+              "binary": "mailpit"
+            }
+          }
+        }
+      }
     }
   }
 }

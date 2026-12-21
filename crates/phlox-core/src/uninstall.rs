@@ -263,10 +263,10 @@ impl UninstallPlan {
                 step_number: 1,
                 title: "Stop running services".to_string(),
                 summary: if socket_detected {
-                    "Send clean shutdown to phloxd and stop all child services (Caddy, httpd, php-fpm, databases, DNS)."
+                    "Send clean shutdown to phloxd and stop all child services (Caddy, httpd, php-fpm, databases, Mailpit and other auxiliary services, DNS)."
                         .to_string()
                 } else {
-                    "Ensure phloxd and all managed child processes are stopped.".to_string()
+                    "Ensure phloxd and all managed child processes (including Mailpit and other auxiliary services) are stopped.".to_string()
                 },
                 detected: socket_detected,
                 requires_elevation: false,

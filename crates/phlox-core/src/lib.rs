@@ -1,6 +1,7 @@
 //! Shared core library for Phlox binaries (`phlox`, `phloxd`, `phlox-shim`).
 
 pub mod archive;
+pub mod auxiliary;
 pub mod ca_trust;
 pub mod catalog;
 pub mod config;
@@ -25,6 +26,10 @@ pub mod ui_state;
 pub mod uninstall;
 
 pub use archive::{extract_archive, ArchiveError};
+pub use auxiliary::{
+    AuxiliaryServiceConfig, AuxiliaryServiceId, AuxiliaryServiceState, AuxiliaryServiceStatus,
+    DEFAULT_MAILPIT_HTTP_PORT, DEFAULT_MAILPIT_SMTP_PORT, MAILPIT_DOMAIN,
+};
 pub use ca_trust::{
     apply_ca_trust_plan_to_root, build_ca_trust_plan, build_elevated_ca_trust_command,
     check_ca_trust_status, discover_firefox_profiles, execute_ca_trust_plan, has_valid_ca_cert,
@@ -41,9 +46,10 @@ pub use catalog::{
     RuntimeDownloadPlan, RuntimeKind,
 };
 pub use config::{
-    build_caddy_bootstrap_config, build_caddy_bootstrap_config_with_storage, build_caddy_config,
-    ensure_php_ini, ensure_php_ini_at, project_url, render_default_php_ini, render_httpd_conf,
-    render_php_fpm_conf, ApacheHttpdConfig, ApacheVhostConfig, CaddyConfig, CaddyRouteConfig,
+    apply_sendmail_path_to_ini, build_caddy_bootstrap_config,
+    build_caddy_bootstrap_config_with_storage, build_caddy_config, ensure_php_ini,
+    ensure_php_ini_at, project_url, render_default_php_ini, render_httpd_conf, render_php_fpm_conf,
+    sync_php_ini_sendmail, ApacheHttpdConfig, ApacheVhostConfig, CaddyConfig, CaddyRouteConfig,
     PhpFpmConfig, DEFAULT_APACHE_PORT, DEFAULT_CADDY_ADMIN_ADDR, DEFAULT_HTTPS_PORT,
     DEFAULT_HTTP_PORT,
 };
@@ -91,7 +97,7 @@ pub use paths::{
     composer_phar_path_from_phlox_dir, composer_version_phar_path, config_dir_from_phlox_dir,
     data_dir_from_phlox_dir, db_data_dir, db_pid_path, db_service_log_path, db_socket_path,
     default_bin_dir, default_db_path, default_phlox_dir, default_runtimes_dir, default_socket_path,
-    ensure_parent_dir, httpd_log_path, httpd_pid_path, logs_dir_from_phlox_dir,
+    ensure_parent_dir, httpd_log_path, httpd_pid_path, logs_dir_from_phlox_dir, mailpit_log_path,
     onboarding_state_path, phloxd_log_path, php_fpm_log_path, php_fpm_pid_path,
     php_fpm_socket_path, php_ini_path, php_ini_path_from_phlox_dir, phpmyadmin_config_path,
     phpmyadmin_temp_dir, postgres_data_dir, postgres_socket_dir, postgres_socket_file,
@@ -104,7 +110,9 @@ pub use paths::{
     PHP_INI_FILE_NAME, PROJECT_LOGS_DIR_NAME, SERVICE_LOGS_DIR_NAME, TMP_DIR_NAME,
     UI_STATE_FILE_NAME,
 };
-pub use ports::{check_caddy_ports, probe_port_conflict, PortCheckOptions, PortConflict};
+pub use ports::{
+    check_caddy_ports, check_mailpit_ports, probe_port_conflict, PortCheckOptions, PortConflict,
+};
 pub use process_memory::{current_process_rss_bytes, ProcessMemorySnapshot};
 pub use project::{
     default_domain_for_slug, default_project_name, derive_db_name, detect_public_subfolder,
@@ -124,7 +132,7 @@ pub use setup::{
     apply_setup_plan_to_root, build_elevated_command, build_setup_plan, check_setup_status,
     execute_privileged_plan, is_wildcard_dns_configured, parse_dns_addr,
     render_macos_resolver_config, render_network_manager_dnsmasq_config,
-    render_systemd_resolved_config, CommandRunner, LinuxDnsBackend, PrivilegedCommand, SetupConfig,
+    render_systemd_resolved_config, shell_quote, CommandRunner, LinuxDnsBackend, PrivilegedCommand, SetupConfig,
     SetupError, SetupFileSpec, SetupPlan, SetupPlatform, SetupStatus, SystemCommandRunner,
     DEFAULT_DNS_ADDR, DEFAULT_DNS_HOST, DEFAULT_DNS_PORT, LINUX_NETWORK_MANAGER_DNSMASQ_REL_PATH,
     LINUX_SYSTEMD_RESOLVED_REL_PATH, MACOS_RESOLVER_REL_PATH,

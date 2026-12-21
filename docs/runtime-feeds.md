@@ -18,6 +18,7 @@ All URLs, checksums, archive layouts, and execution checks were verified live on
 | Composer | `getcomposer.org` | Platform-independent (`2.11.3`, `2.2.34`, `1.10.28`) | Platform-independent (`2.11.3`, `2.2.34`, `1.10.28`) | Platform-independent (`2.11.3`, `2.2.34`, `1.10.28`) | Platform-independent (`2.11.3`, `2.2.34`, `1.10.28`) | `.sha256sum` sidecar |
 | phpMyAdmin | `files.phpmyadmin.net` | Platform-independent (`5.2.3`) | Platform-independent (`5.2.3`) | Platform-independent (`5.2.3`) | Platform-independent (`5.2.3`) | `.sha256` sidecar |
 | Adminer | `vrana/adminer` GitHub Releases | Platform-independent (`6.3.2`) | Platform-independent (`6.3.2`) | Platform-independent (`6.3.2`) | Platform-independent (`6.3.2`) | GitHub SHA-256 |
+| Mailpit | `axllent/mailpit` GitHub Releases | Yes (`1.35.1`) | Yes (`1.35.1`) | Yes (`1.35.1`) | Yes (`1.35.1`) | GitHub SHA-256 |
 
 ---
 
@@ -135,6 +136,18 @@ All URLs, checksums, archive layouts, and execution checks were verified live on
 - **URL:** `https://github.com/vrana/adminer/releases/download/v6.3.2/adminer-6.3.2.php`
 - **Checksum Strategy:** GitHub Releases API `digest` (SHA-256) pinned in `feeds/catalog.json`.
 - **Layout:** Single standalone PHP file (`adminer-6.3.2.php`, installed as `index.php` in the `adminer.test` document root). Supports MySQL, MariaDB, PostgreSQL, and SQLite out of the box.
+
+## 9. Mailpit
+
+- **Discovery API:** `https://api.github.com/repos/axllent/mailpit/releases/latest`
+- **Verified Version:** `1.35.1`
+- **URL Pattern:**
+  - `linux-x86_64`: `https://github.com/axllent/mailpit/releases/download/v<version>/mailpit-linux-amd64.tar.gz`
+  - `linux-aarch64`: `https://github.com/axllent/mailpit/releases/download/v<version>/mailpit-linux-arm64.tar.gz`
+  - `macos-x86_64`: `https://github.com/axllent/mailpit/releases/download/v<version>/mailpit-darwin-amd64.tar.gz`
+  - `macos-aarch64`: `https://github.com/axllent/mailpit/releases/download/v<version>/mailpit-darwin-arm64.tar.gz`
+- **Archive Layout:** Flat `.tar.gz` (`strip_components: 0`) containing the static `mailpit` executable binary.
+- **Checksum Strategy:** GitHub Releases API `digest` (SHA-256) pinned in `feeds/catalog.json`.
 
 ---
 

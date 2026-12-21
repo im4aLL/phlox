@@ -223,7 +223,9 @@ impl DaemonServer {
 
         let socket_guard = SocketGuard::new(socket_path.clone());
         let dns = Mutex::new(ManagedDns::start(&config.dns_addr, &phlox_dir));
-        let supervisor = Mutex::new(ProcessSupervisor::new(config));
+        let mut raw_supervisor = ProcessSupervisor::new(config);
+        raw_supervisor.autostart_auxiliary_services();
+        let supervisor = Mutex::new(raw_supervisor);
 
         Ok(Self {
             listener,
@@ -370,13 +372,15 @@ impl DaemonServer {
             },
             IpcRequest::Status => {
                 let daemon_pid = std::process::id();
-                let (port_conflicts, memory_bytes) = match self.supervisor.lock() {
-                    Ok(mut supervisor) => (
-                        supervisor.detect_port_conflicts(),
-                        supervisor.total_stack_memory_bytes(daemon_pid),
-                    ),
-                    Err(_) => (Vec::new(), None),
-                };
+                let (port_conflicts, memory_bytes, auxiliary_services) =
+                    match self.supervisor.lock() {
+                        Ok(mut supervisor) => (
+                            supervisor.detect_port_conflicts(),
+                            supervisor.total_stack_memory_bytes(daemon_pid),
+                            supervisor.list_auxiliary_service_states(),
+                        ),
+                        Err(_) => (Vec::new(), None, Vec::new()),
+                    };
 
                 IpcResponse::Status(DaemonStatus {
                     pid: daemon_pid,
@@ -387,6 +391,7 @@ impl DaemonServer {
                     port_conflicts,
                     startup_recovery: self.startup_recovery.clone(),
                     memory_bytes,
+                    auxiliary_services,
                 })
             }
             IpcRequest::StartProject { project_id } => {
@@ -442,6 +447,37 @@ impl DaemonServer {
                     },
                 }
             }),
+            IpcRequest::StartAuxiliaryService { service } => self.with_supervisor(|supervisor| {
+                match supervisor.start_auxiliary_service(service) {
+                    Ok(status) => IpcResponse::AuxiliaryServiceState(status),
+                    Err(err) => IpcResponse::Error {
+                        message: err.to_string(),
+                    },
+                }
+            }),
+            IpcRequest::StopAuxiliaryService { service } => self.with_supervisor(|supervisor| {
+                match supervisor.stop_auxiliary_service(service) {
+                    Ok(status) => IpcResponse::AuxiliaryServiceState(status),
+                    Err(err) => IpcResponse::Error {
+                        message: err.to_string(),
+                    },
+                }
+            }),
+            IpcRequest::RestartAuxiliaryService { service } => {
+                self.with_supervisor(|supervisor| {
+                    match supervisor.restart_auxiliary_service(service) {
+                        Ok(status) => IpcResponse::AuxiliaryServiceState(status),
+                        Err(err) => IpcResponse::Error {
+                            message: err.to_string(),
+                        },
+                    }
+                })
+            }
+            IpcRequest::ListAuxiliaryServiceStates => {
+                self.with_supervisor(|supervisor| IpcResponse::AuxiliaryServiceStates {
+                    services: supervisor.list_auxiliary_service_states(),
+                })
+            }
             IpcRequest::RestartDbInstance { engine, version } => {
                 self.with_supervisor(|supervisor| {
                     match supervisor.restart_db_instance(&engine, &version) {

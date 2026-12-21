@@ -15,19 +15,20 @@ use phlox_core::{
     discover_installed_php_fpm_versions, ensure_php_ini, httpd_log_path, httpd_pid_path,
     php_fpm_log_path, php_fpm_pid_path, php_fpm_socket_path, phpmyadmin_temp_dir,
     project_error_log_path, project_url, render_httpd_conf, render_php_fpm_conf, rotate_all_logs,
-    runtime_install_dir, select_compatible_php_version, write_adminer_wrapper,
-    write_phpmyadmin_config, ApacheHttpdConfig, ApacheVhostConfig, CaddyConfig, CaddyRouteConfig,
-    CoreError, DbEngine, DbInstanceRestartStatus, DbWebUiStatus, DbWebUiTarget, DbWebUiTool,
-    DropDatabaseStatus,
-    LogRotationPolicy, PhpFpmConfig, PhpReloadStatus, PhpSelection, PortCheckOptions, PortConflict,
-    ProcessMemorySnapshot, Project, ProjectPathHealth, ProjectRegistry, ProjectRunState,
-    ProjectRuntimeState, RegistryError, RunningDbInstance, RuntimeCatalog, RuntimeKind,
-    PROTOCOL_HTTP,
+    runtime_install_dir, select_compatible_php_version, sync_php_ini_sendmail,
+    write_adminer_wrapper, write_phpmyadmin_config, ApacheHttpdConfig, ApacheVhostConfig,
+    AuxiliaryServiceId, AuxiliaryServiceState, AuxiliaryServiceStatus, CaddyConfig,
+    CaddyRouteConfig, CoreError, DbEngine, DbInstanceRestartStatus, DbWebUiStatus, DbWebUiTarget,
+    DbWebUiTool, DropDatabaseStatus, LogRotationPolicy, PhpFpmConfig, PhpReloadStatus,
+    PhpSelection, PortCheckOptions, PortConflict, ProcessMemorySnapshot, Project,
+    ProjectPathHealth, ProjectRegistry, ProjectRunState, ProjectRuntimeState, RegistryError,
+    RunningDbInstance, RuntimeCatalog, RuntimeKind, MAILPIT_DOMAIN, PROTOCOL_HTTP, PROTOCOL_HTTPS,
 };
 use thiserror::Error;
 
 use crate::caddy_client::{CaddyAdminClient, CaddyApiError};
 use crate::config::DaemonConfig;
+use crate::mailpit::{discover_installed_mailpit, MailpitSupervisor};
 use crate::mysql::{project_mysql_socket_path, MysqlSupervisor};
 use crate::postgres::PostgresSupervisor;
 use crate::process::{
@@ -189,6 +190,9 @@ pub struct ProcessSupervisor {
     php_fpm_masters: BTreeMap<String, ManagedProcess>,
     mysql: MysqlSupervisor,
     postgres: PostgresSupervisor,
+    mailpit: MailpitSupervisor,
+    mailpit_https_synced: bool,
+    mailpit_caddy_error: Option<String>,
     httpd: Option<ManagedProcess>,
     caddy: Option<ManagedProcess>,
     caddy_listening_http: bool,
@@ -208,6 +212,9 @@ impl ProcessSupervisor {
             php_fpm_masters: BTreeMap::new(),
             mysql: MysqlSupervisor::new(),
             postgres: PostgresSupervisor::new(),
+            mailpit: MailpitSupervisor::new(),
+            mailpit_https_synced: false,
+            mailpit_caddy_error: None,
             httpd: None,
             caddy: None,
             caddy_listening_http: false,
@@ -309,6 +316,9 @@ impl ProcessSupervisor {
             if let Some(pid) = self.db_pid(instance.engine, &instance.version) {
                 root_pids.push(pid);
             }
+        }
+        if let Some(pid) = self.mailpit.pid() {
+            root_pids.push(pid);
         }
 
         snapshot.combined_tree_rss_bytes(&root_pids)
@@ -445,7 +455,7 @@ impl ProcessSupervisor {
         };
 
         if !self.has_active_sites() {
-            self.shutdown_all();
+            self.prune_unused_services();
         } else {
             self.sync_caddy()?;
             self.sync_httpd()?;
@@ -810,6 +820,230 @@ impl ProcessSupervisor {
         })
     }
 
+    /// Starts any global auxiliary services configured for `autostart` in SQLite.
+    pub fn autostart_auxiliary_services(&mut self) {
+        let Ok(registry) = ProjectRegistry::open(&self.config.db_path) else {
+            return;
+        };
+
+        for service_id in AuxiliaryServiceId::ALL {
+            let Ok(cfg) = registry.get_auxiliary_service_config(service_id) else {
+                continue;
+            };
+
+            if cfg.autostart {
+                if let Err(err) = self.start_auxiliary_service(service_id) {
+                    append_daemon_log(
+                        &self.config.phlox_dir,
+                        &format!("autostart failed for {}: {err}", service_id.display_name()),
+                    );
+                }
+            }
+        }
+    }
+
+    /// Starts a global auxiliary service (independently of active projects) using persisted config.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SupervisorError`] if reading config, checking ports, or spawning the service fails.
+    pub fn start_auxiliary_service(
+        &mut self,
+        service: AuxiliaryServiceId,
+    ) -> Result<AuxiliaryServiceStatus, SupervisorError> {
+        let registry = ProjectRegistry::open(&self.config.db_path)?;
+        let mut cfg = registry.get_auxiliary_service_config(service)?;
+
+        match service {
+            AuxiliaryServiceId::Mailpit => {
+                self.mailpit.start(&self.config, &cfg)?;
+                cfg.enabled = true;
+                let _ = registry.upsert_auxiliary_service_config(&cfg);
+                self.sync_mailpit_php_ini();
+                if let Err(err) = self.sync_caddy() {
+                    let msg = format!("Mailpit started, but Caddy HTTPS sync failed: {err}");
+                    self.mailpit_https_synced = false;
+                    self.mailpit_caddy_error = Some(msg.clone());
+                    append_daemon_log(&self.config.phlox_dir, &msg);
+                } else {
+                    self.mailpit_https_synced = self.mailpit.is_https_exposed();
+                    self.mailpit_caddy_error = None;
+                }
+            }
+        }
+
+        Ok(self.build_auxiliary_service_status(service))
+    }
+
+    /// Stops a running global auxiliary service and clears its managed PHP `sendmail_path` wiring.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SupervisorError`] if updating persisted config or Caddy routes fails.
+    pub fn stop_auxiliary_service(
+        &mut self,
+        service: AuxiliaryServiceId,
+    ) -> Result<AuxiliaryServiceStatus, SupervisorError> {
+        let registry = ProjectRegistry::open(&self.config.db_path)?;
+        let mut cfg = registry.get_auxiliary_service_config(service)?;
+
+        match service {
+            AuxiliaryServiceId::Mailpit => {
+                self.mailpit.stop();
+                self.mailpit_https_synced = false;
+                self.mailpit_caddy_error = None;
+                cfg.enabled = false;
+                let _ = registry.upsert_auxiliary_service_config(&cfg);
+                self.sync_mailpit_php_ini();
+                let _ = self.sync_caddy();
+            }
+        }
+
+        Ok(self.build_auxiliary_service_status(service))
+    }
+
+    /// Restarts a global auxiliary service using its latest persisted SQLite configuration.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SupervisorError`] if reading config, checking ports, or spawning the service fails.
+    pub fn restart_auxiliary_service(
+        &mut self,
+        service: AuxiliaryServiceId,
+    ) -> Result<AuxiliaryServiceStatus, SupervisorError> {
+        match service {
+            AuxiliaryServiceId::Mailpit => {
+                self.mailpit.stop();
+                self.mailpit_https_synced = false;
+                self.mailpit_caddy_error = None;
+            }
+        }
+
+        if let Err(err) = self.start_auxiliary_service(service) {
+            if service == AuxiliaryServiceId::Mailpit {
+                if let Ok(registry) = ProjectRegistry::open(&self.config.db_path) {
+                    if let Ok(mut cfg) = registry.get_auxiliary_service_config(service) {
+                        cfg.enabled = false;
+                        let _ = registry.upsert_auxiliary_service_config(&cfg);
+                    }
+                }
+                self.sync_mailpit_php_ini();
+                let _ = self.sync_caddy();
+            }
+            return Err(err);
+        }
+
+        Ok(self.build_auxiliary_service_status(service))
+    }
+
+    /// Lists live runtime status snapshots for all global auxiliary services.
+    pub fn list_auxiliary_service_states(&mut self) -> Vec<AuxiliaryServiceStatus> {
+        self.reap_exited_children();
+
+        AuxiliaryServiceId::ALL
+            .iter()
+            .copied()
+            .map(|service_id| self.build_auxiliary_service_status(service_id))
+            .collect()
+    }
+
+    /// Builds a single [`AuxiliaryServiceStatus`] snapshot from persisted config and live state.
+    fn build_auxiliary_service_status(
+        &mut self,
+        service_id: AuxiliaryServiceId,
+    ) -> AuxiliaryServiceStatus {
+        let cfg = ProjectRegistry::open(&self.config.db_path)
+            .ok()
+            .and_then(|reg| reg.get_auxiliary_service_config(service_id).ok())
+            .unwrap_or_else(|| service_id.default_config());
+
+        match service_id {
+            AuxiliaryServiceId::Mailpit => {
+                let running = self.mailpit.is_running();
+                let installed_version = discover_installed_mailpit(&self.config.runtimes_dir)
+                    .map(|(version, _bin)| version);
+                let version = self
+                    .mailpit
+                    .version()
+                    .map(str::to_string)
+                    .or(installed_version);
+                let pid = if running { self.mailpit.pid() } else { None };
+                let smtp_port = if running {
+                    self.mailpit.smtp_port()
+                } else {
+                    cfg.smtp_port()
+                };
+                let http_port = if running {
+                    self.mailpit.http_port()
+                } else {
+                    cfg.http_port()
+                };
+                let web_ui_url = Some(format!("http://127.0.0.1:{http_port}"));
+                let https_url = (running && cfg.expose_https && self.mailpit_https_synced).then(|| {
+                    project_url(
+                        PROTOCOL_HTTPS,
+                        MAILPIT_DOMAIN,
+                        self.config.http_port,
+                        self.config.https_port,
+                    )
+                });
+                let memory_bytes = pid.and_then(|p| {
+                    ProcessMemorySnapshot::capture()
+                        .and_then(|snapshot| snapshot.combined_tree_rss_bytes(&[p]))
+                });
+                let last_error = self
+                    .mailpit
+                    .last_error()
+                    .map(str::to_string)
+                    .or_else(|| self.mailpit_caddy_error.clone());
+
+                AuxiliaryServiceStatus {
+                    service_id,
+                    state: if running {
+                        AuxiliaryServiceState::Running
+                    } else {
+                        AuxiliaryServiceState::Stopped
+                    },
+                    version,
+                    pid,
+                    primary_port: smtp_port,
+                    secondary_port: Some(http_port),
+                    web_ui_url,
+                    https_url,
+                    expose_https: cfg.expose_https,
+                    enabled: cfg.enabled,
+                    autostart: cfg.autostart,
+                    memory_bytes,
+                    last_error,
+                }
+            }
+        }
+    }
+
+    /// Updates or clears the managed `sendmail_path` directive in every installed PHP version's
+    /// `php.ini`, and gracefully reloads any active `php-fpm` masters using those versions.
+    fn sync_mailpit_php_ini(&mut self) {
+        let sendmail_cmd = self.mailpit.sendmail_command();
+        let php_versions = discover_installed_php_fpm_versions(&self.config.runtimes_dir);
+
+        for php_version in php_versions {
+            let _ = sync_php_ini_sendmail(
+                &self.config.phlox_dir,
+                &php_version,
+                sendmail_cmd.as_deref(),
+            );
+
+            if self.php_fpm_masters.contains_key(&php_version) {
+                if let Err(err) = self.reload_php(&php_version) {
+                    append_daemon_log(
+                        &self.config.phlox_dir,
+                        &format!("failed to reload php-fpm {php_version} after Mailpit update: {err}"),
+                    );
+                }
+            }
+        }
+    }
+
     /// Cleanly terminates all supervised child processes and removes their sockets and PID files.
     pub fn shutdown_all(&mut self) {
         self.active_projects.clear();
@@ -834,6 +1068,11 @@ impl ProcessSupervisor {
 
         processes.extend(self.mysql.take_all_processes());
         processes.extend(self.postgres.take_all_processes());
+        if let Some(mailpit) = self.mailpit.take_process() {
+            processes.push(mailpit);
+        }
+        self.mailpit_https_synced = false;
+        self.mailpit_caddy_error = None;
 
         stop_all_processes(processes, DEFAULT_STOP_GRACE_PERIOD);
     }
@@ -885,6 +1124,11 @@ impl ProcessSupervisor {
         !self.active_projects.is_empty() || !self.active_db_web_uis.is_empty()
     }
 
+    /// Returns `true` if Caddy should remain running for active sites or HTTPS auxiliary services.
+    fn needs_caddy(&self) -> bool {
+        self.has_active_sites() || self.mailpit.is_https_exposed()
+    }
+
     /// Reconciles `php-fpm`, `httpd`, and `caddy` so an active DB web UI is served.
     fn reconcile_for_db_web_ui(&mut self, php_version: &str) -> Result<(), SupervisorError> {
         self.ensure_php_fpm(php_version)?;
@@ -922,16 +1166,18 @@ impl ProcessSupervisor {
         }
     }
 
-    /// Stops services that are no longer needed after a failed start or empty active set.
+    /// Stops project-scoped services that are no longer needed without stopping global auxiliary services.
     fn prune_unused_services(&mut self) {
         if !self.has_active_sites() {
-            self.shutdown_all();
-            return;
+            if let Some(httpd) = self.httpd.take() {
+                httpd.stop(DEFAULT_STOP_GRACE_PERIOD);
+            }
         }
 
         self.prune_unused_php_fpm();
         self.mysql.prune_unused(&self.active_projects);
         self.postgres.prune_unused(&self.active_projects);
+        let _ = self.sync_caddy();
     }
 
     /// Ensures one shared `php-fpm` master is running for `php_version`.
@@ -950,7 +1196,11 @@ impl ProcessSupervisor {
         }
 
         let binary = self.resolve_php_fpm_binary(php_version)?;
-        let ini_path = ensure_php_ini(&self.config.phlox_dir, php_version)?;
+        let ini_path = sync_php_ini_sendmail(
+            &self.config.phlox_dir,
+            php_version,
+            self.mailpit.sendmail_command().as_deref(),
+        )?;
         let pid_path = php_fpm_pid_path(&run_dir, php_version);
         let log_path = php_fpm_log_path(&self.config.phlox_dir, php_version);
         let (stdout_stdio, stderr_stdio) = open_log_stdio(&log_path, LogRotationPolicy::default())
@@ -1157,7 +1407,7 @@ impl ProcessSupervisor {
 
     /// Ensures Caddy is running and pushes zero-downtime route updates via its Admin API `/load`.
     fn sync_caddy(&mut self) -> Result<(), SupervisorError> {
-        if !self.has_active_sites() {
+        if !self.needs_caddy() {
             if let Some(caddy) = self.caddy.take() {
                 caddy.stop(DEFAULT_STOP_GRACE_PERIOD);
             }
@@ -1166,8 +1416,9 @@ impl ProcessSupervisor {
             return Ok(());
         }
 
-        let needs_http = self.has_active_sites();
-        let needs_https = self.active_projects.values().any(Project::is_https);
+        let needs_https =
+            self.active_projects.values().any(Project::is_https) || self.mailpit.is_https_exposed();
+        let needs_http = self.has_active_sites() || needs_https;
 
         self.reap_exited_children();
 
@@ -1195,6 +1446,7 @@ impl ProcessSupervisor {
             .map(|project| CaddyRouteConfig {
                 domain: project.domain.clone(),
                 protocol: project.protocol.clone(),
+                upstream: None,
             })
             .collect();
 
@@ -1202,6 +1454,15 @@ impl ProcessSupervisor {
             routes.push(CaddyRouteConfig {
                 domain: web_ui.tool.domain().to_string(),
                 protocol: PROTOCOL_HTTP.to_string(),
+                upstream: None,
+            });
+        }
+
+        if self.mailpit.is_https_exposed() {
+            routes.push(CaddyRouteConfig {
+                domain: MAILPIT_DOMAIN.to_string(),
+                protocol: PROTOCOL_HTTPS.to_string(),
+                upstream: Some(format!("127.0.0.1:{}", self.mailpit.http_port())),
             });
         }
 
@@ -1343,6 +1604,7 @@ impl ProcessSupervisor {
 
         self.mysql.reap_exited();
         self.postgres.reap_exited();
+        self.mailpit.reap_if_exited();
     }
 
     /// Loads a single project record from the configured SQLite registry.

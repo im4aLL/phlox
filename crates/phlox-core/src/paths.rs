@@ -222,6 +222,11 @@ pub fn phloxd_log_path(phlox_dir: &Path) -> PathBuf {
     service_log_path(phlox_dir, "phloxd")
 }
 
+/// Returns the Mailpit service diagnostic log path (`<phlox_dir>/logs/services/mailpit.log`).
+pub fn mailpit_log_path(phlox_dir: &Path) -> PathBuf {
+    service_log_path(phlox_dir, "mailpit")
+}
+
 /// Returns Caddy's persistent data directory (`<phlox_dir>/caddy`).
 pub fn caddy_data_dir_from_phlox_dir(phlox_dir: &Path) -> PathBuf {
     phlox_dir.join(CADDY_DIR_NAME)

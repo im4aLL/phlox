@@ -38,11 +38,14 @@ pub enum RuntimeKind {
     /// Adminer standalone web UI for MySQL, MariaDB, PostgreSQL, and SQLite.
     #[serde(rename = "adminer")]
     Adminer,
+    /// Mailpit local SMTP testing server and Web UI.
+    #[serde(rename = "mailpit")]
+    Mailpit,
 }
 
 impl RuntimeKind {
     /// All runtime kinds managed by Phlox in display order.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Php,
         Self::Mysql,
         Self::Mariadb,
@@ -52,6 +55,7 @@ impl RuntimeKind {
         Self::Httpd,
         Self::PhpMyAdmin,
         Self::Adminer,
+        Self::Mailpit,
     ];
 
     /// Returns the canonical lowercase directory and catalog key for this runtime.
@@ -66,6 +70,7 @@ impl RuntimeKind {
             Self::Composer => "composer",
             Self::PhpMyAdmin => "phpmyadmin",
             Self::Adminer => "adminer",
+            Self::Mailpit => "mailpit",
         }
     }
 
@@ -81,6 +86,7 @@ impl RuntimeKind {
             Self::Composer => "Composer",
             Self::PhpMyAdmin => "phpMyAdmin",
             Self::Adminer => "Adminer",
+            Self::Mailpit => "Mailpit",
         }
     }
 
@@ -219,6 +225,9 @@ pub struct CatalogRuntimes {
     /// Adminer web UI feed metadata and versions.
     #[serde(default)]
     pub adminer: PlatformIndependentCatalog,
+    /// Mailpit local email testing server feed metadata and version matrix.
+    #[serde(default)]
+    pub mailpit: StandardRuntimeCatalog,
 }
 
 /// PHP runtime feed definition in `feeds/catalog.json`.
@@ -552,6 +561,14 @@ impl RuntimeCatalog {
             RuntimeKind::Composer => self.runtimes.composer.versions.keys().cloned().collect(),
             RuntimeKind::PhpMyAdmin => self.runtimes.phpmyadmin.versions.keys().cloned().collect(),
             RuntimeKind::Adminer => self.runtimes.adminer.versions.keys().cloned().collect(),
+            RuntimeKind::Mailpit => self
+                .runtimes
+                .mailpit
+                .versions
+                .iter()
+                .filter(|(_version, entry)| entry.targets.contains_key(target))
+                .map(|(version, _entry)| version.clone())
+                .collect(),
         };
 
         sort_versions_descending(&mut versions);
@@ -836,6 +853,17 @@ impl RuntimeCatalog {
                     entry,
                     self.runtimes.adminer.archive_format,
                     self.runtimes.adminer.strip_components,
+                )]
+            }
+            RuntimeKind::Mailpit => {
+                let artifact =
+                    resolve_standard_artifact(&self.runtimes.mailpit, runtime, version, target)?;
+
+                vec![build_download_artifact(
+                    "mailpit",
+                    artifact,
+                    self.runtimes.mailpit.archive_format,
+                    self.runtimes.mailpit.strip_components,
                 )]
             }
         };

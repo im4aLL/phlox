@@ -21,8 +21,8 @@ pub const DEFAULT_PROTOCOL: &str = PROTOCOL_HTTP;
 /// Default local TLD appended to project slugs for default domains.
 pub const DEFAULT_LOCAL_TLD: &str = "test";
 
-/// Reserved local domains owned by built-in Phlox tools (phpMyAdmin and Adminer).
-pub const RESERVED_DOMAINS: &[&str] = &["pma.test", "adminer.test"];
+/// Reserved local domains owned by built-in Phlox tools and auxiliary services.
+pub const RESERVED_DOMAINS: &[&str] = &["pma.test", "adminer.test", "mailpit.test"];
 
 /// Maximum allowed length of a fully-qualified domain name (RFC 1035).
 const MAX_DOMAIN_LEN: usize = 253;

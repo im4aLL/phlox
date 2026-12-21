@@ -116,6 +116,21 @@ pub fn check_caddy_ports(
     conflicts
 }
 
+/// Probes Mailpit's configured SMTP and HTTP Web UI ports on `127.0.0.1`.
+pub fn check_mailpit_ports(smtp_port: u16, http_port: u16) -> Vec<PortConflict> {
+    let mut conflicts = Vec::new();
+
+    if let Some(conflict) = probe_port_conflict("Mailpit SMTP", "127.0.0.1", smtp_port, true) {
+        conflicts.push(conflict);
+    }
+
+    if let Some(conflict) = probe_port_conflict("Mailpit HTTP UI", "127.0.0.1", http_port, true) {
+        conflicts.push(conflict);
+    }
+
+    conflicts
+}
+
 /// Parses `caddy_admin_addr` (with optional `http://` prefix) into `(host, port)`.
 fn parse_admin_host_port(addr: &str) -> (String, u16) {
     let stripped = addr
@@ -141,6 +156,9 @@ fn build_conflict(service: &str, host: &str, port: u16, err: &std::io::Error) ->
     let guidance = match service {
         "Caddy Admin API" => format!(
             "Another Caddy instance or process is occupying port {port}. Inspect it with `lsof -i :{port}` and stop the conflicting process."
+        ),
+        "Mailpit SMTP" | "Mailpit HTTP UI" => format!(
+            "Another process (such as a system or Homebrew Mailpit instance) is occupying port {port}. Inspect it with `lsof -i :{port}`, stop the conflicting process, or change Mailpit's port in Settings."
         ),
         _ => format!(
             "Another local web server (such as Apache, Nginx, Caddy, or Docker) is occupying port {port}. Inspect it with `lsof -i :{port}` and stop it before starting Phlox sites."

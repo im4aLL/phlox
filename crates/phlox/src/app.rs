@@ -33,6 +33,7 @@ use crate::project_actions::ProjectLifecycleController;
 use crate::projects_panel::ProjectsPanel;
 use crate::runtime_downloads::{format_bytes, RuntimeDownloadController};
 use crate::runtimes_panel::RuntimesPanel;
+use crate::services_panel::ServicesPanel;
 use crate::settings_panel::SettingsPanel;
 use crate::setup_panel::SetupController;
 use crate::sidecar::SidecarDaemon;
@@ -60,6 +61,7 @@ actions!(
         RefreshAll,
         SwitchToProjects,
         SwitchToRuntimes,
+        SwitchToServices,
         SwitchToLogs,
         SwitchToDoctor,
         OpenSettings,
@@ -91,6 +93,8 @@ pub enum ActiveTab {
     Projects,
     /// Runtime Manager view for installing, inspecting disk usage of, and uninstalling runtimes.
     Runtimes,
+    /// Global auxiliary services view (Mailpit, future Valkey/Memcached).
+    Services,
     /// Per-project PHP error logs and service diagnostic logs viewer.
     Logs,
     /// Built-in Diagnostics / Doctor health checks view.
@@ -108,8 +112,9 @@ pub fn configure_app_menus_and_keybindings(cx: &mut App) {
         KeyBinding::new("cmd-r", RefreshAll, None),
         KeyBinding::new("cmd-1", SwitchToProjects, None),
         KeyBinding::new("cmd-2", SwitchToRuntimes, None),
-        KeyBinding::new("cmd-3", SwitchToLogs, None),
-        KeyBinding::new("cmd-4", SwitchToDoctor, None),
+        KeyBinding::new("cmd-3", SwitchToServices, None),
+        KeyBinding::new("cmd-4", SwitchToLogs, None),
+        KeyBinding::new("cmd-5", SwitchToDoctor, None),
         KeyBinding::new("cmd-,", OpenSettings, None),
         KeyBinding::new("cmd-q", QuitPhlox, None),
     ]);
@@ -120,8 +125,9 @@ pub fn configure_app_menus_and_keybindings(cx: &mut App) {
         KeyBinding::new("ctrl-r", RefreshAll, None),
         KeyBinding::new("ctrl-1", SwitchToProjects, None),
         KeyBinding::new("ctrl-2", SwitchToRuntimes, None),
-        KeyBinding::new("ctrl-3", SwitchToLogs, None),
-        KeyBinding::new("ctrl-4", SwitchToDoctor, None),
+        KeyBinding::new("ctrl-3", SwitchToServices, None),
+        KeyBinding::new("ctrl-4", SwitchToLogs, None),
+        KeyBinding::new("ctrl-5", SwitchToDoctor, None),
         KeyBinding::new("ctrl-,", OpenSettings, None),
         KeyBinding::new("ctrl-q", QuitPhlox, None),
     ]);
@@ -173,6 +179,7 @@ pub fn configure_app_menus_and_keybindings(cx: &mut App) {
             items: vec![
                 MenuItem::action("Projects", SwitchToProjects),
                 MenuItem::action("Runtimes", SwitchToRuntimes),
+                MenuItem::action("Services", SwitchToServices),
                 MenuItem::action("Logs", SwitchToLogs),
                 MenuItem::action("Doctor", SwitchToDoctor),
                 MenuItem::action("Settings", OpenSettings),
@@ -225,6 +232,8 @@ pub struct PhloxApp {
     pub(crate) onboarding: OnboardingWizard,
     pub(crate) settings: SettingsPanel,
     pub(crate) settings_inputs: crate::views::settings::SettingsPortInputs,
+    pub(crate) services: ServicesPanel,
+    pub(crate) services_inputs: crate::views::services::ServicesInputs,
     pub(crate) uninstall: UninstallModal,
     update_checker: UpdateChecker,
     tray: Option<SystemTray>,
@@ -356,6 +365,8 @@ impl PhloxApp {
             onboarding: OnboardingWizard::open_default(),
             settings: SettingsPanel::open_default(),
             settings_inputs,
+            services: ServicesPanel::open_default(),
+            services_inputs: crate::views::services::ServicesInputs::new(),
             uninstall: UninstallModal::open_default(),
             update_checker: UpdateChecker::idle(),
             tray: None,
@@ -642,6 +653,10 @@ impl PhloxApp {
         match tab {
             ActiveTab::Projects => {}
             ActiveTab::Runtimes => self.runtimes.mark_dirty(),
+            ActiveTab::Services => {
+                self.services.clear_feedback();
+                self.services.mark_dirty();
+            }
             ActiveTab::Logs => self.logs.mark_dirty(),
             ActiveTab::Doctor => self.doctor.mark_dirty(),
             ActiveTab::Settings => {
@@ -845,6 +860,14 @@ impl PhloxApp {
                 cx.notify();
             }));
 
+        let services_item = SidebarMenuItem::new("Services")
+            .icon(Icon::new(LucideIcon::Mail))
+            .active(self.active_tab == ActiveTab::Services)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.select_tab(ActiveTab::Services);
+                cx.notify();
+            }));
+
         let logs_item = SidebarMenuItem::new("Logs")
             .icon(Icon::new(LucideIcon::ScrollText))
             .active(self.active_tab == ActiveTab::Logs)
@@ -944,6 +967,7 @@ impl PhloxApp {
                     SidebarMenu::new()
                         .child(projects_item)
                         .child(runtimes_item)
+                        .child(services_item)
                         .child(logs_item)
                         .child(doctor_item)
                         .child(settings_item),
@@ -1165,6 +1189,9 @@ impl Render for PhloxApp {
             ActiveTab::Runtimes => {
                 crate::views::runtimes::render_runtimes_view(self, cx).into_any_element()
             }
+            ActiveTab::Services => {
+                crate::views::services::render_services_view(self, window, cx).into_any_element()
+            }
             ActiveTab::Logs => {
                 crate::views::logs::render_logs_view(self, window, cx).into_any_element()
             }
@@ -1199,6 +1226,13 @@ impl Render for PhloxApp {
             .on_action(cx.listener(|this, _: &SwitchToRuntimes, window, cx| {
                 this.handle_menu_action(
                     NativeMenuAction::SwitchTab(ActiveTab::Runtimes),
+                    window,
+                    cx,
+                );
+            }))
+            .on_action(cx.listener(|this, _: &SwitchToServices, window, cx| {
+                this.handle_menu_action(
+                    NativeMenuAction::SwitchTab(ActiveTab::Services),
                     window,
                     cx,
                 );

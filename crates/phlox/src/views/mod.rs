@@ -9,5 +9,6 @@ pub mod project_modals;
 pub mod projects;
 pub mod projects_toolbar;
 pub mod runtimes;
+pub mod services;
 pub mod settings;
 pub mod system_modals;

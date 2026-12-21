@@ -654,7 +654,7 @@ fn has_network_manager_entries(contents: &str, dns_host: &str, dns_port: u16) ->
 }
 
 /// Single-quotes `value` safely for POSIX shell scripts.
-pub(crate) fn shell_quote(value: &str) -> String {
+pub fn shell_quote(value: &str) -> String {
     let escaped = value.replace('\'', "'\\''");
 
     format!("'{escaped}'")

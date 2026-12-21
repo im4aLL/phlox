@@ -16,13 +16,15 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use crate::auxiliary::{AuxiliaryServiceId, AuxiliaryServiceState};
 use crate::ca_trust::{check_ca_trust_status, CaTrustConfig, CaTrustPlatform};
 use crate::config::{DEFAULT_CADDY_ADMIN_ADDR, DEFAULT_HTTPS_PORT, DEFAULT_HTTP_PORT};
 use crate::ipc::DaemonStatus;
 use crate::logs::{list_log_sources, read_log_tail, LogCategory};
-use crate::paths::{bin_dir_from_phlox_dir, caddy_local_ca_cert_path};
-use crate::ports::{check_caddy_ports, PortCheckOptions, PortConflict};
+use crate::paths::{bin_dir_from_phlox_dir, caddy_local_ca_cert_path, DB_FILE_NAME};
+use crate::ports::{check_caddy_ports, check_mailpit_ports, PortCheckOptions, PortConflict};
 use crate::project::Project;
+use crate::registry::ProjectRegistry;
 use crate::setup::{check_setup_status, parse_dns_addr, CommandRunner, SetupConfig, SetupPlatform};
 use crate::shim::{canonicalize_best_effort, ShimTool};
 
@@ -439,6 +441,61 @@ pub fn check_ports(ctx: &DoctorContext) -> DiagnosticCheck {
             }
         ),
     ];
+
+    let db_path = ctx.phlox_dir.join(DB_FILE_NAME);
+
+    if db_path.is_file() {
+        if let Ok(registry) = ProjectRegistry::open(&db_path) {
+            if let Ok(mailpit_cfg) =
+                registry.get_auxiliary_service_config(AuxiliaryServiceId::Mailpit)
+            {
+                details.push(format!(
+                    "Configured Mailpit ports: SMTP {}, HTTP UI {} (enabled: {})",
+                    mailpit_cfg.smtp_port(),
+                    mailpit_cfg.http_port(),
+                    if mailpit_cfg.enabled { "yes" } else { "no" }
+                ));
+
+                if mailpit_cfg.enabled {
+                    let managed_mailpit = ctx.daemon_status.as_ref().and_then(|status| {
+                        status.auxiliary_services.iter().find(|svc| {
+                            svc.service_id == AuxiliaryServiceId::Mailpit
+                                && svc.state == AuxiliaryServiceState::Running
+                        })
+                    });
+
+                    if let Some(running) = managed_mailpit {
+                        details.push(format!(
+                            "Phlox managed Mailpit active on SMTP {} and HTTP UI {}",
+                            running.primary_port,
+                            running.secondary_port.unwrap_or(mailpit_cfg.http_port())
+                        ));
+                    }
+
+                    for conflict in
+                        check_mailpit_ports(mailpit_cfg.smtp_port(), mailpit_cfg.http_port())
+                    {
+                        let owned_by_managed_mailpit = managed_mailpit.is_some_and(|running| {
+                            conflict.port == running.primary_port
+                                || Some(conflict.port) == running.secondary_port
+                        });
+
+                        if owned_by_managed_mailpit {
+                            continue;
+                        }
+
+                        let already_recorded = conflicts.iter().any(|existing| {
+                            existing.port == conflict.port && existing.service == conflict.service
+                        });
+
+                        if !already_recorded {
+                            conflicts.push(conflict);
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     if !conflicts.is_empty() {
         let occupied_ports: Vec<String> = conflicts
@@ -1591,6 +1648,7 @@ mod tests {
             port_conflicts: Vec::new(),
             startup_recovery: StartupRecoverySummary::default(),
             memory_bytes: None,
+            auxiliary_services: Vec::new(),
         };
 
         DoctorContext {

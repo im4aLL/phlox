@@ -346,6 +346,7 @@ mod tests {
             port_conflicts: Vec::new(),
             startup_recovery: StartupRecoverySummary::default(),
             memory_bytes: None,
+            auxiliary_services: Vec::new(),
         };
 
         DoctorContext {

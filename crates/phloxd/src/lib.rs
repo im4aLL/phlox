@@ -3,6 +3,7 @@
 pub mod caddy_client;
 pub mod config;
 pub mod dns;
+pub mod mailpit;
 pub mod mysql;
 pub mod postgres;
 pub mod process;

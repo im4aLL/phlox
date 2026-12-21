@@ -51,6 +51,7 @@ impl RuntimeSection {
                 RuntimeKind::Httpd,
                 RuntimeKind::PhpMyAdmin,
                 RuntimeKind::Adminer,
+                RuntimeKind::Mailpit,
             ],
         }
     }
@@ -170,6 +171,24 @@ impl RuntimesPanel {
         is_downloading: bool,
         has_running_projects: bool,
     ) -> Option<String> {
+        Self::uninstall_block_reason_with_services(
+            entry,
+            is_downloading,
+            has_running_projects,
+            false,
+            false,
+        )
+    }
+
+    /// Returns a human-readable reason why `entry` cannot currently be uninstalled, accounting
+    /// for both running projects and running global auxiliary services.
+    pub fn uninstall_block_reason_with_services(
+        entry: &RuntimeVersionInfo,
+        is_downloading: bool,
+        has_running_projects: bool,
+        mailpit_running: bool,
+        mailpit_https_active: bool,
+    ) -> Option<String> {
         if !entry.installed {
             return Some("Not installed".to_string());
         }
@@ -185,8 +204,17 @@ impl RuntimesPanel {
             ));
         }
 
-        if matches!(entry.runtime, RuntimeKind::Caddy | RuntimeKind::Httpd) && has_running_projects
-        {
+        if entry.runtime == RuntimeKind::Mailpit && mailpit_running {
+            return Some("Stop Mailpit in Services before uninstalling".to_string());
+        }
+
+        if entry.runtime == RuntimeKind::Caddy && (has_running_projects || mailpit_https_active) {
+            return Some(
+                "Stop running projects and Mailpit HTTPS before uninstalling".to_string(),
+            );
+        }
+
+        if entry.runtime == RuntimeKind::Httpd && has_running_projects {
             return Some("Stop running projects before uninstalling".to_string());
         }
 
