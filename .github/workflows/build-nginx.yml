@@ -101,7 +101,7 @@ jobs:
           curl -fsSL "https://github.com/PCRE2Project/pcre2/releases/download/pcre2-${PCRE2_VER}/pcre2-${PCRE2_VER}.tar.gz" -o pcre2-src.tar.gz
           tar -xzf pcre2-src.tar.gz -C src/pcre2 --strip-components=1
 
-          curl -fsSL "https://zlib.net/zlib-${ZLIB_VER}.tar.gz" -o zlib-src.tar.gz
+          curl -fsSL "https://github.com/madler/zlib/releases/download/v${ZLIB_VER}/zlib-${ZLIB_VER}.tar.gz" -o zlib-src.tar.gz
           tar -xzf zlib-src.tar.gz -C src/zlib --strip-components=1
 
           JOBS="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)"
