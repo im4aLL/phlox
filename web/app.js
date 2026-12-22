@@ -11,18 +11,18 @@
       ]
     },
     proxy: {
-      title: "Caddy & Apache",
-      summary: "Routes incoming requests to each project PHP-FPM socket with trusted local HTTPS certificates.",
+      title: "Caddy, Apache & Nginx",
+      summary: "Caddy owns local HTTPS and *.test routing, proxying each project to either Apache httpd or Nginx and its PHP-FPM socket.",
       specs: [
         ["Ports", "80, 443, 2019"],
-        ["Web servers", "Caddy, Apache httpd"],
+        ["Web servers", "Caddy, Apache, Nginx"],
         ["CA trust", "OS Keychain + Firefox NSS"],
         ["TLS", "Zero-warning local HTTPS"]
       ]
     },
     daemon: {
       title: "phloxd Supervisor",
-      summary: "Background daemon supervising isolated PHP-FPM, Apache httpd, and Caddy processes with automatic crash recovery and live RSS memory reporting.",
+      summary: "Background daemon supervising isolated PHP-FPM, Apache, Nginx, Caddy, and global Mailpit, Valkey, and Memcached services with crash recovery and live RSS memory reporting.",
       specs: [
         ["Process", "phloxd (native OS)"],
         ["Control", "Local IPC socket"],
@@ -32,31 +32,31 @@
     },
     php: {
       title: "Isolated PHP-FPM",
-      summary: "Each project pins any PHP version from 5.x to 8.x, imports local archives or binaries, or uses a custom PHP build URL with shared php.ini editing.",
+      summary: "Each project pins any PHP version from 5.x to 8.x and Composer 1.x or 2.x, imports local archives or binaries, or uses a custom PHP build URL with shared php.ini editing.",
       specs: [
         ["Versions", "PHP 5.x to 8.x (legacy ready)"],
-        ["Custom", "Local import + custom URL"],
+        ["Composer", "Multi-version 1.x & 2.x"],
         ["Config", "Shared php.ini editor"],
         ["Runtime", "Native OS binary"]
       ]
     },
     db: {
-      title: "Database Engines",
-      summary: "Optional per-project SQLite, MySQL, MariaDB, and PostgreSQL with isolated data directories, configurable TCP ports, and web UI shortcuts.",
+      title: "Databases & Services",
+      summary: "Per-project SQLite, MySQL, MariaDB, and PostgreSQL alongside toggleable Mailpit email catching, Valkey, and Memcached services.",
       specs: [
-        ["Engines", "SQLite, MySQL, MariaDB, PG"],
-        ["Ports", "Configurable (3306 default)"],
-        ["Storage", "Isolated data directories"],
-        ["Web UI", "phpMyAdmin, Adminer"]
+        ["Databases", "SQLite, MySQL, MariaDB, PG"],
+        ["Services", "Mailpit, Valkey, Memcached"],
+        ["Ports", "Configurable per service"],
+        ["Web UI", "phpMyAdmin, Adminer, Mailpit"]
       ]
     },
     shim: {
       title: "Project-Aware CLI Shims",
-      summary: "Run php and composer from any terminal directory and phlox-shim automatically resolves the active project runtime.",
+      summary: "Run php, composer, valkey-cli, or redis-cli from any terminal directory and phlox-shim automatically resolves the active project or service runtime.",
       specs: [
         ["Binary", "phlox-shim"],
         ["PATH", "~/.phlox/bin"],
-        ["Shims", "php, composer"],
+        ["Shims", "php, composer, valkey-cli"],
         ["Resolution", "Directory-aware lookup"]
       ]
     }

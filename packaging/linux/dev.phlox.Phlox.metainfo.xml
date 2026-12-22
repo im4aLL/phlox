@@ -23,6 +23,11 @@
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.6.0" date="2026-12-21">
+      <description>
+        <p>Global Services view with Mailpit, Valkey, and Memcached support, plus per-project Nginx web server behind Caddy.</p>
+      </description>
+    </release>
     <release version="1.5.0" date="2026-12-11">
       <description>
         <p>Bundled MySQL 5.7.28 for PHP 5.6 compatibility, MySQL 5.7 startup flag support, and ad-hoc macOS release signing.</p>

@@ -4,6 +4,16 @@ All notable changes to Phlox are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.0] - 2026-12-21
+
+### Added
+
+- **Services view & global auxiliary service supervision**: Added a dedicated Services screen in `phlox` and standalone daemon supervision in `phloxd` (with IPC control, persisted SQLite settings, port conflict checks, crash recovery, live RSS memory tracking, service logs, Doctor checks, and clean uninstall support) so auxiliary services can run independently of active projects.
+- **Mailpit local email service**: Added Mailpit (`1.35.1`) to the runtime catalog and Services UI with configurable SMTP (default `1025`) and HTTP Web UI (default `8025`) ports, local `https://mailpit.test` routing via Caddy, and optional PHP `sendmail_path` wiring.
+- **Valkey cache & queue service**: Added Valkey (`8.1.1`, Redis-compatible) to the runtime catalog, Services UI, and CI build pipeline (`.github/workflows/build-valkey.yml`) with configurable TCP port (default `6379`), isolated data directory, and `valkey-cli` / `redis-cli` shims in `phlox-shim`.
+- **Memcached caching service**: Added Memcached (`1.6.38`) to the runtime catalog, Services UI, and CI build pipelines (`.github/workflows/build-memcached.yml` and `.github/workflows/build-php-memcached.yml` for PHP builds with `ext-memcached`) with configurable port (default `11211`), memory limit, and `ext-memcached` diagnostics.
+- **Per-project Nginx web server**: Added Nginx (`1.28.0`) as an optional per-project web server alongside Apache `httpd` behind Caddy, with SQLite schema v5 migration, `nginx.conf` generation, lazy process supervision and reload/recovery in `phloxd`, web server selection in project create/edit modals, and CI build pipeline (`.github/workflows/build-nginx.yml`).
+
 ## [1.5.0] - 2026-12-11
 
 ### Added
@@ -78,6 +88,8 @@ Initial release of Phlox - a native local PHP development environment for macOS 
 - **Onboarding, logs, diagnostics, and uninstall**: Guided First-Run Onboarding Wizard, live per-project and service log viewer, built-in Doctor health checks, and Clean Uninstall workflow.
 - **Cross-platform packaging**: Automated macOS (`.dmg` for `aarch64`/`x86_64`) and Linux (`.AppImage`, `.deb`, `.rpm` for `x86_64`/`aarch64`) packaging scripts and GitHub Actions release pipeline.
 
+[1.6.0]: https://github.com/im4aLL/phlox/releases/tag/1.6.0
+[1.5.0]: https://github.com/im4aLL/phlox/releases/tag/1.5.0
 [1.4.0]: https://github.com/im4aLL/phlox/releases/tag/1.4.0
 [1.3.0]: https://github.com/im4aLL/phlox/releases/tag/1.3.0
 [1.2.0]: https://github.com/im4aLL/phlox/releases/tag/1.2.0
