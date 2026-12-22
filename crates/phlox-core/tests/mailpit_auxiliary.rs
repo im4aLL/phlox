@@ -62,6 +62,7 @@ fn mailpit_domain_and_ports_are_reserved_and_persisted() {
         primary_port: 2025,
         secondary_port: Some(9025),
         expose_https: true,
+        memory_mb: None,
     };
     registry
         .upsert_auxiliary_service_config(&updated)
@@ -168,6 +169,7 @@ fn auxiliary_service_ipc_round_trips() {
         expose_https: true,
         enabled: true,
         autostart: false,
+        memory_mb: None,
         memory_bytes: Some(1024 * 1024),
         last_error: None,
     };

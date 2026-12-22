@@ -351,6 +351,7 @@ mod tests {
 
         DoctorContext {
             phlox_dir,
+            runtimes_dir: None,
             system_root,
             setup_platform: SetupPlatform::MacOs,
             setup_config,

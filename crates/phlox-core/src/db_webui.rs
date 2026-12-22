@@ -612,9 +612,12 @@ fn sort_versions_desc(versions: &mut [String]) {
     });
 }
 
-/// Parses a dotted numeric version string into a comparable vector of numeric segments.
+/// Parses a dotted numeric version string (ignoring `+...` build metadata) into numeric segments.
 fn parse_version_key(version: &str) -> Vec<u32> {
     version
+        .split('+')
+        .next()
+        .unwrap_or(version)
         .split('.')
         .map(|segment| segment.parse::<u32>().unwrap_or(0))
         .collect()
@@ -864,5 +867,17 @@ mod tests {
         assert_eq!(discovered, vec!["8.4.23".to_string(), "7.4.30".to_string()]);
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn parse_version_key_strips_build_metadata() {
+        assert_eq!(parse_version_key("8.4.23+memcached"), vec![8, 4, 23]);
+        let mut versions = vec![
+            "8.4.1".to_string(),
+            "8.4.23+memcached".to_string(),
+            "8.4.23".to_string(),
+        ];
+        sort_versions_desc(&mut versions);
+        assert_eq!(versions, vec!["8.4.23+memcached", "8.4.23", "8.4.1"]);
     }
 }

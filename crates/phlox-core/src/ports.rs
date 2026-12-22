@@ -142,6 +142,17 @@ pub fn check_valkey_ports(port: u16) -> Vec<PortConflict> {
     conflicts
 }
 
+/// Probes Memcached's configured TCP port on `127.0.0.1`.
+pub fn check_memcached_ports(port: u16) -> Vec<PortConflict> {
+    let mut conflicts = Vec::new();
+
+    if let Some(conflict) = probe_port_conflict("Memcached", "127.0.0.1", port, true) {
+        conflicts.push(conflict);
+    }
+
+    conflicts
+}
+
 /// Parses `caddy_admin_addr` (with optional `http://` prefix) into `(host, port)`.
 fn parse_admin_host_port(addr: &str) -> (String, u16) {
     let stripped = addr
@@ -173,6 +184,9 @@ fn build_conflict(service: &str, host: &str, port: u16, err: &std::io::Error) ->
         ),
         "Valkey" => format!(
             "Another process (such as a system or Homebrew Valkey or Redis instance) is occupying port {port}. Inspect it with `lsof -i :{port}`, stop the conflicting process, change Valkey's port in Services settings, or leave Phlox Valkey off."
+        ),
+        "Memcached" => format!(
+            "Another process (such as a system or Homebrew Memcached instance) is occupying port {port}. Inspect it with `lsof -i :{port}`, stop the conflicting process, change Memcached's port in Services settings, or leave Phlox Memcached off."
         ),
         _ => format!(
             "Another local web server (such as Apache, Nginx, Caddy, or Docker) is occupying port {port}. Inspect it with `lsof -i :{port}` and stop it before starting Phlox sites."

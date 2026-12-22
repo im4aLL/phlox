@@ -16,14 +16,19 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use crate::auxiliary::{AuxiliaryServiceId, AuxiliaryServiceState};
+use crate::auxiliary::{
+    inspect_php_memcached_support, AuxiliaryServiceId, AuxiliaryServiceState,
+};
 use crate::ca_trust::{check_ca_trust_status, CaTrustConfig, CaTrustPlatform};
 use crate::config::{DEFAULT_CADDY_ADMIN_ADDR, DEFAULT_HTTPS_PORT, DEFAULT_HTTP_PORT};
 use crate::ipc::DaemonStatus;
 use crate::logs::{list_log_sources, read_log_tail, LogCategory};
-use crate::paths::{bin_dir_from_phlox_dir, caddy_local_ca_cert_path, DB_FILE_NAME};
+use crate::paths::{
+    bin_dir_from_phlox_dir, caddy_local_ca_cert_path, DB_FILE_NAME, PHLOX_RUNTIMES_ENV,
+};
 use crate::ports::{
-    check_caddy_ports, check_mailpit_ports, check_valkey_ports, PortCheckOptions, PortConflict,
+    check_caddy_ports, check_mailpit_ports, check_memcached_ports, check_valkey_ports,
+    PortCheckOptions, PortConflict,
 };
 use crate::project::Project;
 use crate::registry::ProjectRegistry;
@@ -272,6 +277,8 @@ impl DiagnosticReport {
 pub struct DoctorContext {
     /// Effective Phlox data directory (`~/.phlox`).
     pub phlox_dir: PathBuf,
+    /// Optional explicit runtimes directory (`~/.phlox/runtimes` or `PHLOX_RUNTIMES_DIR`).
+    pub runtimes_dir: Option<PathBuf>,
     /// Filesystem root used for OS resolver and CA trust checks (`/` on host, tempdir in tests).
     pub system_root: PathBuf,
     /// Target OS platform for wildcard DNS setup status checks.
@@ -368,6 +375,9 @@ impl DoctorContext {
 
         Self {
             phlox_dir,
+            runtimes_dir: std::env::var_os(PHLOX_RUNTIMES_ENV)
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from),
             system_root,
             setup_platform,
             setup_config,
@@ -526,6 +536,50 @@ pub fn check_ports(ctx: &DoctorContext) -> DiagnosticCheck {
                             .is_some_and(|running| conflict.port == running.primary_port);
 
                         if owned_by_managed_valkey {
+                            continue;
+                        }
+
+                        let already_recorded = conflicts.iter().any(|existing| {
+                            existing.port == conflict.port && existing.service == conflict.service
+                        });
+
+                        if !already_recorded {
+                            conflicts.push(conflict);
+                        }
+                    }
+                }
+            }
+
+            if let Ok(memcached_cfg) =
+                registry.get_auxiliary_service_config(AuxiliaryServiceId::Memcached)
+            {
+                details.push(format!(
+                    "Configured Memcached port: {} (memory limit: {} MB, enabled: {})",
+                    memcached_cfg.memcached_port(),
+                    memcached_cfg.memcached_memory_mb(),
+                    if memcached_cfg.enabled { "yes" } else { "no" }
+                ));
+
+                if memcached_cfg.enabled {
+                    let managed_memcached = ctx.daemon_status.as_ref().and_then(|status| {
+                        status.auxiliary_services.iter().find(|svc| {
+                            svc.service_id == AuxiliaryServiceId::Memcached
+                                && svc.state == AuxiliaryServiceState::Running
+                        })
+                    });
+
+                    if let Some(running) = managed_memcached {
+                        details.push(format!(
+                            "Phlox managed Memcached active on 127.0.0.1:{}",
+                            running.primary_port
+                        ));
+                    }
+
+                    for conflict in check_memcached_ports(memcached_cfg.memcached_port()) {
+                        let owned_by_managed_memcached = managed_memcached
+                            .is_some_and(|running| conflict.port == running.primary_port);
+
+                        if owned_by_managed_memcached {
                             continue;
                         }
 
@@ -1084,6 +1138,45 @@ pub fn check_daemon_and_services(ctx: &DoctorContext) -> DiagnosticCheck {
         details.push(format!("Log warning: {excerpt}"));
     }
 
+    let effective_runtimes_dir = ctx
+        .runtimes_dir
+        .clone()
+        .unwrap_or_else(|| ctx.phlox_dir.join("runtimes"));
+    let php_memcached = inspect_php_memcached_support(&effective_runtimes_dir);
+    let memcached_enabled_or_running = is_memcached_enabled_or_running(ctx);
+    let mut memcached_ext_missing = false;
+    if !php_memcached.is_empty() {
+        let with_ext: Vec<&str> = php_memcached
+            .iter()
+            .filter(|s| s.has_extension)
+            .map(|s| s.version.as_str())
+            .collect();
+        let without_ext: Vec<&str> = php_memcached
+            .iter()
+            .filter(|s| !s.has_extension)
+            .map(|s| s.version.as_str())
+            .collect();
+
+        if with_ext.is_empty() {
+            memcached_ext_missing = true;
+            details.push(format!(
+                "PHP ext-memcached: not loaded in any installed PHP runtime ({}). Upstream static-php-cli/bulk omits ext-memcached; install a Phlox +memcached PHP variant or custom PHP build in Runtimes for new Memcached().",
+                without_ext.join(", ")
+            ));
+        } else if without_ext.is_empty() {
+            details.push(format!(
+                "PHP ext-memcached: loaded in all installed PHP runtimes ({}).",
+                with_ext.join(", ")
+            ));
+        } else {
+            details.push(format!(
+                "PHP ext-memcached: loaded in [{}], missing in [{}]. Install a Phlox +memcached PHP variant or custom PHP build for versions that require ext-memcached.",
+                with_ext.join(", "),
+                without_ext.join(", ")
+            ));
+        }
+    }
+
     if !ctx.daemon_connected {
         let err_suffix = ctx
             .daemon_error
@@ -1104,7 +1197,8 @@ pub fn check_daemon_and_services(ctx: &DoctorContext) -> DiagnosticCheck {
         };
     }
 
-    if !missing_projects.is_empty() || !log_findings.errors.is_empty() {
+    let warn_memcached_ext = memcached_enabled_or_running && memcached_ext_missing;
+    if !missing_projects.is_empty() || !log_findings.errors.is_empty() || warn_memcached_ext {
         let mut issues = Vec::new();
 
         if !missing_projects.is_empty() {
@@ -1121,6 +1215,18 @@ pub fn check_daemon_and_services(ctx: &DoctorContext) -> DiagnosticCheck {
             ));
         }
 
+        if warn_memcached_ext {
+            issues.push("no installed PHP runtime has ext-memcached loaded".to_string());
+        }
+
+        let fix_hint = if warn_memcached_ext && missing_projects.is_empty() && log_findings.errors.is_empty() {
+            "Install a Phlox +memcached PHP variant or custom PHP build with ext-memcached in Runtimes, or disable Memcached in Services."
+        } else if warn_memcached_ext {
+            "Open the Logs tab to inspect recent service errors, verify missing project folders, and install a Phlox +memcached PHP variant or custom PHP build in Runtimes."
+        } else {
+            "Open the Logs tab to inspect recent service errors, and verify any missing project folders or mounted drives."
+        };
+
         return DiagnosticCheck {
             id: CHECK_ID_DAEMON_SERVICES.to_string(),
             title: "Daemon & Service Health / Logs".to_string(),
@@ -1131,10 +1237,7 @@ pub fn check_daemon_and_services(ctx: &DoctorContext) -> DiagnosticCheck {
                 issues.join(" and ")
             ),
             details,
-            fix_hint: Some(
-                "Open the Logs tab to inspect recent service errors, and verify any missing project folders or mounted drives."
-                    .to_string(),
-            ),
+            fix_hint: Some(fix_hint.to_string()),
         };
     }
 
@@ -1149,6 +1252,32 @@ pub fn check_daemon_and_services(ctx: &DoctorContext) -> DiagnosticCheck {
         details,
         fix_hint: None,
     }
+}
+
+/// Returns `true` if Memcached is currently running under `phloxd` or enabled in SQLite.
+fn is_memcached_enabled_or_running(ctx: &DoctorContext) -> bool {
+    if ctx.daemon_status.as_ref().is_some_and(|status| {
+        status.auxiliary_services.iter().any(|svc| {
+            svc.service_id == AuxiliaryServiceId::Memcached
+                && (svc.enabled || svc.state == AuxiliaryServiceState::Running)
+        })
+    }) {
+        return true;
+    }
+
+    let db_path = ctx.phlox_dir.join(DB_FILE_NAME);
+    if !db_path.is_file() {
+        return false;
+    }
+
+    ProjectRegistry::open(&db_path)
+        .ok()
+        .and_then(|registry| {
+            registry
+                .get_auxiliary_service_config(AuxiliaryServiceId::Memcached)
+                .ok()
+        })
+        .is_some_and(|cfg| cfg.enabled)
 }
 
 /// Sends a live RFC 1035 UDP `A` query for `phlox-doctor.test` to `addr` and verifies a valid reply.
@@ -1698,6 +1827,7 @@ mod tests {
 
         DoctorContext {
             phlox_dir,
+            runtimes_dir: None,
             system_root,
             setup_platform,
             setup_config,

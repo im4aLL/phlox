@@ -20,6 +20,7 @@ All URLs, checksums, archive layouts, and execution checks were verified live on
 | Adminer | `vrana/adminer` GitHub Releases | Platform-independent (`6.3.2`) | Platform-independent (`6.3.2`) | Platform-independent (`6.3.2`) | Platform-independent (`6.3.2`) | GitHub SHA-256 |
 | Mailpit | `axllent/mailpit` GitHub Releases | Yes (`1.35.1`) | Yes (`1.35.1`) | Yes (`1.35.1`) | Yes (`1.35.1`) | GitHub SHA-256 |
 | Valkey | `im4aLL/phlox` GitHub Releases (from `valkey-io/valkey`) | Yes (`8.1.1`, CI build) | Yes (`8.1.1`, CI build) | Yes (`8.1.1`, CI build) | Yes (`8.1.1`, CI build) | `.sha256` sidecar (pin SHA-256 after release) |
+| Memcached | `im4aLL/phlox` GitHub Releases (from `memcached.org`) | Yes (`1.6.38`, CI build) | Yes (`1.6.38`, CI build) | Yes (`1.6.38`, CI build) | Yes (`1.6.38`, CI build) | `.sha256` sidecar (pin SHA-256 after release) |
 
 ---
 
@@ -161,6 +162,27 @@ All URLs, checksums, archive layouts, and execution checks were verified live on
   - `macos-aarch64`: `https://github.com/im4aLL/phlox/releases/download/valkey-<version>/valkey-<version>-macos-aarch64.tar.gz`
 - **Archive Layout:** Flat `.tar.gz` (`strip_components: 0`) containing `bin/valkey-server`, `bin/valkey-cli`, and `COPYING`.
 - **Checksum Strategy:** Each release artifact ships with a matching `.tar.gz.sha256` sidecar file. Pinned `sha256` entries in `feeds/catalog.json` are pending the first `valkey-8.1.1` CI release publication.
+
+## 11. Memcached
+
+- **Upstream Source:** `https://memcached.org/` (BSD-3-Clause in-memory object caching daemon)
+- **CI Build Workflow:** `.github/workflows/build-memcached.yml` (`workflow_dispatch`) compiles `libevent` statically, builds relocatable `memcached` binaries with zero external Homebrew/system `libevent` dependency, includes the upstream `COPYING` BSD-3-Clause license notice, generates `.sha256` sidecars, and optionally publishes them to a GitHub Release (`memcached-<version>`).
+- **URL Pattern:**
+  - `linux-x86_64`: `https://github.com/im4aLL/phlox/releases/download/memcached-<version>/memcached-<version>-linux-x86_64.tar.gz`
+  - `linux-aarch64`: `https://github.com/im4aLL/phlox/releases/download/memcached-<version>/memcached-<version>-linux-aarch64.tar.gz`
+  - `macos-x86_64`: `https://github.com/im4aLL/phlox/releases/download/memcached-<version>/memcached-<version>-macos-x86_64.tar.gz`
+  - `macos-aarch64`: `https://github.com/im4aLL/phlox/releases/download/memcached-<version>/memcached-<version>-macos-aarch64.tar.gz`
+- **Archive Layout:** Flat `.tar.gz` (`strip_components: 0`) containing `bin/memcached` and `COPYING`.
+- **Checksum Strategy:** Each release artifact ships with a matching `.tar.gz.sha256` sidecar file. Pinned `sha256` entries in `feeds/catalog.json` are pending the first `memcached-1.6.38` CI release publication.
+- **PHP Extension Note:** Upstream `static-php-cli/bulk` omits `ext-memcached`. Phlox Doctor and the Services panel detect installed PHP runtimes with `ext-memcached` loaded via `php -m` and guide users to install a Phlox `+memcached` PHP variant (once published) or configure a custom PHP build.
+
+### Phlox-Built `+memcached` PHP Variant
+
+- **CI Build Workflow:** `.github/workflows/build-php-memcached.yml` (`workflow_dispatch`) compiles static PHP CLI and PHP-FPM binaries with `static-php-cli` (`spc`, default `2.8.6`) including `memcached`, `igbinary`, `msgpack`, and the standard extension set across all 4 targets (`linux-x86_64`, `linux-aarch64`, `macos-x86_64`, `macos-aarch64`).
+- **Why Static Builds:** Both Linux and macOS receive identical self-contained static binaries with `ext-memcached` compiled in, requiring zero `pecl` compilation or manual `php.ini` extension loading.
+- **Tag & Archive Naming:** Uses `-memcached` in release tags and filenames (`php-<version>-memcached`, `php-<version>-memcached-cli-<target>.tar.gz`, `php-<version>-memcached-fpm-<target>.tar.gz`) to avoid `+` URL encoding issues; the workflow summary outputs a ready-to-paste `feeds/catalog.json` snippet keyed as `<version>+memcached`.
+- **How to Trigger:** Run **Actions -> Build PHP Runtimes with Memcached** with the desired `php_version`, `spc_version`, and `extensions` (set `publish_release: true` to publish the GitHub Release and `.sha256` sidecars).
+- **Catalog Pinning Policy:** Only add `<version>+memcached` entries to `feeds/catalog.json` after the GitHub Release is published and all four targets have verified pinned SHA-256 digests.
 
 ---
 

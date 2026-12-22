@@ -376,7 +376,8 @@ fn project_references_runtime(project: &Project, runtime: RuntimeKind, version: 
         | RuntimeKind::PhpMyAdmin
         | RuntimeKind::Adminer
         | RuntimeKind::Mailpit
-        | RuntimeKind::Valkey => false,
+        | RuntimeKind::Valkey
+        | RuntimeKind::Memcached => false,
     }
 }
 

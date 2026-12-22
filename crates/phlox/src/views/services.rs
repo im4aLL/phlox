@@ -1,4 +1,4 @@
-//! GPUI Services view for managing global auxiliary services (Mailpit, Valkey).
+//! GPUI Services view for managing global auxiliary services (Mailpit, Valkey, Memcached).
 
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::component::{
@@ -12,7 +12,8 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use phlox_core::{
-    AuxiliaryServiceId, AuxiliaryServiceState, AuxiliaryServiceStatus, LogCategory, MAILPIT_DOMAIN,
+    AuxiliaryServiceId, AuxiliaryServiceState, AuxiliaryServiceStatus, LogCategory,
+    PhpMemcachedStatus, DEFAULT_MEMCACHED_MEMORY_MB, MAILPIT_DOMAIN,
 };
 
 use crate::app::{ActiveTab, PhloxApp};
@@ -27,6 +28,10 @@ pub struct ServicesInputs {
     pub mailpit_http: Option<Entity<InputState>>,
     /// Editable TCP port input for Valkey.
     pub valkey_port: Option<Entity<InputState>>,
+    /// Editable TCP port input for Memcached.
+    pub memcached_port: Option<Entity<InputState>>,
+    /// Editable memory limit (MB) input for Memcached.
+    pub memcached_memory: Option<Entity<InputState>>,
 }
 
 impl Default for ServicesInputs {
@@ -42,6 +47,8 @@ impl ServicesInputs {
             mailpit_smtp: None,
             mailpit_http: None,
             valkey_port: None,
+            memcached_port: None,
+            memcached_memory: None,
         }
     }
 
@@ -65,6 +72,20 @@ impl ServicesInputs {
             .get_or_insert_with(|| cx.new(|cx| InputState::new(window, cx).placeholder("6379")))
             .clone()
     }
+
+    /// Ensures the Memcached TCP port input exists and returns a cloned entity handle.
+    fn memcached_port_input(&mut self, window: &mut Window, cx: &mut App) -> Entity<InputState> {
+        self.memcached_port
+            .get_or_insert_with(|| cx.new(|cx| InputState::new(window, cx).placeholder("11211")))
+            .clone()
+    }
+
+    /// Ensures the Memcached memory limit (MB) input exists and returns a cloned entity handle.
+    fn memcached_memory_input(&mut self, window: &mut Window, cx: &mut App) -> Entity<InputState> {
+        self.memcached_memory
+            .get_or_insert_with(|| cx.new(|cx| InputState::new(window, cx).placeholder("64")))
+            .clone()
+    }
 }
 
 /// Renders the dedicated Services tab displaying global toggleable auxiliary services.
@@ -86,19 +107,38 @@ pub fn render_services_view(
         .status_for(AuxiliaryServiceId::Valkey)
         .cloned()
         .unwrap_or_else(default_valkey_status);
+    let memcached = app
+        .services
+        .status_for(AuxiliaryServiceId::Memcached)
+        .cloned()
+        .unwrap_or_else(default_memcached_status);
+    let php_memcached = app.services.php_memcached_statuses().to_vec();
 
     let sync_inputs = app.services.take_inputs_dirty();
     let smtp_input = app.services_inputs.smtp_input(window, cx);
     let http_input = app.services_inputs.http_input(window, cx);
     let valkey_port_input = app.services_inputs.valkey_port_input(window, cx);
+    let memcached_port_input = app.services_inputs.memcached_port_input(window, cx);
+    let memcached_memory_input = app.services_inputs.memcached_memory_input(window, cx);
 
     if sync_inputs {
         let smtp_str = mailpit.primary_port.to_string();
         let http_str = mailpit.secondary_port.unwrap_or(8025).to_string();
         let valkey_port_str = valkey.primary_port.to_string();
+        let memcached_port_str = memcached.primary_port.to_string();
+        let memcached_mem_str = memcached
+            .memory_mb
+            .unwrap_or(DEFAULT_MEMCACHED_MEMORY_MB)
+            .to_string();
         smtp_input.update(cx, |state, cx| state.set_value(smtp_str, window, cx));
         http_input.update(cx, |state, cx| state.set_value(http_str, window, cx));
         valkey_port_input.update(cx, |state, cx| state.set_value(valkey_port_str, window, cx));
+        memcached_port_input.update(cx, |state, cx| {
+            state.set_value(memcached_port_str, window, cx)
+        });
+        memcached_memory_input.update(cx, |state, cx| {
+            state.set_value(memcached_mem_str, window, cx)
+        });
     }
 
     let feedback = app.services.feedback().cloned();
@@ -152,8 +192,35 @@ pub fn render_services_view(
         );
     }
 
+    if let Some(err) = memcached
+        .last_error
+        .clone()
+        .filter(|e| {
+            app.services
+                .should_show_service_error(AuxiliaryServiceId::Memcached, e)
+        })
+    {
+        let dismissed = err.clone();
+        content = content.child(
+            theme::status_alert("memcached-last-err", StatusTone::Warning, err).on_close(
+                cx.listener(move |this, _, _, cx| {
+                    this.services
+                        .dismiss_service_error(AuxiliaryServiceId::Memcached, dismissed.clone());
+                    cx.notify();
+                }),
+            ),
+        );
+    }
+
     content = content.child(render_mailpit_card(&mailpit, smtp_input, http_input, cx));
     content = content.child(render_valkey_card(&valkey, valkey_port_input, cx));
+    content = content.child(render_memcached_card(
+        &memcached,
+        &php_memcached,
+        memcached_port_input,
+        memcached_memory_input,
+        cx,
+    ));
 
     div()
         .size_full()
@@ -178,6 +245,7 @@ fn default_mailpit_status() -> AuxiliaryServiceStatus {
         expose_https: cfg.expose_https,
         enabled: cfg.enabled,
         autostart: cfg.autostart,
+        memory_mb: None,
         memory_bytes: None,
         last_error: None,
     }
@@ -199,6 +267,29 @@ fn default_valkey_status() -> AuxiliaryServiceStatus {
         expose_https: false,
         enabled: cfg.enabled,
         autostart: cfg.autostart,
+        memory_mb: None,
+        memory_bytes: None,
+        last_error: None,
+    }
+}
+
+/// Builds a stopped default [`AuxiliaryServiceStatus`] snapshot for Memcached.
+fn default_memcached_status() -> AuxiliaryServiceStatus {
+    let cfg = AuxiliaryServiceId::Memcached.default_config();
+
+    AuxiliaryServiceStatus {
+        service_id: AuxiliaryServiceId::Memcached,
+        state: AuxiliaryServiceState::Stopped,
+        version: None,
+        pid: None,
+        primary_port: cfg.memcached_port(),
+        secondary_port: None,
+        web_ui_url: None,
+        https_url: None,
+        expose_https: false,
+        enabled: cfg.enabled,
+        autostart: cfg.autostart,
+        memory_mb: Some(cfg.memcached_memory_mb()),
         memory_bytes: None,
         last_error: None,
     }
@@ -435,6 +526,266 @@ fn render_valkey_port_controls(
                     let client = this.ipc_client();
                     this.services
                         .toggle_autostart(AuxiliaryServiceId::Valkey, client.as_ref());
+                    cx.notify();
+                })),
+        )
+}
+
+/// Renders the Memcached auxiliary service card with status, controls, settings, and `ext-memcached` notice.
+fn render_memcached_card(
+    memcached: &AuxiliaryServiceStatus,
+    php_memcached: &[PhpMemcachedStatus],
+    port_input: Entity<InputState>,
+    memory_input: Entity<InputState>,
+    cx: &mut Context<PhloxApp>,
+) -> impl IntoElement {
+    let theme = cx.theme();
+    let muted = theme.muted_foreground;
+    let border_color = theme.border;
+    let card_bg = theme.background;
+    let radius = theme.radius;
+    let is_running = memcached.state == AuxiliaryServiceState::Running;
+    let is_installed = memcached.version.is_some();
+    let (badge_label, badge_tone) = service_status_badge(is_installed, is_running);
+    let version_text = memcached.version.as_deref().unwrap_or("not installed");
+    let conn_addr = format!("127.0.0.1:{}", memcached.primary_port);
+    let memory_limit_mb = memcached.memory_mb.unwrap_or(DEFAULT_MEMCACHED_MEMORY_MB);
+
+    let mut meta_parts = vec![
+        format!("Version: {version_text}"),
+        format!("Endpoint: {conn_addr}"),
+        format!("Limit: {memory_limit_mb} MB"),
+    ];
+    if let Some(pid) = memcached.pid {
+        meta_parts.push(format!("PID: {pid}"));
+    }
+    if let Some(mem) = memcached.memory_bytes {
+        meta_parts.push(format!("Memory: {}", format_bytes(mem)));
+    }
+
+    let copy_addr = conn_addr.clone();
+    let feedback_addr = conn_addr.clone();
+    let info_row = h_flex()
+        .w_full()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .child(div().text_xs().text_color(muted).child(meta_parts.join("  |  ")))
+        .child(
+            h_flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    Button::new("memcached-copy-endpoint")
+                        .outline()
+                        .small()
+                        .label("Copy Endpoint")
+                        .on_click(cx.listener(move |this, _ev, _window, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(copy_addr.clone()));
+                            this.services.set_feedback(Ok(format!(
+                                "Copied Memcached endpoint {feedback_addr}."
+                            )));
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    Button::new("memcached-view-logs")
+                        .outline()
+                        .small()
+                        .label("Logs")
+                        .on_click(cx.listener(|this, _ev, _window, cx| {
+                            this.active_tab = ActiveTab::Logs;
+                            this.logs.select_source(LogCategory::Service, "memcached");
+                            cx.notify();
+                        })),
+                ),
+        );
+
+    let mut card = v_flex()
+        .w_full()
+        .p_4()
+        .gap_3()
+        .rounded(radius)
+        .bg(card_bg)
+        .border_1()
+        .border_color(border_color)
+        .child(
+            h_flex()
+                .w_full()
+                .flex_wrap()
+                .items_start()
+                .justify_between()
+                .gap_3()
+                .child(render_service_card_heading(
+                    "Memcached",
+                    "In-memory object and session caching daemon.",
+                    badge_label,
+                    badge_tone,
+                    cx,
+                ))
+                .child(render_memcached_actions(is_installed, is_running, cx)),
+        )
+        .child(info_row)
+        .child(render_memcached_controls(
+            memcached,
+            port_input,
+            memory_input,
+            cx,
+        ));
+
+    if !php_memcached.is_empty() {
+        let with_ext: Vec<&str> = php_memcached
+            .iter()
+            .filter(|s| s.has_extension)
+            .map(|s| s.version.as_str())
+            .collect();
+        let without_ext: Vec<&str> = php_memcached
+            .iter()
+            .filter(|s| !s.has_extension)
+            .map(|s| s.version.as_str())
+            .collect();
+        let (tone, message) = if with_ext.is_empty() {
+            (
+                StatusTone::Warning,
+                format!(
+                    "PHP ext-memcached is not loaded in installed runtimes ({}). Default static-php-cli/bulk builds omit ext-memcached; install a Phlox +memcached PHP variant or custom PHP build in Runtimes for new Memcached().",
+                    without_ext.join(", ")
+                ),
+            )
+        } else if without_ext.is_empty() {
+            (
+                StatusTone::Success,
+                format!(
+                    "PHP ext-memcached loaded in all installed runtimes ({}).",
+                    with_ext.join(", ")
+                ),
+            )
+        } else {
+            (
+                StatusTone::Info,
+                format!(
+                    "PHP ext-memcached loaded in [{}], missing in [{}]. Install a Phlox +memcached PHP variant or custom PHP build for versions that need ext-memcached.",
+                    with_ext.join(", "),
+                    without_ext.join(", ")
+                ),
+            )
+        };
+        card = card.child(theme::status_alert("memcached-php-ext", tone, message));
+    }
+
+    card
+}
+
+/// Renders Install/Start/Stop/Restart buttons for Memcached.
+fn render_memcached_actions(
+    is_installed: bool,
+    is_running: bool,
+    cx: &mut Context<PhloxApp>,
+) -> impl IntoElement {
+    let mut actions = h_flex().flex_wrap().items_center().gap_2();
+
+    if !is_installed {
+        return actions.child(
+            Button::new("memcached-go-runtimes")
+                .primary()
+                .small()
+                .label("Install in Runtimes")
+                .on_click(cx.listener(|this, _ev, _window, cx| {
+                    this.active_tab = ActiveTab::Runtimes;
+                    this.runtimes.mark_dirty();
+                    cx.notify();
+                })),
+        );
+    }
+
+    actions = actions
+        .child(
+            Button::new("memcached-toggle")
+                .when(is_running, |b| b.danger().outline())
+                .when(!is_running, |b| b.primary())
+                .small()
+                .label(if is_running { "Stop" } else { "Start" })
+                .on_click(cx.listener(|this, _ev, _window, cx| {
+                    let client = this.ipc_client();
+                    this.services
+                        .toggle_service(AuxiliaryServiceId::Memcached, client.as_ref());
+                    cx.notify();
+                })),
+        )
+        .child(
+            Button::new("memcached-restart")
+                .outline()
+                .small()
+                .label("Restart")
+                .disabled(!is_running)
+                .on_click(cx.listener(|this, _ev, _window, cx| {
+                    let client = this.ipc_client();
+                    this.services
+                        .restart_service(AuxiliaryServiceId::Memcached, client.as_ref());
+                    cx.notify();
+                })),
+        );
+
+    actions
+}
+
+/// Renders editable port, memory limit (MB), and autostart controls for Memcached.
+fn render_memcached_controls(
+    memcached: &AuxiliaryServiceStatus,
+    port_input: Entity<InputState>,
+    memory_input: Entity<InputState>,
+    cx: &mut Context<PhloxApp>,
+) -> impl IntoElement {
+    let muted = cx.theme().muted_foreground;
+    let port_for_apply = port_input.clone();
+    let mem_for_apply = memory_input.clone();
+
+    h_flex()
+        .items_center()
+        .gap_2()
+        .flex_wrap()
+        .child(
+            h_flex()
+                .items_center()
+                .gap_1p5()
+                .child(div().text_xs().text_color(muted).child("Port"))
+                .child(div().w(px(88.0)).child(Input::new(&port_input).small())),
+        )
+        .child(
+            h_flex()
+                .items_center()
+                .gap_1p5()
+                .child(div().text_xs().text_color(muted).child("Memory (MB)"))
+                .child(div().w(px(80.0)).child(Input::new(&memory_input).small())),
+        )
+        .child(
+            Button::new("memcached-apply-settings")
+                .outline()
+                .small()
+                .label("Apply")
+                .on_click(cx.listener(move |this, _ev, _window, cx| {
+                    let raw_port = port_for_apply.read(cx).value().to_string();
+                    let raw_mem = mem_for_apply.read(cx).value().to_string();
+                    let client = this.ipc_client();
+                    this.services
+                        .apply_memcached_settings(&raw_port, &raw_mem, client.as_ref());
+                    cx.notify();
+                })),
+        )
+        .child(
+            Button::new("memcached-autostart")
+                .outline()
+                .small()
+                .label(if memcached.autostart {
+                    "Autostart: On"
+                } else {
+                    "Autostart: Off"
+                })
+                .on_click(cx.listener(|this, _ev, _window, cx| {
+                    let client = this.ipc_client();
+                    this.services
+                        .toggle_autostart(AuxiliaryServiceId::Memcached, client.as_ref());
                     cx.notify();
                 })),
         )

@@ -19,16 +19,16 @@ use crate::project::{
 };
 
 /// Current SQLite schema version stored in `PRAGMA user_version`.
-const SCHEMA_VERSION: u32 = 5;
+const SCHEMA_VERSION: u32 = 6;
 
 /// Busy timeout applied to SQLite connections so GUI, daemon, and CLI shims coexist safely.
 const SQLITE_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Well-known host and Phlox service ports that auto-allocated fallback database ports avoid.
-const RESERVED_DB_PORTS: &[u16] = &[80, 443, 1025, 2019, 3306, 5432, 6379, 8025, 18080, 33060, 53535];
+const RESERVED_DB_PORTS: &[u16] = &[80, 443, 1025, 2019, 3306, 5432, 6379, 8025, 11211, 18080, 33060, 53535];
 
 /// Core Phlox web/DNS/auxiliary infrastructure ports that even user-selected database ports must avoid.
-const RESERVED_INFRA_PORTS: &[u16] = &[80, 443, 1025, 2019, 6379, 8025, 18080, 53535];
+const RESERVED_INFRA_PORTS: &[u16] = &[80, 443, 1025, 2019, 6379, 8025, 11211, 18080, 53535];
 
 /// Maximum attempts when requesting a free non-reserved loopback port from the OS.
 const EPHEMERAL_PORT_MAX_ATTEMPTS: usize = 64;
@@ -1190,7 +1190,7 @@ impl ProjectRegistry {
         let row = self
             .conn
             .query_row(
-                "SELECT service_id, enabled, autostart, primary_port, secondary_port, expose_https
+                "SELECT service_id, enabled, autostart, primary_port, secondary_port, expose_https, memory_mb
                  FROM auxiliary_services
                  WHERE service_id = ?1",
                 params![service_id.as_str()],
@@ -1253,18 +1253,26 @@ impl ProjectRegistry {
             }
         }
 
+        if config.memory_mb == Some(0) {
+            return Err(RegistryError::InvalidAuxiliaryConfig {
+                service: config.service_id.as_str().to_string(),
+                reason: "memory limit must be greater than 0 MB".to_string(),
+            });
+        }
+
         let now = current_unix_timestamp();
 
         self.conn.execute(
             "INSERT INTO auxiliary_services (
-                service_id, enabled, autostart, primary_port, secondary_port, expose_https, created_at, updated_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)
+                service_id, enabled, autostart, primary_port, secondary_port, expose_https, memory_mb, created_at, updated_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)
             ON CONFLICT(service_id) DO UPDATE SET
                 enabled = excluded.enabled,
                 autostart = excluded.autostart,
                 primary_port = excluded.primary_port,
                 secondary_port = excluded.secondary_port,
                 expose_https = excluded.expose_https,
+                memory_mb = excluded.memory_mb,
                 updated_at = excluded.updated_at",
             params![
                 config.service_id.as_str(),
@@ -1273,6 +1281,7 @@ impl ProjectRegistry {
                 i64::from(config.primary_port),
                 config.secondary_port.map(i64::from),
                 i64::from(config.expose_https),
+                config.memory_mb.map(i64::from),
                 now,
             ],
         )?;
@@ -1374,6 +1383,7 @@ fn initialize_schema(conn: &Connection) -> Result<(), RegistryError> {
             primary_port INTEGER NOT NULL CHECK (primary_port > 0 AND primary_port <= 65535),
             secondary_port INTEGER CHECK (secondary_port IS NULL OR (secondary_port > 0 AND secondary_port <= 65535)),
             expose_https INTEGER NOT NULL DEFAULT 0,
+            memory_mb INTEGER CHECK (memory_mb IS NULL OR memory_mb > 0),
             created_at INTEGER NOT NULL,
             updated_at INTEGER NOT NULL
         );",
@@ -1390,6 +1400,12 @@ fn initialize_schema(conn: &Connection) -> Result<(), RegistryError> {
     ensure_column_exists(conn, "projects", "sort_order", "INTEGER NOT NULL DEFAULT 0")?;
     ensure_column_exists(conn, "projects", "is_pinned", "INTEGER NOT NULL DEFAULT 0")?;
     ensure_column_exists(conn, "projects", "last_started_at", "INTEGER")?;
+    ensure_column_exists(
+        conn,
+        "auxiliary_services",
+        "memory_mb",
+        "INTEGER CHECK (memory_mb IS NULL OR memory_mb > 0)",
+    )?;
 
     let current_version: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
 
@@ -1584,6 +1600,7 @@ fn map_auxiliary_service_row(row: &Row<'_>) -> rusqlite::Result<AuxiliaryService
     let primary_port = row.get::<_, i64>(3)? as u16;
     let secondary_port = row.get::<_, Option<i64>>(4)?.map(|p| p as u16);
     let expose_https = row.get::<_, i64>(5)? != 0;
+    let memory_mb = row.get::<_, Option<i64>>(6)?.map(|m| m as u32);
 
     Ok(AuxiliaryServiceConfig {
         service_id,
@@ -1592,5 +1609,6 @@ fn map_auxiliary_service_row(row: &Row<'_>) -> rusqlite::Result<AuxiliaryService
         primary_port,
         secondary_port,
         expose_https,
+        memory_mb,
     })
 }

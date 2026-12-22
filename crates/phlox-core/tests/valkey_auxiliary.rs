@@ -133,6 +133,7 @@ fn registry_persists_valkey_config_and_reserves_port_6379() {
         primary_port: 6389,
         secondary_port: None,
         expose_https: false,
+        memory_mb: None,
     };
     registry
         .upsert_auxiliary_service_config(&updated)
@@ -171,6 +172,7 @@ fn valkey_port_conflict_and_doctor_integration() {
             primary_port: port,
             secondary_port: None,
             expose_https: false,
+            memory_mb: None,
         })
         .expect("save valkey cfg");
 
@@ -216,6 +218,7 @@ fn valkey_port_conflict_and_doctor_integration() {
             expose_https: false,
             enabled: true,
             autostart: false,
+            memory_mb: None,
             memory_bytes: None,
             last_error: None,
         }],

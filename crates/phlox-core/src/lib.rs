@@ -27,8 +27,11 @@ pub mod uninstall;
 
 pub use archive::{extract_archive, ArchiveError};
 pub use auxiliary::{
-    AuxiliaryServiceConfig, AuxiliaryServiceId, AuxiliaryServiceState, AuxiliaryServiceStatus,
-    DEFAULT_MAILPIT_HTTP_PORT, DEFAULT_MAILPIT_SMTP_PORT, DEFAULT_VALKEY_PORT, MAILPIT_DOMAIN,
+    inspect_php_memcached_support, parse_php_modules_has_memcached,
+    php_binary_has_memcached_extension, AuxiliaryServiceConfig, AuxiliaryServiceId,
+    AuxiliaryServiceState, AuxiliaryServiceStatus, PhpMemcachedStatus, DEFAULT_MAILPIT_HTTP_PORT,
+    DEFAULT_MAILPIT_SMTP_PORT, DEFAULT_MEMCACHED_MEMORY_MB, DEFAULT_MEMCACHED_PORT,
+    DEFAULT_VALKEY_PORT, MAILPIT_DOMAIN,
 };
 pub use ca_trust::{
     apply_ca_trust_plan_to_root, build_ca_trust_plan, build_elevated_ca_trust_command,
@@ -104,16 +107,17 @@ pub use paths::{
     project_error_log_path, project_logs_dir, resolve_db_path, resolve_phlox_dir,
     resolve_runtimes_dir, resolve_socket_path, resolve_ui_state_path, run_dir_from_phlox_dir,
     runtime_install_dir, service_log_path, service_logs_dir, tmp_dir_from_phlox_dir,
-    ui_state_path_from_phlox_dir, valkey_conf_path, valkey_data_dir, valkey_log_path,
-    valkey_pid_path, BIN_DIR_NAME, CADDY_DIR_NAME, CADDY_LOCAL_CA_REL_PATH,
+    ui_state_path_from_phlox_dir, memcached_log_path, memcached_pid_path, valkey_conf_path,
+    valkey_data_dir, valkey_log_path, valkey_pid_path, BIN_DIR_NAME, CADDY_DIR_NAME,
+    CADDY_LOCAL_CA_REL_PATH,
     COMPOSER_DIR_NAME, COMPOSER_PHAR_FILE_NAME, DATA_DIR_NAME, ONBOARDING_FILE_NAME,
     PHLOX_DATA_DIR_ENV, PHLOX_DB_ENV, PHLOX_HOME_ENV, PHLOX_RUNTIMES_ENV, PHLOX_SOCKET_ENV,
     PHP_INI_FILE_NAME, PROJECT_LOGS_DIR_NAME, SERVICE_LOGS_DIR_NAME, TMP_DIR_NAME,
     UI_STATE_FILE_NAME,
 };
 pub use ports::{
-    check_caddy_ports, check_mailpit_ports, check_valkey_ports, probe_port_conflict,
-    PortCheckOptions, PortConflict,
+    check_caddy_ports, check_mailpit_ports, check_memcached_ports, check_valkey_ports,
+    probe_port_conflict, PortCheckOptions, PortConflict,
 };
 pub use process_memory::{current_process_rss_bytes, ProcessMemorySnapshot};
 pub use project::{

@@ -1,17 +1,20 @@
-//! State controller for the Services panel managing global auxiliary services (Mailpit, Valkey).
+//! State controller for the Services panel managing global auxiliary services (Mailpit, Valkey, Memcached).
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use phlox_core::{
-    probe_port_conflict, resolve_db_path, AuxiliaryServiceConfig, AuxiliaryServiceId,
-    AuxiliaryServiceState, AuxiliaryServiceStatus, IpcClient, ProjectRegistry,
+    inspect_php_memcached_support, probe_port_conflict, resolve_db_path, resolve_runtimes_dir,
+    AuxiliaryServiceConfig, AuxiliaryServiceId, AuxiliaryServiceState, AuxiliaryServiceStatus,
+    IpcClient, PhpMemcachedStatus, ProjectRegistry,
 };
 
 /// State controller for the Phlox Services page.
 pub struct ServicesPanel {
     db_path: Option<PathBuf>,
+    runtimes_dir: Option<PathBuf>,
     statuses: Vec<AuxiliaryServiceStatus>,
+    php_memcached: Vec<PhpMemcachedStatus>,
     dirty: bool,
     inputs_dirty: bool,
     feedback: Option<Result<String, String>>,
@@ -19,16 +22,23 @@ pub struct ServicesPanel {
 }
 
 impl ServicesPanel {
-    /// Creates a [`ServicesPanel`] using the default SQLite registry path.
+    /// Creates a [`ServicesPanel`] using the default SQLite registry and runtimes directory paths.
     pub fn open_default() -> Self {
-        Self::with_db_path(resolve_db_path(None).ok())
+        Self::with_paths(resolve_db_path(None).ok(), resolve_runtimes_dir(None).ok())
     }
 
     /// Creates a [`ServicesPanel`] backed by an explicit SQLite `db_path`.
     pub fn with_db_path(db_path: Option<PathBuf>) -> Self {
+        Self::with_paths(db_path, None)
+    }
+
+    /// Creates a [`ServicesPanel`] backed by explicit SQLite `db_path` and `runtimes_dir`.
+    pub fn with_paths(db_path: Option<PathBuf>, runtimes_dir: Option<PathBuf>) -> Self {
         Self {
             db_path,
+            runtimes_dir,
             statuses: Vec::new(),
+            php_memcached: Vec::new(),
             dirty: true,
             inputs_dirty: false,
             feedback: None,
@@ -86,6 +96,11 @@ impl ServicesPanel {
         self.statuses.iter().find(|s| s.service_id == service_id)
     }
 
+    /// Returns cached `ext-memcached` compatibility snapshots for installed PHP runtimes.
+    pub fn php_memcached_statuses(&self) -> &[PhpMemcachedStatus] {
+        &self.php_memcached
+    }
+
     /// Refreshes service states from `phloxd` if connected, or falls back to persisted SQLite config.
     pub fn ensure_fresh(&mut self, ipc_client: Option<&IpcClient>) {
         if self.dirty {
@@ -93,8 +108,19 @@ impl ServicesPanel {
         }
     }
 
-    /// Reloads service states from `phloxd` (or SQLite defaults when offline).
+    /// Reloads service states from `phloxd` (or SQLite defaults when offline) and refreshes
+    /// `ext-memcached` availability across installed PHP runtimes.
     pub fn refresh(&mut self, ipc_client: Option<&IpcClient>) {
+        self.refresh_statuses(ipc_client);
+        self.php_memcached = self
+            .runtimes_dir
+            .as_deref()
+            .map(inspect_php_memcached_support)
+            .unwrap_or_default();
+    }
+
+    /// Reloads only service runtime states without re-probing installed PHP binaries.
+    fn refresh_statuses(&mut self, ipc_client: Option<&IpcClient>) {
         let loaded = ipc_client
             .and_then(|client| client.list_auxiliary_service_states().ok())
             .unwrap_or_else(|| load_offline_statuses(self.db_path.as_deref()));
@@ -161,7 +187,7 @@ impl ServicesPanel {
                 self.replace_status(updated);
             }
             Err(err) => {
-                self.refresh(Some(client));
+                self.refresh_statuses(Some(client));
                 self.feedback = Some(Err(err.to_string()));
             }
         }
@@ -181,6 +207,18 @@ impl ServicesPanel {
                 return;
             }
         };
+
+        if let Err(msg) = self.validate_auxiliary_port_collisions(AuxiliaryServiceId::Mailpit, smtp_port)
+        {
+            self.feedback = Some(Err(msg));
+            return;
+        }
+
+        if let Err(msg) = self.validate_auxiliary_port_collisions(AuxiliaryServiceId::Mailpit, http_port)
+        {
+            self.feedback = Some(Err(msg));
+            return;
+        }
 
         let is_running = self
             .status_for(AuxiliaryServiceId::Mailpit)
@@ -207,7 +245,7 @@ impl ServicesPanel {
             self.feedback = Some(Ok(format!(
                 "Saved Mailpit ports (SMTP {smtp_port}, UI {http_port})."
             )));
-            self.refresh(ipc_client);
+            self.refresh_statuses(ipc_client);
         }
     }
 
@@ -238,21 +276,8 @@ impl ServicesPanel {
             }
         };
 
-        const RESERVED_INFRA_PORTS: &[u16] = &[80, 443, 1025, 2019, 8025, 18080, 53535];
-        if RESERVED_INFRA_PORTS.contains(&port) {
-            self.feedback = Some(Err(format!(
-                "Port {port} is reserved for Phlox infrastructure services. Choose a different port for Valkey."
-            )));
-            return;
-        }
-
-        let mailpit_cfg = self.load_config(AuxiliaryServiceId::Mailpit);
-        if port == mailpit_cfg.smtp_port() || port == mailpit_cfg.http_port() {
-            self.feedback = Some(Err(format!(
-                "Port {port} collides with Mailpit's configured port (SMTP {}, HTTP UI {}). Choose a different port for Valkey.",
-                mailpit_cfg.smtp_port(),
-                mailpit_cfg.http_port()
-            )));
+        if let Err(msg) = self.validate_auxiliary_port_collisions(AuxiliaryServiceId::Valkey, port) {
+            self.feedback = Some(Err(msg));
             return;
         }
 
@@ -285,8 +310,111 @@ impl ServicesPanel {
             self.restart_service(AuxiliaryServiceId::Valkey, ipc_client);
         } else {
             self.feedback = Some(Ok(format!("Saved Valkey port ({port}).")));
-            self.refresh(ipc_client);
+            self.refresh_statuses(ipc_client);
         }
+    }
+
+    /// Validates and persists custom TCP port and memory limit (MB) for Memcached, restarting if running.
+    pub fn apply_memcached_settings(
+        &mut self,
+        raw_port: &str,
+        raw_memory_mb: &str,
+        ipc_client: Option<&IpcClient>,
+    ) {
+        let port = match parse_port(raw_port, "Memcached port") {
+            Ok(port) => port,
+            Err(msg) => {
+                self.feedback = Some(Err(msg));
+                return;
+            }
+        };
+
+        let memory_mb = match parse_memory_mb(raw_memory_mb) {
+            Ok(limit) => limit,
+            Err(msg) => {
+                self.feedback = Some(Err(msg));
+                return;
+            }
+        };
+
+        if let Err(msg) =
+            self.validate_auxiliary_port_collisions(AuxiliaryServiceId::Memcached, port)
+        {
+            self.feedback = Some(Err(msg));
+            return;
+        }
+
+        let is_running = self
+            .status_for(AuxiliaryServiceId::Memcached)
+            .is_some_and(|s| s.state == AuxiliaryServiceState::Running);
+        let active_port = is_running
+            .then(|| {
+                self.status_for(AuxiliaryServiceId::Memcached)
+                    .map(|s| s.primary_port)
+            })
+            .flatten();
+
+        if active_port != Some(port) {
+            if let Some(conflict) = probe_port_conflict("Memcached", "127.0.0.1", port, true) {
+                self.feedback = Some(Err(conflict.summary()));
+                return;
+            }
+        }
+
+        let mut cfg = self.load_config(AuxiliaryServiceId::Memcached);
+        cfg.primary_port = port;
+        cfg.memory_mb = Some(memory_mb);
+
+        if let Err(err) = self.save_config(&cfg) {
+            self.feedback = Some(Err(err));
+            return;
+        }
+
+        if is_running {
+            self.restart_service(AuxiliaryServiceId::Memcached, ipc_client);
+        } else {
+            self.feedback = Some(Ok(format!(
+                "Saved Memcached settings (port {port}, {memory_mb} MB)."
+            )));
+            self.refresh_statuses(ipc_client);
+        }
+    }
+
+    /// Rejects ports reserved by core infrastructure or already assigned to another auxiliary service.
+    fn validate_auxiliary_port_collisions(
+        &self,
+        service_id: AuxiliaryServiceId,
+        port: u16,
+    ) -> Result<(), String> {
+        const CORE_RESERVED_PORTS: &[u16] = &[80, 443, 2019, 18080, 53535];
+        if CORE_RESERVED_PORTS.contains(&port) {
+            return Err(format!(
+                "Port {port} is reserved for Phlox infrastructure services. Choose a different port for {}.",
+                service_id.display_name()
+            ));
+        }
+
+        for other_id in AuxiliaryServiceId::ALL {
+            if other_id == service_id {
+                continue;
+            }
+            let other_cfg = self.load_config(other_id);
+            let default_cfg = other_id.default_config();
+            let collides_configured =
+                port == other_cfg.primary_port || other_cfg.secondary_port == Some(port);
+            let collides_default =
+                port == default_cfg.primary_port || default_cfg.secondary_port == Some(port);
+
+            if collides_configured || collides_default {
+                return Err(format!(
+                    "Port {port} is reserved for or collides with {}. Choose a different port for {}.",
+                    other_id.display_name(),
+                    service_id.display_name()
+                ));
+            }
+        }
+
+        Ok(())
     }
 
     /// Toggles autostart for `service_id` and persists it to SQLite.
@@ -308,7 +436,7 @@ impl ServicesPanel {
             "{} autostart {state_label}.",
             service_id.display_name()
         )));
-        self.refresh(ipc_client);
+        self.refresh_statuses(ipc_client);
     }
 
     /// Toggles HTTPS exposure via Caddy (`mailpit.test`) for `service_id` and refreshes Caddy if running.
@@ -341,7 +469,7 @@ impl ServicesPanel {
                 "{} HTTPS (mailpit.test) {state_label}.",
                 service_id.display_name()
             )));
-            self.refresh(ipc_client);
+            self.refresh_statuses(ipc_client);
         }
     }
 
@@ -410,6 +538,7 @@ fn load_offline_statuses(db_path: Option<&std::path::Path>) -> Vec<AuxiliaryServ
                         expose_https: cfg.expose_https,
                         enabled: cfg.enabled,
                         autostart: cfg.autostart,
+                        memory_mb: None,
                         memory_bytes: None,
                         last_error: None,
                     }
@@ -426,6 +555,23 @@ fn load_offline_statuses(db_path: Option<&std::path::Path>) -> Vec<AuxiliaryServ
                     expose_https: false,
                     enabled: cfg.enabled,
                     autostart: cfg.autostart,
+                    memory_mb: None,
+                    memory_bytes: None,
+                    last_error: None,
+                },
+                AuxiliaryServiceId::Memcached => AuxiliaryServiceStatus {
+                    service_id,
+                    state: AuxiliaryServiceState::Stopped,
+                    version: None,
+                    pid: None,
+                    primary_port: cfg.memcached_port(),
+                    secondary_port: None,
+                    web_ui_url: None,
+                    https_url: None,
+                    expose_https: false,
+                    enabled: cfg.enabled,
+                    autostart: cfg.autostart,
+                    memory_mb: Some(cfg.memcached_memory_mb()),
                     memory_bytes: None,
                     last_error: None,
                 },
@@ -483,6 +629,22 @@ fn parse_port(raw: &str, label: &str) -> Result<u16, String> {
     }
 
     Ok(port)
+}
+
+/// Parses a positive Memcached memory limit in MB (`1..=65536`).
+fn parse_memory_mb(raw: &str) -> Result<u32, String> {
+    let trimmed = raw.trim();
+    let limit = trimmed.parse::<u32>().map_err(|_| {
+        format!("Invalid Memcached memory limit `{trimmed}`. Enter a number between 1 and 65536 MB.")
+    })?;
+
+    if limit == 0 || limit > 65536 {
+        return Err(format!(
+            "Invalid Memcached memory limit `{limit}`. Enter a number between 1 and 65536 MB."
+        ));
+    }
+
+    Ok(limit)
 }
 
 #[cfg(test)]
@@ -611,5 +773,60 @@ mod tests {
         assert!(updated.autostart);
 
         let _ = std::fs::remove_dir_all(db_path.parent().unwrap());
+    }
+
+    #[test]
+    fn apply_memcached_settings_validates_and_persists_offline() {
+        let db_path = temp_db_path("memcached-settings");
+        let mut panel = ServicesPanel::with_db_path(Some(db_path.clone()));
+        panel.refresh(None);
+
+        panel.apply_memcached_settings("0", "64", None);
+        assert!(matches!(panel.feedback(), Some(Err(_))));
+
+        panel.apply_memcached_settings("11211", "0", None);
+        assert!(matches!(panel.feedback(), Some(Err(msg)) if msg.contains("memory")));
+
+        panel.apply_memcached_settings("6379", "64", None);
+        assert!(matches!(panel.feedback(), Some(Err(msg)) if msg.contains("reserved")));
+
+        let free_port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        panel.apply_memcached_settings(&free_port.to_string(), "128", None);
+        panel.toggle_autostart(AuxiliaryServiceId::Memcached, None);
+
+        let updated = panel
+            .status_for(AuxiliaryServiceId::Memcached)
+            .expect("updated memcached status");
+        assert_eq!(updated.primary_port, free_port);
+        assert_eq!(updated.memory_mb, Some(128));
+        assert!(updated.autostart);
+
+        let _ = std::fs::remove_dir_all(db_path.parent().unwrap());
+    }
+
+    #[test]
+    fn with_paths_loads_php_memcached_statuses_on_refresh() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let db_path = temp_db_path("memcached-php-ext");
+        let root = db_path.parent().unwrap();
+        let runtimes_dir = root.join("runtimes");
+        let php_bin_dir = runtimes_dir.join("php/8.4.1/bin");
+        std::fs::create_dir_all(&php_bin_dir).expect("create fake php dir");
+        let php_bin = php_bin_dir.join("php");
+        std::fs::write(&php_bin, "#!/bin/sh\necho memcached\n").expect("write fake php");
+        let mut perms = std::fs::metadata(&php_bin).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&php_bin, perms).unwrap();
+
+        let mut panel = ServicesPanel::with_paths(Some(db_path.clone()), Some(runtimes_dir));
+        assert!(panel.php_memcached_statuses().is_empty());
+
+        panel.refresh(None);
+        assert_eq!(panel.php_memcached_statuses().len(), 1);
+        assert_eq!(panel.php_memcached_statuses()[0].version, "8.4.1");
+        assert!(panel.php_memcached_statuses()[0].has_extension);
+
+        let _ = std::fs::remove_dir_all(root);
     }
 }

@@ -247,6 +247,16 @@ pub fn valkey_pid_path(run_dir: &Path) -> PathBuf {
     run_dir.join("valkey.pid")
 }
 
+/// Returns the Memcached service diagnostic log path (`<phlox_dir>/logs/services/memcached.log`).
+pub fn memcached_log_path(phlox_dir: &Path) -> PathBuf {
+    service_log_path(phlox_dir, "memcached")
+}
+
+/// Returns the Memcached PID file path (`<run_dir>/memcached.pid`).
+pub fn memcached_pid_path(run_dir: &Path) -> PathBuf {
+    run_dir.join("memcached.pid")
+}
+
 /// Returns Caddy's persistent data directory (`<phlox_dir>/caddy`).
 pub fn caddy_data_dir_from_phlox_dir(phlox_dir: &Path) -> PathBuf {
     phlox_dir.join(CADDY_DIR_NAME)

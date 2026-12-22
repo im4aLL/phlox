@@ -1,0 +1,168 @@
+name: Build PHP Runtimes with Memcached
+
+on:
+  workflow_dispatch:
+    inputs:
+      php_version:
+        description: "PHP version to build (e.g. 8.4.23)"
+        required: true
+        default: "8.4.23"
+      spc_version:
+        description: "static-php-cli (spc) release version"
+        required: true
+        default: "2.8.6"
+      extensions:
+        description: "Comma-separated PHP extensions to compile (includes memcached, igbinary, msgpack)"
+        required: true
+        default: "bcmath,bz2,curl,exif,fileinfo,gd,gmp,igbinary,intl,mbstring,memcached,msgpack,mysqli,opcache,openssl,pcntl,pdo,pdo_mysql,pdo_pgsql,pdo_sqlite,pgsql,redis,soap,sodium,sqlite3,xml,xsl,zip"
+      publish_release:
+        description: "Publish tarballs and checksums to GitHub Release php-<version>-memcached"
+        type: boolean
+        required: true
+        default: false
+
+permissions:
+  contents: write
+
+env:
+  PHP_VERSION: ${{ inputs.php_version }}
+  SPC_VERSION: ${{ inputs.spc_version }}
+  PHP_EXTENSIONS: ${{ inputs.extensions }}
+
+jobs:
+  build:
+    name: Build PHP ${{ inputs.php_version }}+memcached (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x86_64
+            os: ubuntu-24.04
+          - target: linux-aarch64
+            os: ubuntu-24.04-arm
+          - target: macos-x86_64
+            os: macos-15-intel
+          - target: macos-aarch64
+            os: macos-15
+
+    steps:
+      - name: Install static-php-cli (spc)
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          mkdir -p spc-bin dist
+          curl -fsSL "https://github.com/crazywhalecc/static-php-cli/releases/download/${SPC_VERSION}/spc-${TARGET}.tar.gz" -o spc.tar.gz
+          tar -xzf spc.tar.gz -C spc-bin
+          chmod +x spc-bin/spc
+
+      - name: Download sources and compile PHP CLI + PHP-FPM
+        run: |
+          ./spc-bin/spc doctor --auto-fix
+          ./spc-bin/spc download --with-php="${PHP_VERSION}" --for-extensions="${PHP_EXTENSIONS}"
+          ./spc-bin/spc build --build-cli --build-fpm "${PHP_EXTENSIONS}"
+
+      - name: Verify built binaries and ext-memcached
+        run: |
+          test -x buildroot/bin/php
+          test -x buildroot/bin/php-fpm
+          buildroot/bin/php -v
+          buildroot/bin/php-fpm -v
+          MODULES="$(buildroot/bin/php -m)"
+          echo "${MODULES}" | grep -iq '^memcached$'
+          for ext in igbinary msgpack; do
+            if printf ',%s,' "${PHP_EXTENSIONS}" | grep -iq ",${ext},"; then
+              echo "${MODULES}" | grep -iq "^${ext}$"
+            fi
+          done
+
+      - name: Package flat tarballs for Phlox catalog
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          CLI_ARCHIVE="php-${PHP_VERSION}-memcached-cli-${TARGET}.tar.gz"
+          FPM_ARCHIVE="php-${PHP_VERSION}-memcached-fpm-${TARGET}.tar.gz"
+          tar -C buildroot/bin -czf "dist/${CLI_ARCHIVE}" ./php
+          tar -C buildroot/bin -czf "dist/${FPM_ARCHIVE}" ./php-fpm
+          (
+            cd dist
+            shasum -a 256 "${CLI_ARCHIVE}" > "${CLI_ARCHIVE}.sha256"
+            shasum -a 256 "${FPM_ARCHIVE}" > "${FPM_ARCHIVE}.sha256"
+            shasum -a 256 "${CLI_ARCHIVE}" "${FPM_ARCHIVE}" > "checksums-${TARGET}.sha256"
+          )
+          cat "dist/checksums-${TARGET}.sha256"
+
+      - name: Upload target archives
+        uses: actions/upload-artifact@v4
+        with:
+          name: php-${{ inputs.php_version }}-memcached-${{ matrix.target }}
+          path: dist/*
+
+  publish:
+    name: Aggregate checksums and publish release
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download all target archives
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Generate SHA-256 summary and catalog JSON snippet
+        env:
+          REPO: ${{ github.repository }}
+        run: |
+          TAG="php-${PHP_VERSION}-memcached"
+          BASE_URL="https://github.com/${REPO}/releases/download/${TAG}"
+          TARGETS=(linux-x86_64 linux-aarch64 macos-x86_64 macos-aarch64)
+          {
+            echo "### PHP ${PHP_VERSION}+memcached SHA-256 Checksums"
+            cat artifacts/checksums-*.sha256
+            echo ""
+            echo "Release base URL: ${BASE_URL}"
+            echo ""
+            echo "### Ready-to-paste feeds/catalog.json snippet"
+            echo '```json'
+            echo "\"${PHP_VERSION}+memcached\": {"
+            echo '  "cli": {'
+            for i in "${!TARGETS[@]}"; do
+              T="${TARGETS[$i]}"
+              CLI_ARCHIVE="php-${PHP_VERSION}-memcached-cli-${T}.tar.gz"
+              CLI_SHA="$(awk '{print $1}' "artifacts/${CLI_ARCHIVE}.sha256")"
+              COMMA=","
+              if [ "$i" -eq $((${#TARGETS[@]} - 1)) ]; then
+                COMMA=""
+              fi
+              echo "    \"${T}\": { \"url\": \"${BASE_URL}/${CLI_ARCHIVE}\", \"sha256\": \"${CLI_SHA}\", \"binary\": \"php\" }${COMMA}"
+            done
+            echo '  },'
+            echo '  "fpm": {'
+            for i in "${!TARGETS[@]}"; do
+              T="${TARGETS[$i]}"
+              FPM_ARCHIVE="php-${PHP_VERSION}-memcached-fpm-${T}.tar.gz"
+              FPM_SHA="$(awk '{print $1}' "artifacts/${FPM_ARCHIVE}.sha256")"
+              COMMA=","
+              if [ "$i" -eq $((${#TARGETS[@]} - 1)) ]; then
+                COMMA=""
+              fi
+              echo "    \"${T}\": { \"url\": \"${BASE_URL}/${FPM_ARCHIVE}\", \"sha256\": \"${FPM_SHA}\", \"binary\": \"php-fpm\" }${COMMA}"
+            done
+            echo '  }'
+            echo '}'
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish GitHub Release
+        if: ${{ inputs.publish_release }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="php-${PHP_VERSION}-memcached"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" artifacts/*.tar.gz artifacts/*.tar.gz.sha256 artifacts/checksums-*.sha256 --clobber
+          else
+            gh release create "$TAG" artifacts/*.tar.gz artifacts/*.tar.gz.sha256 artifacts/checksums-*.sha256 \
+              --title "PHP ${PHP_VERSION} + memcached" \
+              --notes "Relocatable static PHP ${PHP_VERSION} CLI and PHP-FPM builds with ext-memcached, ext-igbinary, and ext-msgpack for Phlox."
+          fi

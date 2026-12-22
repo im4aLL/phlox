@@ -473,6 +473,15 @@ pub enum RegistryError {
         reason: String,
     },
 
+    /// A persisted global auxiliary service configuration failed validation.
+    #[error("invalid configuration for auxiliary service `{service}`: {reason}")]
+    InvalidAuxiliaryConfig {
+        /// Auxiliary service identifier.
+        service: String,
+        /// Human-readable explanation of why the configuration was rejected.
+        reason: String,
+    },
+
     /// No project exists with the specified ID.
     #[error("project with id {0} was not found")]
     ProjectNotFound(i64),

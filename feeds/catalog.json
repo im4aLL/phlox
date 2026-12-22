@@ -802,6 +802,48 @@
           }
         }
       }
+    },
+    "memcached": {
+      "source": "im4aLL/phlox GitHub Releases (built from memcached.org with static libevent)",
+      "releases_api_url": "https://api.github.com/repos/im4aLL/phlox/releases",
+      "checksum_policy": "pinned_sha256",
+      "archive_format": "tar.gz",
+      "strip_components": 0,
+      "notes": "Relocatable Memcached tarballs containing bin/memcached (statically linked libevent) and BSD-3-Clause COPYING built by .github/workflows/build-memcached.yml. SHA-256 digests are pinned once the CI release memcached-1.6.38 is published.",
+      "versions": {
+        "1.6.38": {
+          "targets": {
+            "linux-x86_64": {
+              "url": "https://github.com/im4aLL/phlox/releases/download/memcached-1.6.38/memcached-1.6.38-linux-x86_64.tar.gz",
+              "sha256_url": "https://github.com/im4aLL/phlox/releases/download/memcached-1.6.38/memcached-1.6.38-linux-x86_64.tar.gz.sha256",
+              "binaries": {
+                "server": "bin/memcached"
+              }
+            },
+            "linux-aarch64": {
+              "url": "https://github.com/im4aLL/phlox/releases/download/memcached-1.6.38/memcached-1.6.38-linux-aarch64.tar.gz",
+              "sha256_url": "https://github.com/im4aLL/phlox/releases/download/memcached-1.6.38/memcached-1.6.38-linux-aarch64.tar.gz.sha256",
+              "binaries": {
+                "server": "bin/memcached"
+              }
+            },
+            "macos-x86_64": {
+              "url": "https://github.com/im4aLL/phlox/releases/download/memcached-1.6.38/memcached-1.6.38-macos-x86_64.tar.gz",
+              "sha256_url": "https://github.com/im4aLL/phlox/releases/download/memcached-1.6.38/memcached-1.6.38-macos-x86_64.tar.gz.sha256",
+              "binaries": {
+                "server": "bin/memcached"
+              }
+            },
+            "macos-aarch64": {
+              "url": "https://github.com/im4aLL/phlox/releases/download/memcached-1.6.38/memcached-1.6.38-macos-aarch64.tar.gz",
+              "sha256_url": "https://github.com/im4aLL/phlox/releases/download/memcached-1.6.38/memcached-1.6.38-macos-aarch64.tar.gz.sha256",
+              "binaries": {
+                "server": "bin/memcached"
+              }
+            }
+          }
+        }
+      }
     }
   }
 }

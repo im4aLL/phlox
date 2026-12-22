@@ -29,6 +29,7 @@ use thiserror::Error;
 use crate::caddy_client::{CaddyAdminClient, CaddyApiError};
 use crate::config::DaemonConfig;
 use crate::mailpit::{discover_installed_mailpit, MailpitSupervisor};
+use crate::memcached::{discover_installed_memcached, MemcachedSupervisor};
 use crate::mysql::{project_mysql_socket_path, MysqlSupervisor};
 use crate::postgres::PostgresSupervisor;
 use crate::valkey::{discover_installed_valkey, ValkeySupervisor};
@@ -195,6 +196,7 @@ pub struct ProcessSupervisor {
     mailpit_https_synced: bool,
     mailpit_caddy_error: Option<String>,
     valkey: ValkeySupervisor,
+    memcached: MemcachedSupervisor,
     httpd: Option<ManagedProcess>,
     caddy: Option<ManagedProcess>,
     caddy_listening_http: bool,
@@ -218,6 +220,7 @@ impl ProcessSupervisor {
             mailpit_https_synced: false,
             mailpit_caddy_error: None,
             valkey: ValkeySupervisor::new(),
+            memcached: MemcachedSupervisor::new(),
             httpd: None,
             caddy: None,
             caddy_listening_http: false,
@@ -324,6 +327,9 @@ impl ProcessSupervisor {
             root_pids.push(pid);
         }
         if let Some(pid) = self.valkey.pid() {
+            root_pids.push(pid);
+        }
+        if let Some(pid) = self.memcached.pid() {
             root_pids.push(pid);
         }
 
@@ -881,6 +887,11 @@ impl ProcessSupervisor {
                 cfg.enabled = true;
                 let _ = registry.upsert_auxiliary_service_config(&cfg);
             }
+            AuxiliaryServiceId::Memcached => {
+                self.memcached.start(&self.config, &cfg)?;
+                cfg.enabled = true;
+                let _ = registry.upsert_auxiliary_service_config(&cfg);
+            }
         }
 
         Ok(self.build_auxiliary_service_status(service))
@@ -913,6 +924,11 @@ impl ProcessSupervisor {
                 cfg.enabled = false;
                 let _ = registry.upsert_auxiliary_service_config(&cfg);
             }
+            AuxiliaryServiceId::Memcached => {
+                self.memcached.stop();
+                cfg.enabled = false;
+                let _ = registry.upsert_auxiliary_service_config(&cfg);
+            }
         }
 
         Ok(self.build_auxiliary_service_status(service))
@@ -935,6 +951,9 @@ impl ProcessSupervisor {
             }
             AuxiliaryServiceId::Valkey => {
                 self.valkey.stop();
+            }
+            AuxiliaryServiceId::Memcached => {
+                self.memcached.stop();
             }
         }
 
@@ -1032,6 +1051,7 @@ impl ProcessSupervisor {
                     expose_https: cfg.expose_https,
                     enabled: cfg.enabled,
                     autostart: cfg.autostart,
+                    memory_mb: None,
                     memory_bytes,
                     last_error,
                 }
@@ -1073,6 +1093,54 @@ impl ProcessSupervisor {
                     expose_https: false,
                     enabled: cfg.enabled,
                     autostart: cfg.autostart,
+                    memory_mb: None,
+                    memory_bytes,
+                    last_error,
+                }
+            }
+            AuxiliaryServiceId::Memcached => {
+                let running = self.memcached.is_running();
+                let installed_version = discover_installed_memcached(&self.config.runtimes_dir)
+                    .map(|(version, _bin)| version);
+                let version = self
+                    .memcached
+                    .version()
+                    .map(str::to_string)
+                    .or(installed_version);
+                let pid = if running { self.memcached.pid() } else { None };
+                let port = if running {
+                    self.memcached.port()
+                } else {
+                    cfg.memcached_port()
+                };
+                let memory_mb = if running {
+                    self.memcached.memory_mb()
+                } else {
+                    cfg.memcached_memory_mb()
+                };
+                let memory_bytes = pid.and_then(|p| {
+                    ProcessMemorySnapshot::capture()
+                        .and_then(|snapshot| snapshot.combined_tree_rss_bytes(&[p]))
+                });
+                let last_error = self.memcached.last_error().map(str::to_string);
+
+                AuxiliaryServiceStatus {
+                    service_id,
+                    state: if running {
+                        AuxiliaryServiceState::Running
+                    } else {
+                        AuxiliaryServiceState::Stopped
+                    },
+                    version,
+                    pid,
+                    primary_port: port,
+                    secondary_port: None,
+                    web_ui_url: None,
+                    https_url: None,
+                    expose_https: false,
+                    enabled: cfg.enabled,
+                    autostart: cfg.autostart,
+                    memory_mb: Some(memory_mb),
                     memory_bytes,
                     last_error,
                 }
@@ -1133,6 +1201,9 @@ impl ProcessSupervisor {
         }
         if let Some(valkey) = self.valkey.take_process() {
             processes.push(valkey);
+        }
+        if let Some(memcached) = self.memcached.take_process() {
+            processes.push(memcached);
         }
         self.mailpit_https_synced = false;
         self.mailpit_caddy_error = None;
@@ -1669,6 +1740,7 @@ impl ProcessSupervisor {
         self.postgres.reap_exited();
         self.mailpit.reap_if_exited();
         self.valkey.reap_if_exited();
+        self.memcached.reap_if_exited();
     }
 
     /// Loads a single project record from the configured SQLite registry.

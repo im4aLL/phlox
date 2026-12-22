@@ -619,6 +619,13 @@ fn render_runtime_row(
         {
             running_services.push(phlox_core::AuxiliaryServiceId::Valkey);
         }
+        if app
+            .services
+            .status_for(phlox_core::AuxiliaryServiceId::Memcached)
+            .is_some_and(|s| s.state == phlox_core::AuxiliaryServiceState::Running)
+        {
+            running_services.push(phlox_core::AuxiliaryServiceId::Memcached);
+        }
         let guard_ctx = crate::runtimes_panel::UninstallGuardContext {
             has_running_projects,
             running_services,
@@ -644,8 +651,13 @@ fn render_runtime_row(
                     .services
                     .status_for(phlox_core::AuxiliaryServiceId::Valkey)
                     .is_some_and(|s| s.state == phlox_core::AuxiliaryServiceState::Running);
+                let mc_running = this
+                    .services
+                    .status_for(phlox_core::AuxiliaryServiceId::Memcached)
+                    .is_some_and(|s| s.state == phlox_core::AuxiliaryServiceState::Running);
                 let blocked_by_aux = (runtime == RuntimeKind::Mailpit && mp_running)
                     || (runtime == RuntimeKind::Valkey && vk_running)
+                    || (runtime == RuntimeKind::Memcached && mc_running)
                     || (runtime == RuntimeKind::Caddy && mp_https);
                 if blocked_by_aux {
                     cx.notify();

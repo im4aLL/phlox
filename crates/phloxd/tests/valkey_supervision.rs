@@ -130,6 +130,7 @@ fn valkey_supervision_start_restart_stop_and_cleanup() {
             primary_port: port1,
             secondary_port: None,
             expose_https: false,
+            memory_mb: None,
         })
         .expect("save initial valkey config");
 
@@ -162,6 +163,7 @@ fn valkey_supervision_start_restart_stop_and_cleanup() {
             primary_port: port2,
             secondary_port: None,
             expose_https: false,
+            memory_mb: None,
         })
         .expect("update valkey port");
 
@@ -207,6 +209,7 @@ fn valkey_start_rejects_port_conflict() {
             primary_port: occupied_port,
             secondary_port: None,
             expose_https: false,
+            memory_mb: None,
         })
         .expect("save conflicting port");
 
@@ -236,6 +239,7 @@ fn valkey_autostart_survives_stop_project_and_recovers_orphan() {
             primary_port: port,
             secondary_port: None,
             expose_https: false,
+            memory_mb: None,
         })
         .expect("save autostart valkey config");
 

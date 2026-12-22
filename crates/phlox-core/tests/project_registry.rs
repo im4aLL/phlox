@@ -1264,7 +1264,7 @@ fn migrates_v2_database_to_v3_with_groups_and_ordering_columns() {
     let version: u32 = conn
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .expect("read user_version");
-    assert_eq!(version, 5);
+    assert_eq!(version, 6);
 }
 
 #[test]
@@ -1623,4 +1623,50 @@ fn composer_version_persists_validates_and_tracks_runtime_usage() {
         )
         .expect("update project to system default composer");
     assert_eq!(updated.composer_version, None);
+}
+
+#[test]
+fn migrates_v5_auxiliary_services_table_to_v6_with_memory_mb() {
+    let temp = TempDir::new("migrate-v5-to-v6");
+    let db_path = temp.path.join("phlox.db");
+
+    {
+        let conn = rusqlite::Connection::open(&db_path).expect("open raw v5 sqlite");
+        conn.execute_batch(
+            "CREATE TABLE auxiliary_services (
+                service_id TEXT PRIMARY KEY,
+                enabled INTEGER NOT NULL DEFAULT 0,
+                autostart INTEGER NOT NULL DEFAULT 0,
+                primary_port INTEGER NOT NULL CHECK (primary_port > 0 AND primary_port <= 65535),
+                secondary_port INTEGER CHECK (secondary_port IS NULL OR (secondary_port > 0 AND secondary_port <= 65535)),
+                expose_https INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+            INSERT INTO auxiliary_services (
+                service_id, enabled, autostart, primary_port, secondary_port, expose_https, created_at, updated_at
+            ) VALUES ('memcached', 1, 0, 11222, NULL, 0, 1000, 1000);
+            PRAGMA user_version = 5;",
+        )
+        .expect("seed v5 schema");
+    }
+
+    let registry = ProjectRegistry::open(&db_path).expect("open and migrate to v6");
+    let mc = registry
+        .get_auxiliary_service_config(phlox_core::AuxiliaryServiceId::Memcached)
+        .expect("read migrated memcached config");
+    assert!(mc.enabled);
+    assert_eq!(mc.primary_port, 11222);
+    assert_eq!(mc.memory_mb, None);
+    assert_eq!(
+        mc.memcached_memory_mb(),
+        phlox_core::DEFAULT_MEMCACHED_MEMORY_MB
+    );
+    drop(registry);
+
+    let conn = rusqlite::Connection::open(&db_path).expect("reopen raw sqlite");
+    let version: u32 = conn
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .expect("read user_version");
+    assert_eq!(version, 6);
 }

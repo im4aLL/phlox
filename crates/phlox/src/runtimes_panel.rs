@@ -56,6 +56,7 @@ impl RuntimeSection {
                 RuntimeKind::Adminer,
                 RuntimeKind::Mailpit,
                 RuntimeKind::Valkey,
+                RuntimeKind::Memcached,
             ],
         }
     }
@@ -221,6 +222,7 @@ impl RuntimesPanel {
         if let Some(service_id) = match entry.runtime {
             RuntimeKind::Mailpit => Some(AuxiliaryServiceId::Mailpit),
             RuntimeKind::Valkey => Some(AuxiliaryServiceId::Valkey),
+            RuntimeKind::Memcached => Some(AuxiliaryServiceId::Memcached),
             _ => None,
         } {
             if ctx.running_services.contains(&service_id) {
@@ -623,5 +625,29 @@ mod tests {
             &valkey_stopped
         )
         .is_none());
+
+        let memcached_entry = RuntimeVersionInfo {
+            runtime: RuntimeKind::Memcached,
+            version: "1.6.38".to_string(),
+            installed: true,
+            install_dir: PathBuf::from("/tmp/memcached"),
+            disk_usage_bytes: 1024,
+            referencing_projects: Vec::new(),
+            available_in_catalog: true,
+        };
+        let memcached_running = UninstallGuardContext {
+            has_running_projects: false,
+            running_services: vec![AuxiliaryServiceId::Memcached],
+            mailpit_https_active: false,
+        };
+        assert_eq!(
+            RuntimesPanel::uninstall_block_reason_with_context(
+                &memcached_entry,
+                false,
+                &memcached_running
+            )
+            .as_deref(),
+            Some("Stop Memcached in Services before uninstalling")
+        );
     }
 }

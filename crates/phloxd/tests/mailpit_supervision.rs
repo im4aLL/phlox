@@ -245,6 +245,7 @@ impl MailpitHarness {
                 primary_port: self.smtp_port,
                 secondary_port: Some(self.ui_port),
                 expose_https,
+                memory_mb: None,
             })
             .expect("save Mailpit config");
     }
@@ -327,6 +328,7 @@ fn mailpit_runs_without_projects_survives_stop_project_and_reloads_php_fpm() {
     // Doctor must NOT report false port conflict for Phlox's own running Mailpit.
     let doctor_ctx = DoctorContext {
         phlox_dir: h.data_dir.clone(),
+        runtimes_dir: None,
         system_root: h.root.clone(),
         setup_platform: SetupPlatform::MacOs,
         setup_config: SetupConfig::default(),
@@ -418,6 +420,7 @@ fn autostart_runs_even_when_enabled_is_false_and_failed_restart_cleans_up() {
             primary_port: blocked_port,
             secondary_port: Some(h.ui_port),
             expose_https: false,
+            memory_mb: None,
         })
         .expect("update config to blocked port");
 
