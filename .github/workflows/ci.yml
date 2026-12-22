@@ -17,7 +17,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Install Linux GPUI (Wayland/X11/Vulkan) and system tray dependencies
         if: runner.os == 'Linux'

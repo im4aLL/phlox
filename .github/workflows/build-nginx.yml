@@ -169,7 +169,7 @@ jobs:
           ./verify/bin/nginx -v
 
       - name: Upload target archive
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: nginx-${{ inputs.nginx_version }}-${{ matrix.target }}
           path: dist/*
@@ -180,7 +180,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Download all target archives
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: nginx-${{ inputs.nginx_version }}-*
           path: artifacts
@@ -200,6 +200,7 @@ jobs:
         if: ${{ inputs.publish_release }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
         run: |
           TAG="nginx-${{ inputs.nginx_version }}"
           if gh release view "$TAG" >/dev/null 2>&1; then
