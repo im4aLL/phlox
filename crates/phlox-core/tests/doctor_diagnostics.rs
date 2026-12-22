@@ -156,6 +156,7 @@ fn doctor_reports_all_pass_for_clean_linux_setup_with_real_registry_shims_and_ca
             public_subfolder: None,
             php_version: "8.4.23".to_string(),
             composer_version: None,
+            web_server: None,
             db_engine: None,
             db_version: None,
             db_name: None,
@@ -214,6 +215,7 @@ fn doctor_reports_all_pass_for_clean_linux_setup_with_real_registry_shims_and_ca
 
     let ctx = DoctorContext {
         phlox_dir: phlox_dir.clone(),
+        runtimes_dir: None,
         system_root,
         setup_platform,
         setup_config,
@@ -237,6 +239,7 @@ fn doctor_reports_all_pass_for_clean_linux_setup_with_real_registry_shims_and_ca
             port_conflicts: Vec::new(),
             startup_recovery: StartupRecoverySummary::default(),
             memory_bytes: None,
+            auxiliary_services: Vec::new(),
         }),
         daemon_error: None,
         running_project_count: 1,
@@ -298,6 +301,7 @@ fn doctor_surfaces_all_broken_setups_with_actionable_fix_hints_and_markdown_repo
 
     let ctx = DoctorContext {
         phlox_dir,
+        runtimes_dir: None,
         system_root,
         setup_platform: SetupPlatform::MacOs,
         setup_config: SetupConfig::default(),

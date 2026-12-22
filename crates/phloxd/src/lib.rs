@@ -3,12 +3,15 @@
 pub mod caddy_client;
 pub mod config;
 pub mod dns;
+pub mod mailpit;
+pub mod memcached;
 pub mod mysql;
 pub mod postgres;
 pub mod process;
 pub mod recovery;
 pub mod server;
 pub mod supervisor;
+pub mod valkey;
 
 pub use caddy_client::{CaddyAdminClient, CaddyApiError};
 pub use config::{

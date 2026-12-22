@@ -1,0 +1,200 @@
+name: Build Memcached Runtimes
+
+on:
+  workflow_dispatch:
+    inputs:
+      memcached_version:
+        description: "Memcached version to build from memcached.org (e.g. 1.6.38)"
+        required: true
+        default: "1.6.38"
+      libevent_version:
+        description: "libevent version to statically link (e.g. 2.1.12-stable)"
+        required: true
+        default: "2.1.12-stable"
+      publish_release:
+        description: "Publish tarballs and checksums to GitHub Release memcached-<version>"
+        type: boolean
+        required: true
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build Memcached ${{ inputs.memcached_version }} (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x86_64
+            os: ubuntu-24.04
+            host_flag: ""
+            arch_flags: ""
+          - target: linux-aarch64
+            os: ubuntu-24.04-arm
+            host_flag: ""
+            arch_flags: ""
+          - target: macos-x86_64
+            os: macos-15
+            host_flag: "--host=x86_64-apple-darwin"
+            arch_flags: "-arch x86_64"
+          - target: macos-aarch64
+            os: macos-15
+            host_flag: "--host=arm64-apple-darwin"
+            arch_flags: "-arch arm64"
+
+    steps:
+      - name: Install build dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config autoconf automake
+
+      - name: Download and build static libevent
+        run: |
+          EV_VER="${{ inputs.libevent_version }}"
+          mkdir -p src-libevent prefix
+          PREFIX="$(pwd)/prefix"
+          curl -fsSL "https://github.com/libevent/libevent/releases/download/release-${EV_VER}/libevent-${EV_VER}.tar.gz" -o libevent.tar.gz
+          tar -xzf libevent.tar.gz -C src-libevent --strip-components=1
+          JOBS="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)"
+          cd src-libevent
+          if [ -n "${{ matrix.arch_flags }}" ]; then
+            export CC="clang ${{ matrix.arch_flags }}"
+            export CFLAGS="${{ matrix.arch_flags }} -O2"
+            export LDFLAGS="${{ matrix.arch_flags }}"
+          else
+            export CFLAGS="-O2 -fPIC"
+          fi
+          ./configure \
+            --prefix="${PREFIX}" \
+            ${{ matrix.host_flag }} \
+            --disable-shared \
+            --enable-static \
+            --disable-openssl \
+            --disable-samples \
+            --disable-libevent-regress \
+            --disable-debug-mode
+          make -j"${JOBS}"
+          make install
+          test -f "${PREFIX}/lib/libevent.a"
+
+      - name: Download and compile Memcached with static libevent
+        run: |
+          VER="${{ inputs.memcached_version }}"
+          PREFIX="$(pwd)/prefix"
+          mkdir -p src-memcached dist stage/bin
+          curl -fsSL "https://memcached.org/files/memcached-${VER}.tar.gz" -o memcached-src.tar.gz
+          tar -xzf memcached-src.tar.gz -C src-memcached --strip-components=1
+          JOBS="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)"
+          cd src-memcached
+          if [ -n "${{ matrix.arch_flags }}" ]; then
+            export CC="clang ${{ matrix.arch_flags }}"
+            export CFLAGS="${{ matrix.arch_flags }} -O2 -I${PREFIX}/include"
+            export LDFLAGS="${{ matrix.arch_flags }} -L${PREFIX}/lib"
+            export ac_cv_c_endian=little
+            export ac_cv_c_alignment=none
+          else
+            export CFLAGS="-O2 -I${PREFIX}/include"
+            export LDFLAGS="-L${PREFIX}/lib"
+          fi
+          ./configure \
+            ${{ matrix.host_flag }} \
+            --with-libevent="${PREFIX}" \
+            --disable-docs \
+            --disable-dtrace \
+            --enable-64bit
+          make -j"${JOBS}"
+          test -x memcached
+
+      - name: Verify zero external libevent dependency
+        run: |
+          BIN="src-memcached/memcached"
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            ldd "${BIN}" || true
+            if ldd "${BIN}" 2>/dev/null | grep -i "libevent"; then
+              echo "ERROR: memcached dynamically links against libevent"
+              exit 1
+            fi
+          else
+            otool -L "${BIN}"
+            if otool -L "${BIN}" | grep -Ei "libevent|homebrew|/opt/homebrew|/usr/local"; then
+              echo "ERROR: memcached dynamically links against external libevent or Homebrew"
+              exit 1
+            fi
+          fi
+
+      - name: Package relocatable tarball with BSD-3-Clause license
+        run: |
+          VER="${{ inputs.memcached_version }}"
+          TARGET="${{ matrix.target }}"
+          ARCHIVE="memcached-${VER}-${TARGET}.tar.gz"
+          cp src-memcached/memcached stage/bin/memcached
+          chmod 755 stage/bin/memcached
+          cp src-memcached/COPYING stage/COPYING
+          tar -C stage -czf "dist/${ARCHIVE}" bin/memcached COPYING
+          (
+            cd dist
+            shasum -a 256 "${ARCHIVE}" > "${ARCHIVE}.sha256"
+            cp "${ARCHIVE}.sha256" "checksums-${TARGET}.sha256"
+          )
+          cat "dist/${ARCHIVE}.sha256"
+
+      - name: Verify archive layout
+        run: |
+          VER="${{ inputs.memcached_version }}"
+          TARGET="${{ matrix.target }}"
+          ARCHIVE="dist/memcached-${VER}-${TARGET}.tar.gz"
+          tar -tzf "${ARCHIVE}"
+          mkdir -p verify
+          tar -xzf "${ARCHIVE}" -C verify
+          test -f verify/COPYING
+          test -x verify/bin/memcached
+          if [ "${TARGET}" != "macos-x86_64" ]; then
+            ./verify/bin/memcached -V
+          else
+            file verify/bin/memcached
+          fi
+
+      - name: Upload target archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: memcached-${{ inputs.memcached_version }}-${{ matrix.target }}
+          path: dist/*
+
+  publish:
+    name: Aggregate checksums and publish release
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download all target archives
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Summarize SHA-256 checksums
+        run: |
+          VER="${{ inputs.memcached_version }}"
+          REPO="${{ github.repository }}"
+          TAG="memcached-${VER}"
+          echo "### Memcached ${VER} SHA-256 Checksums" >> "$GITHUB_STEP_SUMMARY"
+          cat artifacts/checksums-*.sha256 | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "Release base URL: https://github.com/${REPO}/releases/download/${TAG}" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish GitHub Release
+        if: ${{ inputs.publish_release }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="memcached-${{ inputs.memcached_version }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" artifacts/*.tar.gz artifacts/*.tar.gz.sha256 artifacts/checksums-*.sha256 --clobber
+          else
+            gh release create "$TAG" artifacts/*.tar.gz artifacts/*.tar.gz.sha256 artifacts/checksums-*.sha256 \
+              --title "Memcached ${{ inputs.memcached_version }}" \
+              --notes "Relocatable Memcached ${{ inputs.memcached_version }} builds (statically linked libevent) with BSD-3-Clause COPYING notice for Phlox."
+          fi

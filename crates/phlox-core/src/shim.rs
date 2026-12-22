@@ -10,11 +10,13 @@ use std::time::Duration;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Row};
 use thiserror::Error;
 
+use crate::auxiliary::DEFAULT_VALKEY_PORT;
 use crate::error::CoreError;
 use crate::paths::{
     bin_dir_from_phlox_dir, composer_version_phar_path, db_socket_path,
     php_ini_path_from_phlox_dir, postgres_socket_dir, resolve_phlox_dir, run_dir_from_phlox_dir,
-    runtime_install_dir, DB_FILE_NAME, PHLOX_DB_ENV, PHLOX_RUNTIMES_ENV, RUNTIMES_DIR_NAME,
+    runtime_install_dir, valkey_conf_path, valkey_pid_path, DB_FILE_NAME, PHLOX_DB_ENV,
+    PHLOX_RUNTIMES_ENV, RUNTIMES_DIR_NAME,
 };
 use crate::project::{DbEngine, Project};
 
@@ -47,11 +49,22 @@ pub enum ShimTool {
     Mysql,
     /// Project-scoped PostgreSQL client (`psql`).
     Psql,
+    /// Global Valkey CLI (`valkey-cli`) targeting the active Phlox Valkey port when running.
+    ValkeyCli,
+    /// Redis CLI compatibility shim (`redis-cli`) targeting active Phlox Valkey when running.
+    RedisCli,
 }
 
 impl ShimTool {
     /// All CLI shim tools installed into `~/.phlox/bin`.
-    pub const ALL: [Self; 4] = [Self::Php, Self::Composer, Self::Mysql, Self::Psql];
+    pub const ALL: [Self; 6] = [
+        Self::Php,
+        Self::Composer,
+        Self::Mysql,
+        Self::Psql,
+        Self::ValkeyCli,
+        Self::RedisCli,
+    ];
 
     /// Returns the canonical command basename for this shim tool.
     pub fn as_str(self) -> &'static str {
@@ -60,16 +73,20 @@ impl ShimTool {
             Self::Composer => "composer",
             Self::Mysql => "mysql",
             Self::Psql => "psql",
+            Self::ValkeyCli => "valkey-cli",
+            Self::RedisCli => "redis-cli",
         }
     }
 
-    /// Parses a tool basename (`"php"`, `"composer"`, `"mysql"`, `"psql"`).
+    /// Parses a tool basename (`"php"`, `"composer"`, `"mysql"`, `"psql"`, `"valkey-cli"`, `"redis-cli"`).
     pub fn from_name(name: &str) -> Option<Self> {
         match name.trim() {
             "php" => Some(Self::Php),
             "composer" => Some(Self::Composer),
             "mysql" => Some(Self::Mysql),
             "psql" => Some(Self::Psql),
+            "valkey-cli" => Some(Self::ValkeyCli),
+            "redis-cli" => Some(Self::RedisCli),
             _ => None,
         }
     }
@@ -344,6 +361,10 @@ pub fn resolve_shim_execution(
     user_args: &[OsString],
     ctx: &ShimContext,
 ) -> Result<ShimExecutionPlan, ShimError> {
+    if matches!(tool, ShimTool::ValkeyCli | ShimTool::RedisCli) {
+        return plan_valkey_cli(tool, user_args, ctx);
+    }
+
     let matched_project = resolve_project_for_dir(&ctx.db_path, &ctx.cwd)?;
 
     let Some(project) = matched_project else {
@@ -355,6 +376,7 @@ pub fn resolve_shim_execution(
         ShimTool::Composer => plan_composer(&project, user_args, ctx),
         ShimTool::Mysql => plan_mysql(&project, user_args, ctx),
         ShimTool::Psql => plan_psql(&project, user_args, ctx),
+        ShimTool::ValkeyCli | ShimTool::RedisCli => unreachable!(),
     }
 }
 
@@ -640,6 +662,196 @@ fn plan_psql(
         args: user_args.to_vec(),
         env,
     })
+}
+
+/// Plans a `valkey-cli` or `redis-cli` invocation targeting Phlox Valkey when running, or host fallback otherwise.
+fn plan_valkey_cli(
+    tool: ShimTool,
+    user_args: &[OsString],
+    ctx: &ShimContext,
+) -> Result<ShimExecutionPlan, ShimError> {
+    if is_phlox_valkey_running(&ctx.phlox_dir) {
+        if let Some(program) = discover_installed_valkey_cli(&ctx.runtimes_dir) {
+            let port = read_active_valkey_port(&ctx.phlox_dir);
+            let mut args = Vec::with_capacity(user_args.len() + 4);
+
+            if !user_overrides_valkey_endpoint(user_args) {
+                args.push(OsString::from("-h"));
+                args.push(OsString::from(DEFAULT_LOOPBACK_HOST));
+                args.push(OsString::from("-p"));
+                args.push(OsString::from(port.to_string()));
+            }
+
+            args.extend(user_args.iter().cloned());
+
+            return Ok(ShimExecutionPlan {
+                program,
+                args,
+                env: Vec::new(),
+            });
+        }
+    }
+
+    resolve_host_plan(tool, user_args, ctx)
+}
+
+/// Returns `true` when Phlox's managed Valkey PID file points to a currently live process.
+fn is_phlox_valkey_running(phlox_dir: &Path) -> bool {
+    let pid_path = valkey_pid_path(&run_dir_from_phlox_dir(phlox_dir));
+    let Ok(raw) = fs::read_to_string(pid_path) else {
+        return false;
+    };
+    let Ok(pid) = raw.trim().parse::<u32>() else {
+        return false;
+    };
+    if pid == 0 {
+        return false;
+    }
+
+    #[cfg(unix)]
+    {
+        std::process::Command::new("kill")
+            .arg("-0")
+            .arg(pid.to_string())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    }
+
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
+/// Reads the active Valkey port from `valkey.conf`, falling back to [`DEFAULT_VALKEY_PORT`].
+fn read_active_valkey_port(phlox_dir: &Path) -> u16 {
+    let conf_path = valkey_conf_path(phlox_dir);
+    if let Ok(content) = fs::read_to_string(conf_path) {
+        for line in content.lines() {
+            let trimmed = line.trim();
+            if let Some(raw_port) = trimmed.strip_prefix("port ") {
+                if let Ok(port) = raw_port.trim().parse::<u16>() {
+                    if port > 0 {
+                        return port;
+                    }
+                }
+            }
+        }
+    }
+
+    DEFAULT_VALKEY_PORT
+}
+
+/// Locates the newest installed `valkey-cli` binary under `runtimes_dir`.
+fn discover_installed_valkey_cli(runtimes_dir: &Path) -> Option<PathBuf> {
+    let root = runtimes_dir.join("valkey");
+    let entries = fs::read_dir(&root).ok()?;
+
+    let mut versions: Vec<(Vec<u32>, String, PathBuf)> = entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            if !entry.file_type().ok()?.is_dir() {
+                return None;
+            }
+            let name = entry.file_name().to_str()?.to_string();
+            if name.starts_with('.') {
+                return None;
+            }
+            let install_dir = runtime_install_dir(runtimes_dir, "valkey", &name);
+            for rel in ["bin/valkey-cli", "valkey-cli"] {
+                let candidate = install_dir.join(rel);
+                if candidate.is_file() {
+                    let key = name
+                        .trim_start_matches('v')
+                        .split('.')
+                        .map(|seg| seg.parse::<u32>().unwrap_or(0))
+                        .collect();
+                    return Some((key, name, candidate));
+                }
+            }
+            None
+        })
+        .collect();
+
+    versions.sort_by(|left, right| right.0.cmp(&left.0).then_with(|| right.1.cmp(&left.1)));
+    versions.into_iter().next().map(|(_, _, path)| path)
+}
+
+/// Returns `true` if leading `valkey-cli`/`redis-cli` option tokens specify a host, port, URI, or Unix socket.
+fn user_overrides_valkey_endpoint(user_args: &[OsString]) -> bool {
+    let mut i = 0;
+
+    while i < user_args.len() {
+        let Some(text) = user_args[i].to_str() else {
+            // Non-UTF-8 token starts the positional command arguments.
+            return false;
+        };
+
+        if text == "--" || !text.starts_with('-') || text == "-" {
+            return false;
+        }
+
+        if matches!(
+            text,
+            "-h" | "--host" | "-p" | "--port" | "-u" | "-s" | "--socket"
+        ) || text.starts_with("--host=")
+            || text.starts_with("--port=")
+            || text.starts_with("--socket=")
+        {
+            return true;
+        }
+
+        if !text.starts_with("--")
+            && (text.starts_with("-h")
+                || text.starts_with("-p")
+                || text.starts_with("-u")
+                || text.starts_with("-s"))
+        {
+            return true;
+        }
+
+        // Skip the value token for known leading valkey-cli/redis-cli options that take a separate argument.
+        if valkey_option_takes_value(text) {
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+
+    false
+}
+
+/// Returns `true` if a leading `valkey-cli`/`redis-cli` option consumes the next argv token as its value.
+fn valkey_option_takes_value(flag: &str) -> bool {
+    matches!(
+        flag,
+        "-n" | "--db"
+            | "-a"
+            | "--pass"
+            | "--user"
+            | "-r"
+            | "--repeat"
+            | "-i"
+            | "--interval"
+            | "-d"
+            | "--delimiter"
+            | "-D"
+            | "--rdb"
+            | "--pattern"
+            | "--count"
+            | "--eval"
+            | "--pipe-timeout"
+            | "--cacert"
+            | "--cacertdir"
+            | "--cert"
+            | "--key"
+            | "--sni"
+            | "--tls-ciphers"
+            | "--tls-ciphersuites"
+    )
 }
 
 /// Resolves a transparent host fallback execution plan on `PATH`, skipping `~/.phlox/bin`
@@ -964,6 +1176,7 @@ fn map_project_row(row: &Row<'_>) -> rusqlite::Result<Project> {
         slug: row.get(2)?,
         domain: row.get(3)?,
         protocol: row.get(4)?,
+        web_server: crate::project::WebServer::Apache,
         root_path: PathBuf::from(root_path_raw),
         public_subfolder: row.get(6)?,
         php_version: row.get(7)?,
@@ -1150,6 +1363,7 @@ mod tests {
             slug: name.to_ascii_lowercase().replace(' ', "-"),
             domain: format!("{}.test", name.to_ascii_lowercase().replace(' ', "-")),
             protocol: "http".to_string(),
+            web_server: crate::project::WebServer::Apache,
             root_path,
             public_subfolder: Some("public".to_string()),
             php_version: php_version.to_string(),
@@ -1282,7 +1496,7 @@ mod tests {
         let first = install_shims(&shim_exe, &bin_dir).expect("first install");
         let second = install_shims(&shim_exe, &bin_dir).expect("second idempotent install");
 
-        assert_eq!(first.len(), 4);
+        assert_eq!(first.len(), ShimTool::ALL.len());
         assert_eq!(first, second);
 
         for tool in ShimTool::ALL {

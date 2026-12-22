@@ -23,6 +23,8 @@ pub enum RuntimeKind {
     Caddy,
     /// Relocatable Apache `httpd` binary and modules.
     Httpd,
+    /// Relocatable Nginx binary compiled with HTTP, FastCGI, gzip, and rewrite modules.
+    Nginx,
     /// MySQL Community Server (`mysqld` + `mysql`).
     Mysql,
     /// MariaDB Server (`mariadbd` + `mariadb`).
@@ -38,11 +40,20 @@ pub enum RuntimeKind {
     /// Adminer standalone web UI for MySQL, MariaDB, PostgreSQL, and SQLite.
     #[serde(rename = "adminer")]
     Adminer,
+    /// Mailpit local SMTP testing server and Web UI.
+    #[serde(rename = "mailpit")]
+    Mailpit,
+    /// Valkey (Redis-compatible) cache and queue server.
+    #[serde(rename = "valkey")]
+    Valkey,
+    /// Memcached in-memory object caching server.
+    #[serde(rename = "memcached")]
+    Memcached,
 }
 
 impl RuntimeKind {
     /// All runtime kinds managed by Phlox in display order.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 13] = [
         Self::Php,
         Self::Mysql,
         Self::Mariadb,
@@ -50,8 +61,12 @@ impl RuntimeKind {
         Self::Composer,
         Self::Caddy,
         Self::Httpd,
+        Self::Nginx,
         Self::PhpMyAdmin,
         Self::Adminer,
+        Self::Mailpit,
+        Self::Valkey,
+        Self::Memcached,
     ];
 
     /// Returns the canonical lowercase directory and catalog key for this runtime.
@@ -60,12 +75,16 @@ impl RuntimeKind {
             Self::Php => "php",
             Self::Caddy => "caddy",
             Self::Httpd => "httpd",
+            Self::Nginx => "nginx",
             Self::Mysql => "mysql",
             Self::Mariadb => "mariadb",
             Self::Postgres => "postgres",
             Self::Composer => "composer",
             Self::PhpMyAdmin => "phpmyadmin",
             Self::Adminer => "adminer",
+            Self::Mailpit => "mailpit",
+            Self::Valkey => "valkey",
+            Self::Memcached => "memcached",
         }
     }
 
@@ -75,12 +94,16 @@ impl RuntimeKind {
             Self::Php => "PHP",
             Self::Caddy => "Caddy",
             Self::Httpd => "Apache httpd",
+            Self::Nginx => "Nginx",
             Self::Mysql => "MySQL",
             Self::Mariadb => "MariaDB",
             Self::Postgres => "PostgreSQL",
             Self::Composer => "Composer",
             Self::PhpMyAdmin => "phpMyAdmin",
             Self::Adminer => "Adminer",
+            Self::Mailpit => "Mailpit",
+            Self::Valkey => "Valkey",
+            Self::Memcached => "Memcached",
         }
     }
 
@@ -201,6 +224,9 @@ pub struct CatalogRuntimes {
     pub caddy: StandardRuntimeCatalog,
     /// Relocatable Apache `httpd` feed metadata and version matrix.
     pub httpd: StandardRuntimeCatalog,
+    /// Relocatable Nginx feed metadata and version matrix.
+    #[serde(default)]
+    pub nginx: StandardRuntimeCatalog,
     /// MySQL Community Server feed metadata and version matrix.
     #[serde(default)]
     pub mysql: StandardRuntimeCatalog,
@@ -219,6 +245,15 @@ pub struct CatalogRuntimes {
     /// Adminer web UI feed metadata and versions.
     #[serde(default)]
     pub adminer: PlatformIndependentCatalog,
+    /// Mailpit local email testing server feed metadata and version matrix.
+    #[serde(default)]
+    pub mailpit: StandardRuntimeCatalog,
+    /// Valkey cache and queue server feed metadata and version matrix.
+    #[serde(default)]
+    pub valkey: StandardRuntimeCatalog,
+    /// Memcached object caching server feed metadata and version matrix.
+    #[serde(default)]
+    pub memcached: StandardRuntimeCatalog,
 }
 
 /// PHP runtime feed definition in `feeds/catalog.json`.
@@ -525,6 +560,14 @@ impl RuntimeCatalog {
                 .filter(|(_version, entry)| entry.targets.contains_key(target))
                 .map(|(version, _entry)| version.clone())
                 .collect(),
+            RuntimeKind::Nginx => self
+                .runtimes
+                .nginx
+                .versions
+                .iter()
+                .filter(|(_version, entry)| entry.targets.contains_key(target))
+                .map(|(version, _entry)| version.clone())
+                .collect(),
             RuntimeKind::Mysql => self
                 .runtimes
                 .mysql
@@ -552,6 +595,30 @@ impl RuntimeCatalog {
             RuntimeKind::Composer => self.runtimes.composer.versions.keys().cloned().collect(),
             RuntimeKind::PhpMyAdmin => self.runtimes.phpmyadmin.versions.keys().cloned().collect(),
             RuntimeKind::Adminer => self.runtimes.adminer.versions.keys().cloned().collect(),
+            RuntimeKind::Mailpit => self
+                .runtimes
+                .mailpit
+                .versions
+                .iter()
+                .filter(|(_version, entry)| entry.targets.contains_key(target))
+                .map(|(version, _entry)| version.clone())
+                .collect(),
+            RuntimeKind::Valkey => self
+                .runtimes
+                .valkey
+                .versions
+                .iter()
+                .filter(|(_version, entry)| entry.targets.contains_key(target))
+                .map(|(version, _entry)| version.clone())
+                .collect(),
+            RuntimeKind::Memcached => self
+                .runtimes
+                .memcached
+                .versions
+                .iter()
+                .filter(|(_version, entry)| entry.targets.contains_key(target))
+                .map(|(version, _entry)| version.clone())
+                .collect(),
         };
 
         sort_versions_descending(&mut versions);
@@ -760,6 +827,17 @@ impl RuntimeCatalog {
                     self.runtimes.httpd.strip_components,
                 )]
             }
+            RuntimeKind::Nginx => {
+                let artifact =
+                    resolve_standard_artifact(&self.runtimes.nginx, runtime, version, target)?;
+
+                vec![build_download_artifact(
+                    "nginx",
+                    artifact,
+                    self.runtimes.nginx.archive_format,
+                    self.runtimes.nginx.strip_components,
+                )]
+            }
             RuntimeKind::Mysql => {
                 let artifact =
                     resolve_standard_artifact(&self.runtimes.mysql, runtime, version, target)?;
@@ -836,6 +914,39 @@ impl RuntimeCatalog {
                     entry,
                     self.runtimes.adminer.archive_format,
                     self.runtimes.adminer.strip_components,
+                )]
+            }
+            RuntimeKind::Mailpit => {
+                let artifact =
+                    resolve_standard_artifact(&self.runtimes.mailpit, runtime, version, target)?;
+
+                vec![build_download_artifact(
+                    "mailpit",
+                    artifact,
+                    self.runtimes.mailpit.archive_format,
+                    self.runtimes.mailpit.strip_components,
+                )]
+            }
+            RuntimeKind::Valkey => {
+                let artifact =
+                    resolve_standard_artifact(&self.runtimes.valkey, runtime, version, target)?;
+
+                vec![build_download_artifact(
+                    "valkey",
+                    artifact,
+                    self.runtimes.valkey.archive_format,
+                    self.runtimes.valkey.strip_components,
+                )]
+            }
+            RuntimeKind::Memcached => {
+                let artifact =
+                    resolve_standard_artifact(&self.runtimes.memcached, runtime, version, target)?;
+
+                vec![build_download_artifact(
+                    "memcached",
+                    artifact,
+                    self.runtimes.memcached.archive_format,
+                    self.runtimes.memcached.strip_components,
                 )]
             }
         };
@@ -1297,9 +1408,12 @@ pub(crate) fn sort_versions_descending(versions: &mut [String]) {
     });
 }
 
-/// Parses a dotted numeric version string into a comparable vector of numeric segments.
+/// Parses a dotted numeric version string (ignoring `+...` build metadata) into numeric segments.
 fn parse_version_key(version: &str) -> Vec<u32> {
     version
+        .split('+')
+        .next()
+        .unwrap_or(version)
         .split('.')
         .map(|segment| segment.parse::<u32>().unwrap_or(0))
         .collect()
@@ -1804,5 +1918,25 @@ mod tests {
                     .contains(&"sbin/php-fpm".to_string()));
             }
         }
+    }
+
+    #[test]
+    fn parse_version_key_strips_build_metadata() {
+        assert_eq!(parse_version_key("8.4.23+memcached"), vec![8, 4, 23]);
+        assert_eq!(parse_version_key("8.4.23"), vec![8, 4, 23]);
+        assert!(version_at_least("8.4.23+memcached", "8.4.1"));
+        assert!(version_at_least("8.4.23+memcached", "8.4.23"));
+
+        let mut versions = vec![
+            "8.4.1".to_string(),
+            "8.4.23+memcached".to_string(),
+            "8.4.23".to_string(),
+            "8.5.0".to_string(),
+        ];
+        sort_versions_descending(&mut versions);
+        assert_eq!(
+            versions,
+            vec!["8.5.0", "8.4.23+memcached", "8.4.23", "8.4.1"]
+        );
     }
 }

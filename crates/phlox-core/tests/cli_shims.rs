@@ -117,6 +117,7 @@ fn resolves_php_composer_mysql_and_psql_plans_from_sqlite_registry() {
             public_subfolder: None,
             php_version: php_a.clone(),
             composer_version: None,
+            web_server: None,
             db_engine: None,
             db_version: None,
             db_name: None,
@@ -133,6 +134,7 @@ fn resolves_php_composer_mysql_and_psql_plans_from_sqlite_registry() {
             public_subfolder: None,
             php_version: php_b.clone(),
             composer_version: Some("2.2.34".to_string()),
+            web_server: None,
             db_engine: Some("mysql".to_string()),
             db_version: Some(mysql_ver.clone()),
             db_name: Some("inner_mysql_db".to_string()),
@@ -149,6 +151,7 @@ fn resolves_php_composer_mysql_and_psql_plans_from_sqlite_registry() {
             public_subfolder: None,
             php_version: php_a.clone(),
             composer_version: None,
+            web_server: None,
             db_engine: Some("postgresql".to_string()),
             db_version: Some(pg_ver.clone()),
             db_name: Some("pg_app_db".to_string()),
@@ -165,6 +168,7 @@ fn resolves_php_composer_mysql_and_psql_plans_from_sqlite_registry() {
             public_subfolder: None,
             php_version: php_a.clone(),
             composer_version: None,
+            web_server: None,
             db_engine: Some("mariadb".to_string()),
             db_version: Some(mariadb_ver.clone()),
             db_name: None,
@@ -437,7 +441,7 @@ fn resolves_php_composer_mysql_and_psql_plans_from_sqlite_registry() {
     let fake_shim = temp.join("phlox-shim");
     write_mock_executable(&fake_shim);
     let installed = install_shims_for_phlox_dir(&fake_shim, &phlox_dir).expect("install shims");
-    assert_eq!(installed.len(), 4);
+    assert_eq!(installed.len(), ShimTool::ALL.len());
 
     let _ = fs::remove_dir_all(&temp);
 }
@@ -478,6 +482,7 @@ fn resolves_symlinked_project_roots_and_nested_subdirectories_with_longest_prefi
             public_subfolder: None,
             php_version: php_a,
             composer_version: None,
+            web_server: None,
             db_engine: None,
             db_version: None,
             db_name: None,
@@ -494,6 +499,7 @@ fn resolves_symlinked_project_roots_and_nested_subdirectories_with_longest_prefi
             public_subfolder: None,
             php_version: php_b,
             composer_version: None,
+            web_server: None,
             db_engine: None,
             db_version: None,
             db_name: None,

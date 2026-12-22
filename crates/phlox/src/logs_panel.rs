@@ -334,6 +334,7 @@ mod tests {
             public_subfolder: None,
             php_version: "8.4.23".to_string(),
             composer_version: None,
+            web_server: phlox_core::WebServer::Apache,
             db_engine: None,
             db_version: None,
             db_name: None,

@@ -21,8 +21,8 @@ pub const DEFAULT_PROTOCOL: &str = PROTOCOL_HTTP;
 /// Default local TLD appended to project slugs for default domains.
 pub const DEFAULT_LOCAL_TLD: &str = "test";
 
-/// Reserved local domains owned by built-in Phlox tools (phpMyAdmin and Adminer).
-pub const RESERVED_DOMAINS: &[&str] = &["pma.test", "adminer.test"];
+/// Reserved local domains owned by built-in Phlox tools and auxiliary services.
+pub const RESERVED_DOMAINS: &[&str] = &["pma.test", "adminer.test", "mailpit.test"];
 
 /// Maximum allowed length of a fully-qualified domain name (RFC 1035).
 const MAX_DOMAIN_LEN: usize = 253;
@@ -38,6 +38,61 @@ const FALLBACK_DB_NAME: &str = "phlox_db";
 
 /// Fallback project name and slug when a directory name has no usable characters.
 const FALLBACK_PROJECT_NAME: &str = "project";
+
+/// Per-project web server backend sitting behind Caddy.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WebServer {
+    /// Apache `httpd` with `.htaccess` (`AllowOverride All`) support (default).
+    #[default]
+    Apache,
+    /// Nginx with `try_files` and FastCGI routing behind Caddy.
+    Nginx,
+}
+
+impl WebServer {
+    /// All supported per-project web servers in display order.
+    pub const ALL: [Self; 2] = [Self::Apache, Self::Nginx];
+
+    /// Returns the canonical lowercase string stored in SQLite.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Apache => "apache",
+            Self::Nginx => "nginx",
+        }
+    }
+
+    /// Returns a human-readable label for UI display.
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Apache => "Apache",
+            Self::Nginx => "Nginx",
+        }
+    }
+
+    /// Maps this web server backend to its corresponding [`crate::catalog::RuntimeKind`].
+    pub fn runtime_kind(self) -> crate::catalog::RuntimeKind {
+        match self {
+            Self::Apache => crate::catalog::RuntimeKind::Httpd,
+            Self::Nginx => crate::catalog::RuntimeKind::Nginx,
+        }
+    }
+
+    /// Parses a stored web server identifier into a [`WebServer`].
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "apache" | "httpd" => Some(Self::Apache),
+            "nginx" => Some(Self::Nginx),
+            _ => None,
+        }
+    }
+}
+
+impl std::fmt::Display for WebServer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
 
 /// Managed database engine supported by Phlox projects.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -206,6 +261,9 @@ pub struct Project {
     pub domain: String,
     /// Site protocol (`"http"` or `"https"`).
     pub protocol: String,
+    /// Per-project web server backend (`apache` or `nginx`) sitting behind Caddy.
+    #[serde(default)]
+    pub web_server: WebServer,
     /// Canonical absolute path to the project root directory on disk.
     pub root_path: PathBuf,
     /// Optional relative document-root subfolder (e.g. `Some("public")` or `Some("web")`).
@@ -311,6 +369,8 @@ pub struct NewProject {
     pub domain: Option<String>,
     /// Optional site protocol (`"http"` or `"https"`); defaults to `"http"` when `None` or blank.
     pub protocol: Option<String>,
+    /// Optional web server backend (`Apache` or `Nginx`); defaults to `Apache` when `None`.
+    pub web_server: Option<WebServer>,
     /// Directory path to the project root on disk.
     pub root_path: PathBuf,
     /// Optional relative document-root subfolder (e.g. `"public"`, `"web"`, or `None`).
@@ -338,6 +398,8 @@ pub struct UpdateProject {
     pub domain: String,
     /// Updated site protocol (`"http"` or `"https"`).
     pub protocol: String,
+    /// Updated web server backend (`Apache` or `Nginx`).
+    pub web_server: WebServer,
     /// Updated project root directory path on disk.
     pub root_path: PathBuf,
     /// Updated optional relative document-root subfolder.
@@ -434,6 +496,10 @@ pub enum RegistryError {
     #[error("invalid protocol `{0}`: expected `http` or `https`")]
     InvalidProtocol(String),
 
+    /// The supplied web server identifier is not `"apache"` or `"nginx"`.
+    #[error("invalid web server `{0}`: expected `apache` or `nginx`")]
+    InvalidWebServer(String),
+
     /// The supplied database engine is not recognized.
     #[error("invalid database engine `{0}`: expected `none`, `sqlite`, `mysql`, `mariadb`, or `postgresql`")]
     InvalidDbEngine(String),
@@ -470,6 +536,15 @@ pub enum RegistryError {
         /// Database version string.
         version: String,
         /// Failure detail.
+        reason: String,
+    },
+
+    /// A persisted global auxiliary service configuration failed validation.
+    #[error("invalid configuration for auxiliary service `{service}`: {reason}")]
+    InvalidAuxiliaryConfig {
+        /// Auxiliary service identifier.
+        service: String,
+        /// Human-readable explanation of why the configuration was rejected.
         reason: String,
     },
 
@@ -679,6 +754,15 @@ pub fn is_test_tld(domain: &str) -> bool {
 /// Returns `true` if `domain` uses a non-`.test` TLD requiring `/etc/hosts` fallback management.
 pub fn requires_hosts_fallback(domain: &str) -> bool {
     !is_test_tld(domain)
+}
+
+/// Normalizes a web server identifier string into a [`WebServer`].
+///
+/// # Errors
+///
+/// Returns [`RegistryError::InvalidWebServer`] for unrecognized identifiers.
+pub fn normalize_web_server(raw: &str) -> Result<WebServer, RegistryError> {
+    WebServer::parse(raw).ok_or_else(|| RegistryError::InvalidWebServer(raw.to_string()))
 }
 
 /// Validates and normalizes a project protocol string to lowercase `"http"` or `"https"`.
@@ -1091,6 +1175,7 @@ mod tests {
             slug: "my-app".to_string(),
             domain: "my-app.test".to_string(),
             protocol: PROTOCOL_HTTP.to_string(),
+            web_server: WebServer::Apache,
             root_path: root.clone(),
             public_subfolder: Some("public".to_string()),
             php_version: "8.4.23".to_string(),

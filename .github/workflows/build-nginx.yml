@@ -1,0 +1,185 @@
+name: Build Nginx Runtimes
+
+on:
+  workflow_dispatch:
+    inputs:
+      nginx_version:
+        description: "Nginx version to build from nginx.org (e.g. 1.28.0)"
+        required: true
+        default: "1.28.0"
+      pcre2_version:
+        description: "PCRE2 version to statically link (e.g. 10.45)"
+        required: true
+        default: "10.45"
+      zlib_version:
+        description: "zlib version to statically link (e.g. 1.3.1)"
+        required: true
+        default: "1.3.1"
+      publish_release:
+        description: "Publish tarballs and checksums to GitHub Release nginx-<version>"
+        type: boolean
+        required: true
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build Nginx ${{ inputs.nginx_version }} (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x86_64
+            os: ubuntu-24.04
+            cc: "cc"
+            cc_opt: "-O2 -fPIC"
+            ld_opt: ""
+          - target: linux-aarch64
+            os: ubuntu-24.04-arm
+            cc: "cc"
+            cc_opt: "-O2 -fPIC"
+            ld_opt: ""
+          - target: macos-x86_64
+            os: macos-15-intel
+            cc: "clang -arch x86_64"
+            cc_opt: "-O2"
+            ld_opt: "-arch x86_64"
+            expected_arch: "x86_64"
+          - target: macos-aarch64
+            os: macos-15
+            cc: "clang -arch arm64"
+            cc_opt: "-O2"
+            ld_opt: "-arch arm64"
+            expected_arch: "arm64"
+
+    steps:
+      - name: Install build dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config
+
+      - name: Download and compile relocatable Nginx with static PCRE2 and zlib
+        run: |
+          NGINX_VER="${{ inputs.nginx_version }}"
+          PCRE2_VER="${{ inputs.pcre2_version }}"
+          ZLIB_VER="${{ inputs.zlib_version }}"
+          WORKDIR="${PWD}"
+          mkdir -p src/nginx src/pcre2 src/zlib dist stage/bin
+
+          curl -fsSL "https://nginx.org/download/nginx-${NGINX_VER}.tar.gz" -o nginx-src.tar.gz
+          tar -xzf nginx-src.tar.gz -C src/nginx --strip-components=1
+
+          curl -fsSL "https://github.com/PCRE2Project/pcre2/releases/download/pcre2-${PCRE2_VER}/pcre2-${PCRE2_VER}.tar.gz" -o pcre2-src.tar.gz
+          tar -xzf pcre2-src.tar.gz -C src/pcre2 --strip-components=1
+
+          curl -fsSL "https://zlib.net/zlib-${ZLIB_VER}.tar.gz" -o zlib-src.tar.gz
+          tar -xzf zlib-src.tar.gz -C src/zlib --strip-components=1
+
+          JOBS="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)"
+
+          cd src/nginx
+          ./configure \
+            --with-cc="${{ matrix.cc }}" \
+            --with-cc-opt="${{ matrix.cc_opt }}" \
+            --with-ld-opt="${{ matrix.ld_opt }}" \
+            --prefix="${WORKDIR}/stage" \
+            --sbin-path="bin/nginx" \
+            --conf-path="conf/nginx.conf" \
+            --pid-path="run/nginx.pid" \
+            --lock-path="run/nginx.lock" \
+            --error-log-path="logs/error.log" \
+            --http-log-path="logs/access.log" \
+            --http-client-body-temp-path="tmp/client_body" \
+            --http-proxy-temp-path="tmp/proxy" \
+            --http-fastcgi-temp-path="tmp/fastcgi" \
+            --http-uwsgi-temp-path="tmp/uwsgi" \
+            --http-scgi-temp-path="tmp/scgi" \
+            --with-pcre="${WORKDIR}/src/pcre2" \
+            --with-zlib="${WORKDIR}/src/zlib" \
+            --with-http_realip_module \
+            --with-http_gzip_static_module \
+            --with-http_stub_status_module \
+            --with-pcre-jit \
+            --without-http_ssl_module \
+            --without-mail_pop3_module \
+            --without-mail_imap_module \
+            --without-mail_smtp_module
+
+          make -j"${JOBS}"
+          test -x objs/nginx
+
+      - name: Package relocatable tarball with BSD-2-Clause license
+        run: |
+          VER="${{ inputs.nginx_version }}"
+          TARGET="${{ matrix.target }}"
+          ARCHIVE="nginx-${VER}-${TARGET}.tar.gz"
+          cp src/nginx/objs/nginx stage/bin/nginx
+          chmod 755 stage/bin/nginx
+          cp src/nginx/LICENSE stage/LICENSE
+          tar -C stage -czf "dist/${ARCHIVE}" bin/nginx LICENSE
+          (
+            cd dist
+            shasum -a 256 "${ARCHIVE}" > "${ARCHIVE}.sha256"
+            cp "${ARCHIVE}.sha256" "checksums-${TARGET}.sha256"
+          )
+          cat "dist/${ARCHIVE}.sha256"
+
+      - name: Verify archive layout
+        run: |
+          VER="${{ inputs.nginx_version }}"
+          TARGET="${{ matrix.target }}"
+          ARCHIVE="dist/nginx-${VER}-${TARGET}.tar.gz"
+          tar -tzf "${ARCHIVE}"
+          mkdir -p verify
+          tar -xzf "${ARCHIVE}" -C verify
+          test -f verify/LICENSE
+          test -x verify/bin/nginx
+          if [ -n "${{ matrix.expected_arch }}" ]; then
+            file verify/bin/nginx | tee /dev/stderr | grep -q "${{ matrix.expected_arch }}"
+          fi
+          ./verify/bin/nginx -v
+
+      - name: Upload target archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: nginx-${{ inputs.nginx_version }}-${{ matrix.target }}
+          path: dist/*
+
+  publish:
+    name: Aggregate checksums and publish release
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download all target archives
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Summarize SHA-256 checksums
+        run: |
+          VER="${{ inputs.nginx_version }}"
+          REPO="${{ github.repository }}"
+          TAG="nginx-${VER}"
+          echo "### Nginx ${VER} SHA-256 Checksums" >> "$GITHUB_STEP_SUMMARY"
+          cat artifacts/checksums-*.sha256 | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "Release base URL: https://github.com/${REPO}/releases/download/${TAG}" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish GitHub Release
+        if: ${{ inputs.publish_release }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="nginx-${{ inputs.nginx_version }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" artifacts/*.tar.gz artifacts/*.tar.gz.sha256 artifacts/checksums-*.sha256 --clobber
+          else
+            gh release create "$TAG" artifacts/*.tar.gz artifacts/*.tar.gz.sha256 artifacts/checksums-*.sha256 \
+              --title "Nginx ${{ inputs.nginx_version }}" \
+              --notes "Relocatable Nginx ${{ inputs.nginx_version }} (HTTP, FastCGI, gzip, rewrite, statically linked PCRE2 and zlib) builds with BSD-2-Clause LICENSE notice for Phlox."
+          fi

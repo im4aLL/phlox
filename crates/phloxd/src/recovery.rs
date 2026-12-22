@@ -836,4 +836,31 @@ mod tests {
         let _ = unrelated.wait();
         let _ = fs::remove_dir_all(&phlox_dir);
     }
+
+    #[test]
+    fn nginx_tracked_record_matches_only_phlox_owned_paths() {
+        let record = TrackedProcessRecord::new(
+            4242,
+            "nginx",
+            PathBuf::from("/Users/test/.phlox/runtimes/nginx/1.28.0/bin/nginx"),
+            vec![
+                "/Users/test/.phlox/run/nginx".to_string(),
+                "/Users/test/.phlox/config/nginx.conf".to_string(),
+            ],
+            libc::SIGQUIT,
+        );
+
+        assert!(cmdline_matches_tracked_record(
+            "/Users/test/.phlox/runtimes/nginx/1.28.0/bin/nginx -p /Users/test/.phlox/run/nginx -c /Users/test/.phlox/config/nginx.conf -g daemon off;",
+            &record
+        ));
+        assert!(!cmdline_matches_tracked_record(
+            "/usr/sbin/nginx -c /etc/nginx/nginx.conf",
+            &record
+        ));
+        assert!(!cmdline_matches_tracked_record(
+            "/opt/homebrew/bin/nginx -p /opt/homebrew/var/nginx -c /opt/homebrew/etc/nginx/nginx.conf",
+            &record
+        ));
+    }
 }

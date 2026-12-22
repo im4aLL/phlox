@@ -105,6 +105,7 @@ impl PgTestHarness {
                 public_subfolder: None,
                 php_version: php_version.to_string(),
                 composer_version: None,
+                web_server: None,
                 db_engine: db_engine.map(str::to_string),
                 db_version: db_version.map(str::to_string),
                 db_name: None,
@@ -126,6 +127,7 @@ impl PgTestHarness {
             https_port: Some(self.https_port),
             caddy_admin_addr: Some(format!("127.0.0.1:{}", self.caddy_admin_port)),
             apache_port: Some(self.apache_port),
+            nginx_port: Some(0),
             dns_addr: Some("127.0.0.1:0".to_string()),
         })
         .expect("resolve daemon config")

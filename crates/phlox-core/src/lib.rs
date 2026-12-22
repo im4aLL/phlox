@@ -1,6 +1,7 @@
 //! Shared core library for Phlox binaries (`phlox`, `phloxd`, `phlox-shim`).
 
 pub mod archive;
+pub mod auxiliary;
 pub mod ca_trust;
 pub mod catalog;
 pub mod config;
@@ -25,6 +26,13 @@ pub mod ui_state;
 pub mod uninstall;
 
 pub use archive::{extract_archive, ArchiveError};
+pub use auxiliary::{
+    inspect_php_memcached_support, parse_php_modules_has_memcached,
+    php_binary_has_memcached_extension, AuxiliaryServiceConfig, AuxiliaryServiceId,
+    AuxiliaryServiceState, AuxiliaryServiceStatus, PhpMemcachedStatus, DEFAULT_MAILPIT_HTTP_PORT,
+    DEFAULT_MAILPIT_SMTP_PORT, DEFAULT_MEMCACHED_MEMORY_MB, DEFAULT_MEMCACHED_PORT,
+    DEFAULT_VALKEY_PORT, MAILPIT_DOMAIN,
+};
 pub use ca_trust::{
     apply_ca_trust_plan_to_root, build_ca_trust_plan, build_elevated_ca_trust_command,
     check_ca_trust_status, discover_firefox_profiles, execute_ca_trust_plan, has_valid_ca_cert,
@@ -41,11 +49,13 @@ pub use catalog::{
     RuntimeDownloadPlan, RuntimeKind,
 };
 pub use config::{
-    build_caddy_bootstrap_config, build_caddy_bootstrap_config_with_storage, build_caddy_config,
-    ensure_php_ini, ensure_php_ini_at, project_url, render_default_php_ini, render_httpd_conf,
-    render_php_fpm_conf, ApacheHttpdConfig, ApacheVhostConfig, CaddyConfig, CaddyRouteConfig,
-    PhpFpmConfig, DEFAULT_APACHE_PORT, DEFAULT_CADDY_ADMIN_ADDR, DEFAULT_HTTPS_PORT,
-    DEFAULT_HTTP_PORT,
+    apply_sendmail_path_to_ini, build_caddy_bootstrap_config,
+    build_caddy_bootstrap_config_with_storage, build_caddy_config, ensure_php_ini,
+    ensure_php_ini_at, project_url, render_default_php_ini, render_httpd_conf, render_nginx_conf,
+    render_php_fpm_conf, render_valkey_conf, sync_php_ini_sendmail, ApacheHttpdConfig,
+    ApacheVhostConfig, CaddyConfig, CaddyRouteConfig, NginxConfig, NginxServerConfig, PhpFpmConfig,
+    ValkeyConfig, DEFAULT_APACHE_PORT, DEFAULT_CADDY_ADMIN_ADDR, DEFAULT_HTTPS_PORT,
+    DEFAULT_HTTP_PORT, DEFAULT_NGINX_PORT,
 };
 pub use db_webui::{
     build_adminer_url, build_phpmyadmin_url, discover_installed_php_fpm_versions,
@@ -91,27 +101,33 @@ pub use paths::{
     composer_phar_path_from_phlox_dir, composer_version_phar_path, config_dir_from_phlox_dir,
     data_dir_from_phlox_dir, db_data_dir, db_pid_path, db_service_log_path, db_socket_path,
     default_bin_dir, default_db_path, default_phlox_dir, default_runtimes_dir, default_socket_path,
-    ensure_parent_dir, httpd_log_path, httpd_pid_path, logs_dir_from_phlox_dir,
+    ensure_parent_dir, httpd_log_path, httpd_pid_path, logs_dir_from_phlox_dir, mailpit_log_path,
+    nginx_conf_path, nginx_log_path, nginx_pid_path, nginx_run_dir,
     onboarding_state_path, phloxd_log_path, php_fpm_log_path, php_fpm_pid_path,
     php_fpm_socket_path, php_ini_path, php_ini_path_from_phlox_dir, phpmyadmin_config_path,
     phpmyadmin_temp_dir, postgres_data_dir, postgres_socket_dir, postgres_socket_file,
     project_error_log_path, project_logs_dir, resolve_db_path, resolve_phlox_dir,
     resolve_runtimes_dir, resolve_socket_path, resolve_ui_state_path, run_dir_from_phlox_dir,
     runtime_install_dir, service_log_path, service_logs_dir, tmp_dir_from_phlox_dir,
-    ui_state_path_from_phlox_dir, BIN_DIR_NAME, CADDY_DIR_NAME, CADDY_LOCAL_CA_REL_PATH,
+    ui_state_path_from_phlox_dir, memcached_log_path, memcached_pid_path, valkey_conf_path,
+    valkey_data_dir, valkey_log_path, valkey_pid_path, BIN_DIR_NAME, CADDY_DIR_NAME,
+    CADDY_LOCAL_CA_REL_PATH,
     COMPOSER_DIR_NAME, COMPOSER_PHAR_FILE_NAME, DATA_DIR_NAME, ONBOARDING_FILE_NAME,
     PHLOX_DATA_DIR_ENV, PHLOX_DB_ENV, PHLOX_HOME_ENV, PHLOX_RUNTIMES_ENV, PHLOX_SOCKET_ENV,
     PHP_INI_FILE_NAME, PROJECT_LOGS_DIR_NAME, SERVICE_LOGS_DIR_NAME, TMP_DIR_NAME,
     UI_STATE_FILE_NAME,
 };
-pub use ports::{check_caddy_ports, probe_port_conflict, PortCheckOptions, PortConflict};
+pub use ports::{
+    check_caddy_ports, check_mailpit_ports, check_memcached_ports, check_nginx_port,
+    check_valkey_ports, probe_port_conflict, PortCheckOptions, PortConflict,
+};
 pub use process_memory::{current_process_rss_bytes, ProcessMemorySnapshot};
 pub use project::{
     default_domain_for_slug, default_project_name, derive_db_name, detect_public_subfolder,
     is_reserved_domain, is_test_tld, normalize_db_engine, normalize_db_name, normalize_domain,
-    normalize_protocol, normalize_public_subfolder, requires_hosts_fallback, slugify,
-    DatabaseInstance, DbEngine, NewProject, Project, ProjectGroup, ProjectPathHealth,
-    RegistryError, UpdateProject, DEFAULT_PROTOCOL, PROTOCOL_HTTP, PROTOCOL_HTTPS,
+    normalize_protocol, normalize_public_subfolder, normalize_web_server, requires_hosts_fallback,
+    slugify, DatabaseInstance, DbEngine, NewProject, Project, ProjectGroup, ProjectPathHealth,
+    RegistryError, UpdateProject, WebServer, DEFAULT_PROTOCOL, PROTOCOL_HTTP, PROTOCOL_HTTPS,
     RESERVED_DOMAINS,
 };
 pub use registry::ProjectRegistry;
@@ -124,7 +140,7 @@ pub use setup::{
     apply_setup_plan_to_root, build_elevated_command, build_setup_plan, check_setup_status,
     execute_privileged_plan, is_wildcard_dns_configured, parse_dns_addr,
     render_macos_resolver_config, render_network_manager_dnsmasq_config,
-    render_systemd_resolved_config, CommandRunner, LinuxDnsBackend, PrivilegedCommand, SetupConfig,
+    render_systemd_resolved_config, shell_quote, CommandRunner, LinuxDnsBackend, PrivilegedCommand, SetupConfig,
     SetupError, SetupFileSpec, SetupPlan, SetupPlatform, SetupStatus, SystemCommandRunner,
     DEFAULT_DNS_ADDR, DEFAULT_DNS_HOST, DEFAULT_DNS_PORT, LINUX_NETWORK_MANAGER_DNSMASQ_REL_PATH,
     LINUX_SYSTEMD_RESOLVED_REL_PATH, MACOS_RESOLVER_REL_PATH,

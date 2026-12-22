@@ -207,6 +207,11 @@ pub fn httpd_log_path(phlox_dir: &Path) -> PathBuf {
     service_log_path(phlox_dir, "httpd")
 }
 
+/// Returns the Nginx service diagnostic log path (`<phlox_dir>/logs/services/nginx.log`).
+pub fn nginx_log_path(phlox_dir: &Path) -> PathBuf {
+    service_log_path(phlox_dir, "nginx")
+}
+
 /// Returns the `php-fpm` diagnostic log path (`<phlox_dir>/logs/services/php-fpm-<php_version>.log`).
 pub fn php_fpm_log_path(phlox_dir: &Path, php_version: &str) -> PathBuf {
     service_log_path(phlox_dir, &format!("php-fpm-{php_version}"))
@@ -220,6 +225,41 @@ pub fn db_service_log_path(phlox_dir: &Path, engine: &str, version: &str) -> Pat
 /// Returns the `phloxd` daemon diagnostic log path (`<phlox_dir>/logs/services/phloxd.log`).
 pub fn phloxd_log_path(phlox_dir: &Path) -> PathBuf {
     service_log_path(phlox_dir, "phloxd")
+}
+
+/// Returns the Mailpit service diagnostic log path (`<phlox_dir>/logs/services/mailpit.log`).
+pub fn mailpit_log_path(phlox_dir: &Path) -> PathBuf {
+    service_log_path(phlox_dir, "mailpit")
+}
+
+/// Returns the Valkey service diagnostic log path (`<phlox_dir>/logs/services/valkey.log`).
+pub fn valkey_log_path(phlox_dir: &Path) -> PathBuf {
+    service_log_path(phlox_dir, "valkey")
+}
+
+/// Returns the generated Valkey configuration path (`<phlox_dir>/config/valkey.conf`).
+pub fn valkey_conf_path(phlox_dir: &Path) -> PathBuf {
+    config_dir_from_phlox_dir(phlox_dir).join("valkey.conf")
+}
+
+/// Returns the isolated Valkey persistence directory (`<phlox_dir>/data/valkey`).
+pub fn valkey_data_dir(phlox_dir: &Path) -> PathBuf {
+    data_dir_from_phlox_dir(phlox_dir).join("valkey")
+}
+
+/// Returns the Valkey PID file path (`<run_dir>/valkey.pid`).
+pub fn valkey_pid_path(run_dir: &Path) -> PathBuf {
+    run_dir.join("valkey.pid")
+}
+
+/// Returns the Memcached service diagnostic log path (`<phlox_dir>/logs/services/memcached.log`).
+pub fn memcached_log_path(phlox_dir: &Path) -> PathBuf {
+    service_log_path(phlox_dir, "memcached")
+}
+
+/// Returns the Memcached PID file path (`<run_dir>/memcached.pid`).
+pub fn memcached_pid_path(run_dir: &Path) -> PathBuf {
+    run_dir.join("memcached.pid")
 }
 
 /// Returns Caddy's persistent data directory (`<phlox_dir>/caddy`).
@@ -300,6 +340,21 @@ pub fn php_fpm_pid_path(run_dir: &Path, php_version: &str) -> PathBuf {
 /// Returns the PID file path (`<run_dir>/httpd.pid`) for the managed Apache `httpd` process.
 pub fn httpd_pid_path(run_dir: &Path) -> PathBuf {
     run_dir.join("httpd.pid")
+}
+
+/// Returns the isolated runtime prefix directory (`<run_dir>/nginx`) for managed Nginx temp/pid/lock files.
+pub fn nginx_run_dir(run_dir: &Path) -> PathBuf {
+    run_dir.join("nginx")
+}
+
+/// Returns the PID file path (`<run_dir>/nginx/nginx.pid`) for the managed Nginx process.
+pub fn nginx_pid_path(run_dir: &Path) -> PathBuf {
+    nginx_run_dir(run_dir).join("nginx.pid")
+}
+
+/// Returns the generated Nginx configuration path (`<phlox_dir>/config/nginx.conf`).
+pub fn nginx_conf_path(phlox_dir: &Path) -> PathBuf {
+    config_dir_from_phlox_dir(phlox_dir).join("nginx.conf")
 }
 
 /// Returns the shared `php.ini` path (`<config_dir>/php/<php_version>/php.ini`) for a PHP version.

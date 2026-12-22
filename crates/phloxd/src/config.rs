@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use phlox_core::config::{
     DEFAULT_APACHE_PORT, DEFAULT_CADDY_ADMIN_ADDR, DEFAULT_HTTPS_PORT, DEFAULT_HTTP_PORT,
+    DEFAULT_NGINX_PORT,
 };
 use phlox_core::paths::{
     caddy_data_dir_from_phlox_dir, caddy_local_ca_cert_path, config_dir_from_phlox_dir,
@@ -26,6 +27,9 @@ pub const PHLOX_CADDY_ADMIN_ADDR_ENV: &str = "PHLOX_CADDY_ADMIN_ADDR";
 
 /// Environment variable overriding the internal Apache `httpd` listen port (default `18080`).
 pub const PHLOX_APACHE_PORT_ENV: &str = "PHLOX_APACHE_PORT";
+
+/// Environment variable overriding the internal Nginx listen port (default `18081`).
+pub const PHLOX_NGINX_PORT_ENV: &str = "PHLOX_NGINX_PORT";
 
 /// Environment variable overriding the embedded `*.test` UDP DNS responder bind address
 /// (default `127.0.0.1:53535`).
@@ -67,6 +71,8 @@ pub struct DaemonConfigOverrides {
     pub caddy_admin_addr: Option<String>,
     /// Explicit internal Apache `httpd` port.
     pub apache_port: Option<u16>,
+    /// Explicit internal Nginx port.
+    pub nginx_port: Option<u16>,
     /// Explicit embedded `*.test` UDP DNS responder bind address (e.g. `127.0.0.1:53535` or `127.0.0.1:0`).
     pub dns_addr: Option<String>,
 }
@@ -90,6 +96,8 @@ pub struct DaemonConfig {
     pub caddy_admin_addr: String,
     /// Internal loopback port listened on by Apache `httpd`.
     pub apache_port: u16,
+    /// Internal loopback port listened on by Nginx.
+    pub nginx_port: u16,
     /// UDP bind address for the embedded `*.test` local DNS responder.
     pub dns_addr: String,
 }
@@ -118,6 +126,11 @@ impl DaemonConfig {
             PHLOX_APACHE_PORT_ENV,
             DEFAULT_APACHE_PORT,
         )?;
+        let nginx_port = resolve_port(
+            overrides.nginx_port,
+            PHLOX_NGINX_PORT_ENV,
+            DEFAULT_NGINX_PORT,
+        )?;
         let caddy_admin_addr = resolve_string(
             overrides.caddy_admin_addr,
             PHLOX_CADDY_ADMIN_ADDR_ENV,
@@ -134,6 +147,7 @@ impl DaemonConfig {
             https_port,
             caddy_admin_addr,
             apache_port,
+            nginx_port,
             dns_addr,
         })
     }
@@ -186,6 +200,11 @@ impl DaemonConfig {
     /// Returns the internal loopback upstream address (`127.0.0.1:<apache_port>`) for Caddy.
     pub fn apache_upstream(&self) -> String {
         format!("127.0.0.1:{}", self.apache_port)
+    }
+
+    /// Returns the internal loopback upstream address (`127.0.0.1:<nginx_port>`) for Caddy.
+    pub fn nginx_upstream(&self) -> String {
+        format!("127.0.0.1:{}", self.nginx_port)
     }
 
     /// Returns the Unix domain socket path bound by `phloxd`.
@@ -276,6 +295,7 @@ mod tests {
             https_port: Some(18443),
             caddy_admin_addr: Some("127.0.0.1:12019".to_string()),
             apache_port: Some(18080),
+            nginx_port: Some(18081),
             dns_addr: Some("127.0.0.1:0".to_string()),
         })
         .expect("resolve explicit config");
@@ -285,6 +305,7 @@ mod tests {
         assert_eq!(config.caddy_admin_addr, "127.0.0.1:12019");
         assert_eq!(config.dns_addr, "127.0.0.1:0");
         assert_eq!(config.apache_upstream(), "127.0.0.1:18080");
+        assert_eq!(config.nginx_upstream(), "127.0.0.1:18081");
         assert_eq!(config.run_dir(), PathBuf::from("/tmp/test-phlox-data/run"));
         assert_eq!(
             config.config_dir(),

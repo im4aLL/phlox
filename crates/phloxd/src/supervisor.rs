@@ -11,25 +11,30 @@ use std::time::{Duration, Instant};
 
 use phlox_core::{
     build_adminer_url, build_caddy_bootstrap_config_with_storage, build_caddy_config,
-    build_phpmyadmin_url, caddy_log_path, check_caddy_ports, current_target,
+    build_phpmyadmin_url, caddy_log_path, check_caddy_ports, check_nginx_port, current_target,
     discover_installed_php_fpm_versions, ensure_php_ini, httpd_log_path, httpd_pid_path,
-    php_fpm_log_path, php_fpm_pid_path, php_fpm_socket_path, phpmyadmin_temp_dir,
-    project_error_log_path, project_url, render_httpd_conf, render_php_fpm_conf, rotate_all_logs,
-    runtime_install_dir, select_compatible_php_version, write_adminer_wrapper,
-    write_phpmyadmin_config, ApacheHttpdConfig, ApacheVhostConfig, CaddyConfig, CaddyRouteConfig,
-    CoreError, DbEngine, DbInstanceRestartStatus, DbWebUiStatus, DbWebUiTarget, DbWebUiTool,
-    DropDatabaseStatus,
-    LogRotationPolicy, PhpFpmConfig, PhpReloadStatus, PhpSelection, PortCheckOptions, PortConflict,
+    nginx_conf_path, nginx_log_path, nginx_pid_path, nginx_run_dir, php_fpm_log_path,
+    php_fpm_pid_path, php_fpm_socket_path, phpmyadmin_temp_dir, project_error_log_path,
+    project_url, render_httpd_conf, render_nginx_conf, render_php_fpm_conf, rotate_all_logs,
+    runtime_install_dir, select_compatible_php_version, sync_php_ini_sendmail,
+    write_adminer_wrapper, write_phpmyadmin_config, ApacheHttpdConfig, ApacheVhostConfig,
+    AuxiliaryServiceId, AuxiliaryServiceState, AuxiliaryServiceStatus, CaddyConfig,
+    CaddyRouteConfig, CoreError, DbEngine, DbInstanceRestartStatus, DbWebUiStatus, DbWebUiTarget,
+    DbWebUiTool, DropDatabaseStatus, LogRotationPolicy, NginxConfig, NginxServerConfig,
+    PhpFpmConfig, PhpReloadStatus, PhpSelection, PortCheckOptions, PortConflict,
     ProcessMemorySnapshot, Project, ProjectPathHealth, ProjectRegistry, ProjectRunState,
-    ProjectRuntimeState, RegistryError, RunningDbInstance, RuntimeCatalog, RuntimeKind,
-    PROTOCOL_HTTP,
+    ProjectRuntimeState, RegistryError, RunningDbInstance, RuntimeCatalog, RuntimeKind, WebServer,
+    MAILPIT_DOMAIN, PROTOCOL_HTTP, PROTOCOL_HTTPS,
 };
 use thiserror::Error;
 
 use crate::caddy_client::{CaddyAdminClient, CaddyApiError};
 use crate::config::DaemonConfig;
+use crate::mailpit::{discover_installed_mailpit, MailpitSupervisor};
+use crate::memcached::{discover_installed_memcached, MemcachedSupervisor};
 use crate::mysql::{project_mysql_socket_path, MysqlSupervisor};
 use crate::postgres::PostgresSupervisor;
+use crate::valkey::{discover_installed_valkey, ValkeySupervisor};
 use crate::process::{
     append_daemon_log, open_log_stdio, remove_file_if_exists, stop_all_processes, ManagedProcess,
     DEFAULT_STOP_GRACE_PERIOD,
@@ -189,7 +194,13 @@ pub struct ProcessSupervisor {
     php_fpm_masters: BTreeMap<String, ManagedProcess>,
     mysql: MysqlSupervisor,
     postgres: PostgresSupervisor,
+    mailpit: MailpitSupervisor,
+    mailpit_https_synced: bool,
+    mailpit_caddy_error: Option<String>,
+    valkey: ValkeySupervisor,
+    memcached: MemcachedSupervisor,
     httpd: Option<ManagedProcess>,
+    nginx: Option<ManagedProcess>,
     caddy: Option<ManagedProcess>,
     caddy_listening_http: bool,
     caddy_listening_https: bool,
@@ -208,7 +219,13 @@ impl ProcessSupervisor {
             php_fpm_masters: BTreeMap::new(),
             mysql: MysqlSupervisor::new(),
             postgres: PostgresSupervisor::new(),
+            mailpit: MailpitSupervisor::new(),
+            mailpit_https_synced: false,
+            mailpit_caddy_error: None,
+            valkey: ValkeySupervisor::new(),
+            memcached: MemcachedSupervisor::new(),
             httpd: None,
+            nginx: None,
             caddy: None,
             caddy_listening_http: false,
             caddy_listening_https: false,
@@ -264,6 +281,11 @@ impl ProcessSupervisor {
         self.httpd.as_ref().map(ManagedProcess::id)
     }
 
+    /// Returns the PID of the managed Nginx process, if active.
+    pub fn nginx_pid(&self) -> Option<u32> {
+        self.nginx.as_ref().map(ManagedProcess::id)
+    }
+
     /// Returns the PID of the managed Caddy process, if active.
     pub fn caddy_pid(&self) -> Option<u32> {
         self.caddy.as_ref().map(ManagedProcess::id)
@@ -302,6 +324,9 @@ impl ProcessSupervisor {
         if let Some(pid) = self.httpd_pid() {
             root_pids.push(pid);
         }
+        if let Some(pid) = self.nginx_pid() {
+            root_pids.push(pid);
+        }
         for process in self.php_fpm_masters.values() {
             root_pids.push(process.id());
         }
@@ -309,6 +334,15 @@ impl ProcessSupervisor {
             if let Some(pid) = self.db_pid(instance.engine, &instance.version) {
                 root_pids.push(pid);
             }
+        }
+        if let Some(pid) = self.mailpit.pid() {
+            root_pids.push(pid);
+        }
+        if let Some(pid) = self.valkey.pid() {
+            root_pids.push(pid);
+        }
+        if let Some(pid) = self.memcached.pid() {
+            root_pids.push(pid);
         }
 
         snapshot.combined_tree_rss_bytes(&root_pids)
@@ -445,10 +479,11 @@ impl ProcessSupervisor {
         };
 
         if !self.has_active_sites() {
-            self.shutdown_all();
+            self.prune_unused_services();
         } else {
             self.sync_caddy()?;
-            self.sync_httpd()?;
+            self.sync_httpd(true)?;
+            self.sync_nginx(true)?;
             self.prune_unused_php_fpm();
             self.mysql.prune_unused(&self.active_projects);
             self.postgres.prune_unused(&self.active_projects);
@@ -810,6 +845,346 @@ impl ProcessSupervisor {
         })
     }
 
+    /// Starts any global auxiliary services configured for `autostart` in SQLite.
+    pub fn autostart_auxiliary_services(&mut self) {
+        let Ok(registry) = ProjectRegistry::open(&self.config.db_path) else {
+            return;
+        };
+
+        for service_id in AuxiliaryServiceId::ALL {
+            let Ok(cfg) = registry.get_auxiliary_service_config(service_id) else {
+                continue;
+            };
+
+            if cfg.autostart {
+                if let Err(err) = self.start_auxiliary_service(service_id) {
+                    append_daemon_log(
+                        &self.config.phlox_dir,
+                        &format!("autostart failed for {}: {err}", service_id.display_name()),
+                    );
+                }
+            }
+        }
+    }
+
+    /// Starts a global auxiliary service (independently of active projects) using persisted config.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SupervisorError`] if reading config, checking ports, or spawning the service fails.
+    pub fn start_auxiliary_service(
+        &mut self,
+        service: AuxiliaryServiceId,
+    ) -> Result<AuxiliaryServiceStatus, SupervisorError> {
+        let registry = ProjectRegistry::open(&self.config.db_path)?;
+        let mut cfg = registry.get_auxiliary_service_config(service)?;
+
+        match service {
+            AuxiliaryServiceId::Mailpit => {
+                self.mailpit.start(&self.config, &cfg)?;
+                cfg.enabled = true;
+                let _ = registry.upsert_auxiliary_service_config(&cfg);
+                self.sync_mailpit_php_ini();
+                if let Err(err) = self.sync_caddy() {
+                    let msg = format!("Mailpit started, but Caddy HTTPS sync failed: {err}");
+                    self.mailpit_https_synced = false;
+                    self.mailpit_caddy_error = Some(msg.clone());
+                    append_daemon_log(&self.config.phlox_dir, &msg);
+                } else {
+                    self.mailpit_https_synced = self.mailpit.is_https_exposed();
+                    self.mailpit_caddy_error = None;
+                }
+            }
+            AuxiliaryServiceId::Valkey => {
+                self.valkey.start(&self.config, &cfg)?;
+                cfg.enabled = true;
+                let _ = registry.upsert_auxiliary_service_config(&cfg);
+            }
+            AuxiliaryServiceId::Memcached => {
+                self.memcached.start(&self.config, &cfg)?;
+                cfg.enabled = true;
+                let _ = registry.upsert_auxiliary_service_config(&cfg);
+            }
+        }
+
+        Ok(self.build_auxiliary_service_status(service))
+    }
+
+    /// Stops a running global auxiliary service and clears its managed PHP `sendmail_path` wiring.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SupervisorError`] if updating persisted config or Caddy routes fails.
+    pub fn stop_auxiliary_service(
+        &mut self,
+        service: AuxiliaryServiceId,
+    ) -> Result<AuxiliaryServiceStatus, SupervisorError> {
+        let registry = ProjectRegistry::open(&self.config.db_path)?;
+        let mut cfg = registry.get_auxiliary_service_config(service)?;
+
+        match service {
+            AuxiliaryServiceId::Mailpit => {
+                self.mailpit.stop();
+                self.mailpit_https_synced = false;
+                self.mailpit_caddy_error = None;
+                cfg.enabled = false;
+                let _ = registry.upsert_auxiliary_service_config(&cfg);
+                self.sync_mailpit_php_ini();
+                let _ = self.sync_caddy();
+            }
+            AuxiliaryServiceId::Valkey => {
+                self.valkey.stop();
+                cfg.enabled = false;
+                let _ = registry.upsert_auxiliary_service_config(&cfg);
+            }
+            AuxiliaryServiceId::Memcached => {
+                self.memcached.stop();
+                cfg.enabled = false;
+                let _ = registry.upsert_auxiliary_service_config(&cfg);
+            }
+        }
+
+        Ok(self.build_auxiliary_service_status(service))
+    }
+
+    /// Restarts a global auxiliary service using its latest persisted SQLite configuration.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SupervisorError`] if reading config, checking ports, or spawning the service fails.
+    pub fn restart_auxiliary_service(
+        &mut self,
+        service: AuxiliaryServiceId,
+    ) -> Result<AuxiliaryServiceStatus, SupervisorError> {
+        match service {
+            AuxiliaryServiceId::Mailpit => {
+                self.mailpit.stop();
+                self.mailpit_https_synced = false;
+                self.mailpit_caddy_error = None;
+            }
+            AuxiliaryServiceId::Valkey => {
+                self.valkey.stop();
+            }
+            AuxiliaryServiceId::Memcached => {
+                self.memcached.stop();
+            }
+        }
+
+        if let Err(err) = self.start_auxiliary_service(service) {
+            if let Ok(registry) = ProjectRegistry::open(&self.config.db_path) {
+                if let Ok(mut cfg) = registry.get_auxiliary_service_config(service) {
+                    cfg.enabled = false;
+                    let _ = registry.upsert_auxiliary_service_config(&cfg);
+                }
+            }
+            if service == AuxiliaryServiceId::Mailpit {
+                self.sync_mailpit_php_ini();
+                let _ = self.sync_caddy();
+            }
+            return Err(err);
+        }
+
+        Ok(self.build_auxiliary_service_status(service))
+    }
+
+    /// Lists live runtime status snapshots for all global auxiliary services.
+    pub fn list_auxiliary_service_states(&mut self) -> Vec<AuxiliaryServiceStatus> {
+        self.reap_exited_children();
+
+        AuxiliaryServiceId::ALL
+            .iter()
+            .copied()
+            .map(|service_id| self.build_auxiliary_service_status(service_id))
+            .collect()
+    }
+
+    /// Builds a single [`AuxiliaryServiceStatus`] snapshot from persisted config and live state.
+    fn build_auxiliary_service_status(
+        &mut self,
+        service_id: AuxiliaryServiceId,
+    ) -> AuxiliaryServiceStatus {
+        let cfg = ProjectRegistry::open(&self.config.db_path)
+            .ok()
+            .and_then(|reg| reg.get_auxiliary_service_config(service_id).ok())
+            .unwrap_or_else(|| service_id.default_config());
+
+        match service_id {
+            AuxiliaryServiceId::Mailpit => {
+                let running = self.mailpit.is_running();
+                let installed_version = discover_installed_mailpit(&self.config.runtimes_dir)
+                    .map(|(version, _bin)| version);
+                let version = self
+                    .mailpit
+                    .version()
+                    .map(str::to_string)
+                    .or(installed_version);
+                let pid = if running { self.mailpit.pid() } else { None };
+                let smtp_port = if running {
+                    self.mailpit.smtp_port()
+                } else {
+                    cfg.smtp_port()
+                };
+                let http_port = if running {
+                    self.mailpit.http_port()
+                } else {
+                    cfg.http_port()
+                };
+                let web_ui_url = Some(format!("http://127.0.0.1:{http_port}"));
+                let https_url = (running && cfg.expose_https && self.mailpit_https_synced).then(|| {
+                    project_url(
+                        PROTOCOL_HTTPS,
+                        MAILPIT_DOMAIN,
+                        self.config.http_port,
+                        self.config.https_port,
+                    )
+                });
+                let memory_bytes = pid.and_then(|p| {
+                    ProcessMemorySnapshot::capture()
+                        .and_then(|snapshot| snapshot.combined_tree_rss_bytes(&[p]))
+                });
+                let last_error = self
+                    .mailpit
+                    .last_error()
+                    .map(str::to_string)
+                    .or_else(|| self.mailpit_caddy_error.clone());
+
+                AuxiliaryServiceStatus {
+                    service_id,
+                    state: if running {
+                        AuxiliaryServiceState::Running
+                    } else {
+                        AuxiliaryServiceState::Stopped
+                    },
+                    version,
+                    pid,
+                    primary_port: smtp_port,
+                    secondary_port: Some(http_port),
+                    web_ui_url,
+                    https_url,
+                    expose_https: cfg.expose_https,
+                    enabled: cfg.enabled,
+                    autostart: cfg.autostart,
+                    memory_mb: None,
+                    memory_bytes,
+                    last_error,
+                }
+            }
+            AuxiliaryServiceId::Valkey => {
+                let running = self.valkey.is_running();
+                let installed_version = discover_installed_valkey(&self.config.runtimes_dir)
+                    .map(|(version, _bin)| version);
+                let version = self
+                    .valkey
+                    .version()
+                    .map(str::to_string)
+                    .or(installed_version);
+                let pid = if running { self.valkey.pid() } else { None };
+                let port = if running {
+                    self.valkey.port()
+                } else {
+                    cfg.valkey_port()
+                };
+                let memory_bytes = pid.and_then(|p| {
+                    ProcessMemorySnapshot::capture()
+                        .and_then(|snapshot| snapshot.combined_tree_rss_bytes(&[p]))
+                });
+                let last_error = self.valkey.last_error().map(str::to_string);
+
+                AuxiliaryServiceStatus {
+                    service_id,
+                    state: if running {
+                        AuxiliaryServiceState::Running
+                    } else {
+                        AuxiliaryServiceState::Stopped
+                    },
+                    version,
+                    pid,
+                    primary_port: port,
+                    secondary_port: None,
+                    web_ui_url: None,
+                    https_url: None,
+                    expose_https: false,
+                    enabled: cfg.enabled,
+                    autostart: cfg.autostart,
+                    memory_mb: None,
+                    memory_bytes,
+                    last_error,
+                }
+            }
+            AuxiliaryServiceId::Memcached => {
+                let running = self.memcached.is_running();
+                let installed_version = discover_installed_memcached(&self.config.runtimes_dir)
+                    .map(|(version, _bin)| version);
+                let version = self
+                    .memcached
+                    .version()
+                    .map(str::to_string)
+                    .or(installed_version);
+                let pid = if running { self.memcached.pid() } else { None };
+                let port = if running {
+                    self.memcached.port()
+                } else {
+                    cfg.memcached_port()
+                };
+                let memory_mb = if running {
+                    self.memcached.memory_mb()
+                } else {
+                    cfg.memcached_memory_mb()
+                };
+                let memory_bytes = pid.and_then(|p| {
+                    ProcessMemorySnapshot::capture()
+                        .and_then(|snapshot| snapshot.combined_tree_rss_bytes(&[p]))
+                });
+                let last_error = self.memcached.last_error().map(str::to_string);
+
+                AuxiliaryServiceStatus {
+                    service_id,
+                    state: if running {
+                        AuxiliaryServiceState::Running
+                    } else {
+                        AuxiliaryServiceState::Stopped
+                    },
+                    version,
+                    pid,
+                    primary_port: port,
+                    secondary_port: None,
+                    web_ui_url: None,
+                    https_url: None,
+                    expose_https: false,
+                    enabled: cfg.enabled,
+                    autostart: cfg.autostart,
+                    memory_mb: Some(memory_mb),
+                    memory_bytes,
+                    last_error,
+                }
+            }
+        }
+    }
+
+    /// Updates or clears the managed `sendmail_path` directive in every installed PHP version's
+    /// `php.ini`, and gracefully reloads any active `php-fpm` masters using those versions.
+    fn sync_mailpit_php_ini(&mut self) {
+        let sendmail_cmd = self.mailpit.sendmail_command();
+        let php_versions = discover_installed_php_fpm_versions(&self.config.runtimes_dir);
+
+        for php_version in php_versions {
+            let _ = sync_php_ini_sendmail(
+                &self.config.phlox_dir,
+                &php_version,
+                sendmail_cmd.as_deref(),
+            );
+
+            if self.php_fpm_masters.contains_key(&php_version) {
+                if let Err(err) = self.reload_php(&php_version) {
+                    append_daemon_log(
+                        &self.config.phlox_dir,
+                        &format!("failed to reload php-fpm {php_version} after Mailpit update: {err}"),
+                    );
+                }
+            }
+        }
+    }
+
     /// Cleanly terminates all supervised child processes and removes their sockets and PID files.
     pub fn shutdown_all(&mut self) {
         self.active_projects.clear();
@@ -827,6 +1202,10 @@ impl ProcessSupervisor {
             processes.push(httpd);
         }
 
+        if let Some(nginx) = self.nginx.take() {
+            processes.push(nginx);
+        }
+
         let masters = std::mem::take(&mut self.php_fpm_masters);
         for (_version, process) in masters {
             processes.push(process);
@@ -834,16 +1213,37 @@ impl ProcessSupervisor {
 
         processes.extend(self.mysql.take_all_processes());
         processes.extend(self.postgres.take_all_processes());
+        if let Some(mailpit) = self.mailpit.take_process() {
+            processes.push(mailpit);
+        }
+        if let Some(valkey) = self.valkey.take_process() {
+            processes.push(valkey);
+        }
+        if let Some(memcached) = self.memcached.take_process() {
+            processes.push(memcached);
+        }
+        self.mailpit_https_synced = false;
+        self.mailpit_caddy_error = None;
 
         stop_all_processes(processes, DEFAULT_STOP_GRACE_PERIOD);
+        let _ = fs::remove_dir_all(nginx_run_dir(&self.config.run_dir()));
     }
 
-    /// Reconciles database servers, `php-fpm`, `httpd`, and `caddy` so `project` is actively served.
+    /// Reconciles database servers, `php-fpm`, `httpd`, `nginx`, and `caddy` so `project` is actively served.
+    ///
+    /// Starts or reloads only required backends before updating Caddy routes, then prunes any
+    /// unneeded backend afterward so switching between Apache and Nginx stays zero-downtime.
     fn reconcile_for_start(&mut self, project: &Project) -> Result<(), SupervisorError> {
         self.ensure_project_database(project)?;
         self.ensure_php_fpm(&project.php_version)?;
-        self.sync_httpd()?;
+        if self.needs_httpd() {
+            self.sync_httpd(false)?;
+        }
+        if self.needs_nginx() {
+            self.sync_nginx(false)?;
+        }
         self.sync_caddy()?;
+        self.prune_unused_services();
 
         Ok(())
     }
@@ -885,10 +1285,31 @@ impl ProcessSupervisor {
         !self.active_projects.is_empty() || !self.active_db_web_uis.is_empty()
     }
 
+    /// Returns `true` if at least one active project uses Apache `httpd` or a DB web UI is mounted.
+    fn needs_httpd(&self) -> bool {
+        !self.active_db_web_uis.is_empty()
+            || self
+                .active_projects
+                .values()
+                .any(|project| project.web_server == WebServer::Apache)
+    }
+
+    /// Returns `true` if at least one active project uses Nginx.
+    fn needs_nginx(&self) -> bool {
+        self.active_projects
+            .values()
+            .any(|project| project.web_server == WebServer::Nginx)
+    }
+
+    /// Returns `true` if Caddy should remain running for active sites or HTTPS auxiliary services.
+    fn needs_caddy(&self) -> bool {
+        self.has_active_sites() || self.mailpit.is_https_exposed()
+    }
+
     /// Reconciles `php-fpm`, `httpd`, and `caddy` so an active DB web UI is served.
     fn reconcile_for_db_web_ui(&mut self, php_version: &str) -> Result<(), SupervisorError> {
         self.ensure_php_fpm(php_version)?;
-        self.sync_httpd()?;
+        self.sync_httpd(false)?;
         self.sync_caddy()?;
 
         Ok(())
@@ -922,16 +1343,22 @@ impl ProcessSupervisor {
         }
     }
 
-    /// Stops services that are no longer needed after a failed start or empty active set.
+    /// Stops project-scoped services that are no longer needed without stopping global auxiliary services.
     fn prune_unused_services(&mut self) {
-        if !self.has_active_sites() {
-            self.shutdown_all();
-            return;
+        if !self.needs_httpd() {
+            if let Some(httpd) = self.httpd.take() {
+                httpd.stop(DEFAULT_STOP_GRACE_PERIOD);
+            }
+        }
+
+        if !self.needs_nginx() {
+            self.stop_nginx();
         }
 
         self.prune_unused_php_fpm();
         self.mysql.prune_unused(&self.active_projects);
         self.postgres.prune_unused(&self.active_projects);
+        let _ = self.sync_caddy();
     }
 
     /// Ensures one shared `php-fpm` master is running for `php_version`.
@@ -950,7 +1377,11 @@ impl ProcessSupervisor {
         }
 
         let binary = self.resolve_php_fpm_binary(php_version)?;
-        let ini_path = ensure_php_ini(&self.config.phlox_dir, php_version)?;
+        let ini_path = sync_php_ini_sendmail(
+            &self.config.phlox_dir,
+            php_version,
+            self.mailpit.sendmail_command().as_deref(),
+        )?;
         let pid_path = php_fpm_pid_path(&run_dir, php_version);
         let log_path = php_fpm_log_path(&self.config.phlox_dir, php_version);
         let (stdout_stdio, stderr_stdio) = open_log_stdio(&log_path, LogRotationPolicy::default())
@@ -1052,11 +1483,13 @@ impl ProcessSupervisor {
         stop_all_processes(to_stop, DEFAULT_STOP_GRACE_PERIOD);
     }
 
-    /// Regenerates `httpd.conf` for all active sites and starts or cleanly restarts Apache `httpd`.
-    fn sync_httpd(&mut self) -> Result<(), SupervisorError> {
-        if !self.has_active_sites() {
-            if let Some(httpd) = self.httpd.take() {
-                httpd.stop(DEFAULT_STOP_GRACE_PERIOD);
+    /// Regenerates `httpd.conf` for all active Apache sites and starts or cleanly restarts Apache `httpd`.
+    fn sync_httpd(&mut self, stop_if_unused: bool) -> Result<(), SupervisorError> {
+        if !self.needs_httpd() {
+            if stop_if_unused {
+                if let Some(httpd) = self.httpd.take() {
+                    httpd.stop(DEFAULT_STOP_GRACE_PERIOD);
+                }
             }
             return Ok(());
         }
@@ -1069,6 +1502,7 @@ impl ProcessSupervisor {
         let mut vhosts: Vec<ApacheVhostConfig> = self
             .active_projects
             .values()
+            .filter(|project| project.web_server == WebServer::Apache)
             .map(|project| ApacheVhostConfig {
                 slug: project.slug.clone(),
                 domain: project.domain.clone(),
@@ -1155,9 +1589,147 @@ impl ProcessSupervisor {
         Ok(())
     }
 
+    /// Regenerates `nginx.conf` for active Nginx projects and lazily starts, reloads, or stops Nginx.
+    fn sync_nginx(&mut self, stop_if_unused: bool) -> Result<(), SupervisorError> {
+        if !self.needs_nginx() {
+            if stop_if_unused {
+                self.stop_nginx();
+            }
+            return Ok(());
+        }
+
+        let (_install_dir, binary) = self.resolve_nginx_binary()?;
+        let run_dir = self.config.run_dir();
+        let prefix_dir = nginx_run_dir(&run_dir);
+        let pid_path = nginx_pid_path(&run_dir);
+        let conf_path = nginx_conf_path(&self.config.phlox_dir);
+
+        self.ensure_nginx_dirs(&prefix_dir)?;
+
+        let servers: Vec<NginxServerConfig> = self
+            .active_projects
+            .values()
+            .filter(|project| project.web_server == WebServer::Nginx)
+            .map(|project| NginxServerConfig {
+                domain: project.domain.clone(),
+                document_root: project.document_root(),
+                php_fpm_socket: php_fpm_socket_path(&run_dir, &project.php_version),
+                mysql_socket: project_mysql_socket_path(&run_dir, project),
+                php_error_log: Some(project_error_log_path(
+                    &self.config.phlox_dir,
+                    &project.slug,
+                )),
+            })
+            .collect();
+
+        let conf = render_nginx_conf(&NginxConfig {
+            listen_port: self.config.nginx_port,
+            pid_path: pid_path.clone(),
+            run_dir: prefix_dir.clone(),
+            logs_dir: self.config.service_logs_dir(),
+            servers,
+        });
+
+        write_text_file(&conf_path, &conf)?;
+
+        if let Some(existing) = self.nginx.as_mut() {
+            if existing.is_alive() && send_sighup(existing.id(), "nginx").is_ok() {
+                thread::sleep(RELOAD_SETTLE_DELAY);
+                if existing.is_alive() {
+                    return Ok(());
+                }
+            }
+        }
+
+        self.stop_nginx();
+
+        if let Some(conflict) = check_nginx_port(self.config.nginx_port) {
+            return Err(SupervisorError::PortConflict(conflict));
+        }
+
+        self.ensure_nginx_dirs(&prefix_dir)?;
+        remove_file_if_exists(&pid_path);
+
+        let log_path = nginx_log_path(&self.config.phlox_dir);
+        let (stdout_stdio, stderr_stdio) = open_log_stdio(&log_path, LogRotationPolicy::default())
+            .map_err(|source| SupervisorError::Io {
+                path: log_path.clone(),
+                source,
+            })?;
+
+        let tracked_pid = tracked_pid_path(&run_dir, "nginx");
+        let child = Command::new(&binary)
+            .arg("-p")
+            .arg(&prefix_dir)
+            .arg("-c")
+            .arg(&conf_path)
+            .arg("-g")
+            .arg("daemon off;")
+            .stdin(Stdio::null())
+            .stdout(stdout_stdio)
+            .stderr(stderr_stdio)
+            .spawn()
+            .map_err(|source| SupervisorError::Spawn {
+                service: "nginx".to_string(),
+                binary: binary.clone(),
+                source,
+            })?;
+
+        let record = TrackedProcessRecord::new(
+            child.id(),
+            "nginx",
+            binary,
+            vec![
+                prefix_dir.display().to_string(),
+                conf_path.display().to_string(),
+            ],
+            libc::SIGQUIT,
+        );
+        let _ = write_tracked_pid_file(&tracked_pid, &record);
+
+        let mut process = ManagedProcess::new("nginx", child, vec![pid_path, tracked_pid]);
+        let listen_addr: SocketAddr = ([127, 0, 0, 1], self.config.nginx_port).into();
+
+        if let Err(err) = wait_for_tcp_port(&mut process, listen_addr) {
+            process.stop(DEFAULT_STOP_GRACE_PERIOD);
+            return Err(err);
+        }
+
+        self.nginx = Some(process);
+
+        Ok(())
+    }
+
+    /// Stops Nginx if running and removes its isolated runtime temp/PID directory.
+    fn stop_nginx(&mut self) {
+        if let Some(nginx) = self.nginx.take() {
+            nginx.stop(DEFAULT_STOP_GRACE_PERIOD);
+        }
+
+        let prefix_dir = nginx_run_dir(&self.config.run_dir());
+        let _ = fs::remove_dir_all(&prefix_dir);
+    }
+
+    /// Creates Nginx's isolated prefix and temp subdirectories under `prefix_dir`.
+    fn ensure_nginx_dirs(&self, prefix_dir: &Path) -> Result<(), SupervisorError> {
+        for dir in [
+            prefix_dir.to_path_buf(),
+            prefix_dir.join("client_body"),
+            prefix_dir.join("proxy"),
+            prefix_dir.join("fastcgi"),
+            prefix_dir.join("uwsgi"),
+            prefix_dir.join("scgi"),
+            prefix_dir.join("logs"),
+        ] {
+            fs::create_dir_all(&dir).map_err(|source| SupervisorError::Io { path: dir, source })?;
+        }
+
+        Ok(())
+    }
+
     /// Ensures Caddy is running and pushes zero-downtime route updates via its Admin API `/load`.
     fn sync_caddy(&mut self) -> Result<(), SupervisorError> {
-        if !self.has_active_sites() {
+        if !self.needs_caddy() {
             if let Some(caddy) = self.caddy.take() {
                 caddy.stop(DEFAULT_STOP_GRACE_PERIOD);
             }
@@ -1166,8 +1738,9 @@ impl ProcessSupervisor {
             return Ok(());
         }
 
-        let needs_http = self.has_active_sites();
-        let needs_https = self.active_projects.values().any(Project::is_https);
+        let needs_https =
+            self.active_projects.values().any(Project::is_https) || self.mailpit.is_https_exposed();
+        let needs_http = self.has_active_sites() || needs_https;
 
         self.reap_exited_children();
 
@@ -1189,12 +1762,18 @@ impl ProcessSupervisor {
 
         self.ensure_caddy_running()?;
 
+        let apache_upstream = self.config.apache_upstream();
+        let nginx_upstream = self.config.nginx_upstream();
         let mut routes: Vec<CaddyRouteConfig> = self
             .active_projects
             .values()
             .map(|project| CaddyRouteConfig {
                 domain: project.domain.clone(),
                 protocol: project.protocol.clone(),
+                upstream: match project.web_server {
+                    WebServer::Apache => apache_upstream.clone(),
+                    WebServer::Nginx => nginx_upstream.clone(),
+                },
             })
             .collect();
 
@@ -1202,6 +1781,15 @@ impl ProcessSupervisor {
             routes.push(CaddyRouteConfig {
                 domain: web_ui.tool.domain().to_string(),
                 protocol: PROTOCOL_HTTP.to_string(),
+                upstream: apache_upstream.clone(),
+            });
+        }
+
+        if self.mailpit.is_https_exposed() {
+            routes.push(CaddyRouteConfig {
+                domain: MAILPIT_DOMAIN.to_string(),
+                protocol: PROTOCOL_HTTPS.to_string(),
+                upstream: format!("127.0.0.1:{}", self.mailpit.http_port()),
             });
         }
 
@@ -1209,7 +1797,6 @@ impl ProcessSupervisor {
             admin_addr: self.config.caddy_admin_addr.clone(),
             http_port: self.config.http_port,
             https_port: self.config.https_port,
-            apache_upstream: self.config.apache_upstream(),
             routes,
             redirect_http_to_https: true,
             storage_dir: Some(self.config.caddy_data_dir()),
@@ -1331,6 +1918,12 @@ impl ProcessSupervisor {
             }
         }
 
+        if let Some(nginx) = self.nginx.as_mut() {
+            if !nginx.is_alive() {
+                self.nginx = None;
+            }
+        }
+
         let dead_php: Vec<String> = self
             .php_fpm_masters
             .iter_mut()
@@ -1343,6 +1936,9 @@ impl ProcessSupervisor {
 
         self.mysql.reap_exited();
         self.postgres.reap_exited();
+        self.mailpit.reap_if_exited();
+        self.valkey.reap_if_exited();
+        self.memcached.reap_if_exited();
     }
 
     /// Loads a single project record from the configured SQLite registry.
@@ -1425,6 +2021,22 @@ impl ProcessSupervisor {
         Err(SupervisorError::MissingRuntime {
             runtime: "Apache httpd".to_string(),
             expected_dir: httpd_root,
+        })
+    }
+
+    /// Resolves the installed Nginx `(install_dir, bin_path)` from `runtimes_dir`.
+    fn resolve_nginx_binary(&self) -> Result<(PathBuf, PathBuf), SupervisorError> {
+        let nginx_root = self.config.runtimes_dir.join("nginx");
+
+        if let Some(found) =
+            find_installed_runtime(&self.config.runtimes_dir, RuntimeKind::Nginx, "bin/nginx")
+        {
+            return Ok(found);
+        }
+
+        Err(SupervisorError::MissingRuntime {
+            runtime: "Nginx".to_string(),
+            expected_dir: nginx_root,
         })
     }
 
@@ -1714,6 +2326,20 @@ fn write_text_file(path: &Path, contents: &str) -> Result<(), SupervisorError> {
     })
 }
 
+/// Sends `SIGHUP` to `pid` to trigger a graceful reload of `service`.
+fn send_sighup(pid: u32, service: &str) -> Result<(), SupervisorError> {
+    let rc = unsafe { libc::kill(pid as libc::pid_t, libc::SIGHUP) };
+
+    if rc == 0 {
+        return Ok(());
+    }
+
+    Err(SupervisorError::Signal {
+        service: service.to_string(),
+        source: std::io::Error::last_os_error(),
+    })
+}
+
 /// Waits until `socket_path` accepts Unix domain socket connections or `process` exits early.
 fn wait_for_unix_socket(
     process: &mut ManagedProcess,
@@ -1800,4 +2426,42 @@ fn wait_for_caddy_admin(
         service: process.label().to_string(),
         detail: format!("Caddy Admin API on {admin_addr} did not become ready"),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shutdown_all_removes_nginx_temp_run_dir() {
+        let base = std::env::temp_dir().join(format!(
+            "phlox-nginx-shutdown-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+
+        let config = DaemonConfig {
+            socket_path: base.join("run/phloxd.sock"),
+            phlox_dir: base.clone(),
+            db_path: base.join("phlox.db"),
+            runtimes_dir: base.join("runtimes"),
+            http_port: 0,
+            https_port: 0,
+            caddy_admin_addr: "127.0.0.1:0".to_string(),
+            apache_port: 0,
+            nginx_port: 0,
+            dns_addr: "127.0.0.1:0".to_string(),
+        };
+
+        let prefix_dir = nginx_run_dir(&config.run_dir());
+        fs::create_dir_all(prefix_dir.join("fastcgi")).expect("create nginx temp dir");
+        assert!(prefix_dir.is_dir());
+
+        let mut supervisor = ProcessSupervisor::new(config);
+        supervisor.shutdown_all();
+
+        assert!(!prefix_dir.exists());
+
+        let _ = fs::remove_dir_all(&base);
+    }
 }

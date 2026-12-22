@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use crate::auxiliary::{AuxiliaryServiceId, AuxiliaryServiceStatus};
 use crate::db_webui::DbWebUiTool;
 use crate::error::IpcError;
 use crate::ports::PortConflict;
@@ -72,6 +73,23 @@ pub enum IpcRequest {
         /// Database runtime version string (e.g. `"8.4.13.1"`).
         version: String,
     },
+    /// Starts a global auxiliary service (such as Mailpit) independently of active projects.
+    StartAuxiliaryService {
+        /// Auxiliary service identifier.
+        service: AuxiliaryServiceId,
+    },
+    /// Stops a running global auxiliary service.
+    StopAuxiliaryService {
+        /// Auxiliary service identifier.
+        service: AuxiliaryServiceId,
+    },
+    /// Restarts a global auxiliary service using its latest persisted SQLite configuration.
+    RestartAuxiliaryService {
+        /// Auxiliary service identifier.
+        service: AuxiliaryServiceId,
+    },
+    /// Queries live status and ports for all global auxiliary services.
+    ListAuxiliaryServiceStates,
 }
 
 /// Live execution state of a registered Phlox project.
@@ -214,6 +232,9 @@ pub struct DaemonStatus {
     /// Resident memory (RSS) in bytes of `phloxd` and all supervised child service trees.
     #[serde(default)]
     pub memory_bytes: Option<u64>,
+    /// Live status snapshots for global auxiliary services (starting with Mailpit).
+    #[serde(default)]
+    pub auxiliary_services: Vec<AuxiliaryServiceStatus>,
 }
 
 /// Response messages sent from `phloxd` back to IPC clients.
@@ -242,6 +263,13 @@ pub enum IpcResponse {
     DbWebUiStarted(DbWebUiStatus),
     /// Response to [`IpcRequest::RestartDbInstance`].
     DbInstanceRestarted(DbInstanceRestartStatus),
+    /// Response to auxiliary service start/stop/restart requests.
+    AuxiliaryServiceState(AuxiliaryServiceStatus),
+    /// Response to [`IpcRequest::ListAuxiliaryServiceStates`].
+    AuxiliaryServiceStates {
+        /// Status snapshots for all global auxiliary services.
+        services: Vec<AuxiliaryServiceStatus>,
+    },
     /// Acknowledgement for [`IpcRequest::Shutdown`].
     ShuttingDown,
     /// Error response for malformed or failed requests.
@@ -537,6 +565,88 @@ impl IpcClient {
             }),
         }
     }
+
+    /// Sends [`IpcRequest::StartAuxiliaryService`] and returns the updated service status.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IpcError`] if communication fails or `phloxd` reports a startup failure.
+    pub fn start_auxiliary_service(
+        &self,
+        service: AuxiliaryServiceId,
+    ) -> Result<AuxiliaryServiceStatus, IpcError> {
+        match self.send_with_timeout(
+            &IpcRequest::StartAuxiliaryService { service },
+            LIFECYCLE_IPC_TIMEOUT,
+        )? {
+            IpcResponse::AuxiliaryServiceState(status) => Ok(status),
+            IpcResponse::Error { message } => Err(IpcError::Remote(message)),
+            other => Err(IpcError::UnexpectedResponse {
+                expected: "auxiliary_service_state",
+                actual: format!("{other:?}"),
+            }),
+        }
+    }
+
+    /// Sends [`IpcRequest::StopAuxiliaryService`] and returns the updated service status.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IpcError`] if communication fails or `phloxd` reports a stop failure.
+    pub fn stop_auxiliary_service(
+        &self,
+        service: AuxiliaryServiceId,
+    ) -> Result<AuxiliaryServiceStatus, IpcError> {
+        match self.send_with_timeout(
+            &IpcRequest::StopAuxiliaryService { service },
+            LIFECYCLE_IPC_TIMEOUT,
+        )? {
+            IpcResponse::AuxiliaryServiceState(status) => Ok(status),
+            IpcResponse::Error { message } => Err(IpcError::Remote(message)),
+            other => Err(IpcError::UnexpectedResponse {
+                expected: "auxiliary_service_state",
+                actual: format!("{other:?}"),
+            }),
+        }
+    }
+
+    /// Sends [`IpcRequest::RestartAuxiliaryService`] and returns the updated service status.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IpcError`] if communication fails or `phloxd` reports a restart failure.
+    pub fn restart_auxiliary_service(
+        &self,
+        service: AuxiliaryServiceId,
+    ) -> Result<AuxiliaryServiceStatus, IpcError> {
+        match self.send_with_timeout(
+            &IpcRequest::RestartAuxiliaryService { service },
+            LIFECYCLE_IPC_TIMEOUT,
+        )? {
+            IpcResponse::AuxiliaryServiceState(status) => Ok(status),
+            IpcResponse::Error { message } => Err(IpcError::Remote(message)),
+            other => Err(IpcError::UnexpectedResponse {
+                expected: "auxiliary_service_state",
+                actual: format!("{other:?}"),
+            }),
+        }
+    }
+
+    /// Sends [`IpcRequest::ListAuxiliaryServiceStates`] and returns all global auxiliary service snapshots.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IpcError`] if communication fails or `phloxd` returns an unexpected response.
+    pub fn list_auxiliary_service_states(&self) -> Result<Vec<AuxiliaryServiceStatus>, IpcError> {
+        match self.send(&IpcRequest::ListAuxiliaryServiceStates)? {
+            IpcResponse::AuxiliaryServiceStates { services } => Ok(services),
+            IpcResponse::Error { message } => Err(IpcError::Remote(message)),
+            other => Err(IpcError::UnexpectedResponse {
+                expected: "auxiliary_service_states",
+                actual: format!("{other:?}"),
+            }),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -596,6 +706,7 @@ mod tests {
                 removed_stale_sockets: 2,
             },
             memory_bytes: Some(128 * 1024 * 1024),
+            auxiliary_services: Vec::new(),
         };
         let project_state = ProjectRuntimeState {
             project_id: 7,

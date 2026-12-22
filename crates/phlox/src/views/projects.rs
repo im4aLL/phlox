@@ -1647,6 +1647,14 @@ fn render_project_row(
                                             format!("PHP {}", project.php_version),
                                             StatusTone::Accent,
                                         ))
+                                        .child(theme::status_tag(
+                                            project.web_server.display_name(),
+                                            if project.web_server == phlox_core::WebServer::Nginx {
+                                                StatusTone::Info
+                                            } else {
+                                                StatusTone::Neutral
+                                            },
+                                        ))
                                         .when_some(
                                             project.composer_version.as_ref(),
                                             |el, composer_ver| {

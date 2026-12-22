@@ -583,8 +583,10 @@ fn render_runtime_row(
             format!("In use ({count}): {names}")
         };
         Some(theme::status_tag(text, StatusTone::Warning).into_any_element())
-    } else if matches!(runtime, RuntimeKind::Caddy | RuntimeKind::Httpd)
-        && has_running_projects
+    } else if matches!(
+        runtime,
+        RuntimeKind::Caddy | RuntimeKind::Httpd | RuntimeKind::Nginx
+    ) && has_running_projects
         && entry.installed
     {
         Some(theme::status_tag("In use by running sites", StatusTone::Warning).into_any_element())
@@ -603,8 +605,36 @@ fn render_runtime_row(
     let mut right_actions = h_flex().items_center().gap_1p5();
 
     if entry.installed {
+        let mailpit_status = app.services.status_for(phlox_core::AuxiliaryServiceId::Mailpit);
+        let mailpit_running = mailpit_status
+            .is_some_and(|s| s.state == phlox_core::AuxiliaryServiceState::Running);
+        let mailpit_https_active =
+            mailpit_running && mailpit_status.is_some_and(|s| s.https_url.is_some());
+        let mut running_services = Vec::new();
+        if mailpit_running {
+            running_services.push(phlox_core::AuxiliaryServiceId::Mailpit);
+        }
+        if app
+            .services
+            .status_for(phlox_core::AuxiliaryServiceId::Valkey)
+            .is_some_and(|s| s.state == phlox_core::AuxiliaryServiceState::Running)
+        {
+            running_services.push(phlox_core::AuxiliaryServiceId::Valkey);
+        }
+        if app
+            .services
+            .status_for(phlox_core::AuxiliaryServiceId::Memcached)
+            .is_some_and(|s| s.state == phlox_core::AuxiliaryServiceState::Running)
+        {
+            running_services.push(phlox_core::AuxiliaryServiceId::Memcached);
+        }
+        let guard_ctx = crate::runtimes_panel::UninstallGuardContext {
+            has_running_projects,
+            running_services,
+            mailpit_https_active,
+        };
         let block_reason =
-            RuntimesPanel::uninstall_block_reason(entry, is_downloading, has_running_projects);
+            RuntimesPanel::uninstall_block_reason_with_context(entry, is_downloading, &guard_ctx);
         let v_uninst = version.clone();
         let mut btn = Button::new(format!("rt-uninst-{}-{}", runtime.as_str(), version))
             .danger()
@@ -614,6 +644,27 @@ fn render_runtime_row(
             .disabled(block_reason.is_some())
             .on_click(cx.listener(move |this, _, _, cx| {
                 let running = this.lifecycle.has_running_projects();
+                let mp_status = this.services.status_for(phlox_core::AuxiliaryServiceId::Mailpit);
+                let mp_running = mp_status
+                    .is_some_and(|s| s.state == phlox_core::AuxiliaryServiceState::Running);
+                let mp_https =
+                    mp_running && mp_status.is_some_and(|s| s.https_url.is_some());
+                let vk_running = this
+                    .services
+                    .status_for(phlox_core::AuxiliaryServiceId::Valkey)
+                    .is_some_and(|s| s.state == phlox_core::AuxiliaryServiceState::Running);
+                let mc_running = this
+                    .services
+                    .status_for(phlox_core::AuxiliaryServiceId::Memcached)
+                    .is_some_and(|s| s.state == phlox_core::AuxiliaryServiceState::Running);
+                let blocked_by_aux = (runtime == RuntimeKind::Mailpit && mp_running)
+                    || (runtime == RuntimeKind::Valkey && vk_running)
+                    || (runtime == RuntimeKind::Memcached && mc_running)
+                    || (runtime == RuntimeKind::Caddy && mp_https);
+                if blocked_by_aux {
+                    cx.notify();
+                    return;
+                }
                 this.runtimes.uninstall(
                     runtime,
                     &v_uninst,

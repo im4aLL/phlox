@@ -1,6 +1,9 @@
 //! Runtime Manager view for inspecting, installing, and uninstalling managed Phlox runtimes.
 
-use phlox_core::{CustomPhpRuntime, Project, RuntimeKind, RuntimeProjectRef, RuntimeVersionInfo};
+use phlox_core::{
+    AuxiliaryServiceId, CustomPhpRuntime, Project, RuntimeKind, RuntimeProjectRef,
+    RuntimeVersionInfo,
+};
 
 use crate::runtime_downloads::{format_bytes, RuntimeDownloadController};
 
@@ -49,8 +52,12 @@ impl RuntimeSection {
             Self::CoreAndTools => &[
                 RuntimeKind::Caddy,
                 RuntimeKind::Httpd,
+                RuntimeKind::Nginx,
                 RuntimeKind::PhpMyAdmin,
                 RuntimeKind::Adminer,
+                RuntimeKind::Mailpit,
+                RuntimeKind::Valkey,
+                RuntimeKind::Memcached,
             ],
         }
     }
@@ -74,6 +81,17 @@ pub struct RuntimesPanel {
     last_projects_fingerprint: Vec<ProjectRuntimeFingerprint>,
     last_notice: Option<String>,
     last_error: Option<String>,
+}
+
+/// Active project and auxiliary service state checked before uninstalling a runtime.
+#[derive(Debug, Default)]
+pub struct UninstallGuardContext {
+    /// Whether any project is currently running under `phloxd`.
+    pub has_running_projects: bool,
+    /// Global auxiliary services currently running under `phloxd`.
+    pub running_services: Vec<AuxiliaryServiceId>,
+    /// Whether Mailpit is currently exposing HTTPS via Caddy.
+    pub mailpit_https_active: bool,
 }
 
 impl RuntimesPanel {
@@ -170,6 +188,23 @@ impl RuntimesPanel {
         is_downloading: bool,
         has_running_projects: bool,
     ) -> Option<String> {
+        Self::uninstall_block_reason_with_context(
+            entry,
+            is_downloading,
+            &UninstallGuardContext {
+                has_running_projects,
+                ..UninstallGuardContext::default()
+            },
+        )
+    }
+
+    /// Returns a human-readable reason why `entry` cannot currently be uninstalled, accounting
+    /// for running projects and global auxiliary services in `ctx`.
+    pub fn uninstall_block_reason_with_context(
+        entry: &RuntimeVersionInfo,
+        is_downloading: bool,
+        ctx: &UninstallGuardContext,
+    ) -> Option<String> {
         if !entry.installed {
             return Some("Not installed".to_string());
         }
@@ -185,7 +220,30 @@ impl RuntimesPanel {
             ));
         }
 
-        if matches!(entry.runtime, RuntimeKind::Caddy | RuntimeKind::Httpd) && has_running_projects
+        if let Some(service_id) = match entry.runtime {
+            RuntimeKind::Mailpit => Some(AuxiliaryServiceId::Mailpit),
+            RuntimeKind::Valkey => Some(AuxiliaryServiceId::Valkey),
+            RuntimeKind::Memcached => Some(AuxiliaryServiceId::Memcached),
+            _ => None,
+        } {
+            if ctx.running_services.contains(&service_id) {
+                return Some(format!(
+                    "Stop {} in Services before uninstalling",
+                    service_id.display_name()
+                ));
+            }
+        }
+
+        if entry.runtime == RuntimeKind::Caddy
+            && (ctx.has_running_projects || ctx.mailpit_https_active)
+        {
+            return Some(
+                "Stop running projects and Mailpit HTTPS before uninstalling".to_string(),
+            );
+        }
+
+        if matches!(entry.runtime, RuntimeKind::Httpd | RuntimeKind::Nginx)
+            && ctx.has_running_projects
         {
             return Some("Stop running projects before uninstalling".to_string());
         }
@@ -214,7 +272,11 @@ impl RuntimesPanel {
             return false;
         }
 
-        if matches!(runtime, RuntimeKind::Caddy | RuntimeKind::Httpd) && has_running_projects {
+        if matches!(
+            runtime,
+            RuntimeKind::Caddy | RuntimeKind::Httpd | RuntimeKind::Nginx
+        ) && has_running_projects
+        {
             self.last_error = Some(format!(
                 "Cannot uninstall {} {version}: stop running projects first.",
                 runtime.display_name()
@@ -407,6 +469,7 @@ mod tests {
             public_subfolder: Some("public".to_string()),
             php_version: php_version.to_string(),
             composer_version: None,
+            web_server: phlox_core::WebServer::Apache,
             db_engine: db_engine.map(|engine| engine.as_str().to_string()),
             db_version: db_version.map(str::to_string),
             db_name: db_engine.map(|_| format!("db_{id}")),
@@ -521,5 +584,78 @@ mod tests {
         assert_eq!(panel.installed_count(), 2);
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn uninstall_guard_blocks_running_valkey_and_mailpit_https() {
+        let valkey_entry = RuntimeVersionInfo {
+            runtime: RuntimeKind::Valkey,
+            version: "8.1.1".to_string(),
+            installed: true,
+            install_dir: PathBuf::from("/tmp/valkey"),
+            disk_usage_bytes: 1024,
+            referencing_projects: Vec::new(),
+            available_in_catalog: true,
+        };
+        let caddy_entry = RuntimeVersionInfo {
+            runtime: RuntimeKind::Caddy,
+            version: "2.11.9".to_string(),
+            installed: true,
+            install_dir: PathBuf::from("/tmp/caddy"),
+            disk_usage_bytes: 1024,
+            referencing_projects: Vec::new(),
+            available_in_catalog: true,
+        };
+
+        let valkey_running = UninstallGuardContext {
+            has_running_projects: false,
+            running_services: vec![AuxiliaryServiceId::Valkey],
+            mailpit_https_active: false,
+        };
+        assert_eq!(
+            RuntimesPanel::uninstall_block_reason_with_context(
+                &valkey_entry,
+                false,
+                &valkey_running
+            )
+            .as_deref(),
+            Some("Stop Valkey in Services before uninstalling")
+        );
+        assert!(
+            RuntimesPanel::uninstall_block_reason_with_context(&caddy_entry, false, &valkey_running)
+                .is_none()
+        );
+
+        let valkey_stopped = UninstallGuardContext::default();
+        assert!(RuntimesPanel::uninstall_block_reason_with_context(
+            &valkey_entry,
+            false,
+            &valkey_stopped
+        )
+        .is_none());
+
+        let memcached_entry = RuntimeVersionInfo {
+            runtime: RuntimeKind::Memcached,
+            version: "1.6.38".to_string(),
+            installed: true,
+            install_dir: PathBuf::from("/tmp/memcached"),
+            disk_usage_bytes: 1024,
+            referencing_projects: Vec::new(),
+            available_in_catalog: true,
+        };
+        let memcached_running = UninstallGuardContext {
+            has_running_projects: false,
+            running_services: vec![AuxiliaryServiceId::Memcached],
+            mailpit_https_active: false,
+        };
+        assert_eq!(
+            RuntimesPanel::uninstall_block_reason_with_context(
+                &memcached_entry,
+                false,
+                &memcached_running
+            )
+            .as_deref(),
+            Some("Stop Memcached in Services before uninstalling")
+        );
     }
 }

@@ -1,0 +1,132 @@
+name: Build Valkey Runtimes
+
+on:
+  workflow_dispatch:
+    inputs:
+      valkey_version:
+        description: "Valkey version tag to build from valkey-io/valkey (e.g. 8.1.1)"
+        required: true
+        default: "8.1.1"
+      publish_release:
+        description: "Publish tarballs and checksums to GitHub Release valkey-<version>"
+        type: boolean
+        required: true
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build Valkey ${{ inputs.valkey_version }} (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x86_64
+            os: ubuntu-24.04
+            make_extra: "BUILD_WITH_SYSTEMD=no"
+          - target: linux-aarch64
+            os: ubuntu-24.04-arm
+            make_extra: "BUILD_WITH_SYSTEMD=no"
+          - target: macos-x86_64
+            os: macos-15
+            make_extra: 'CC="clang -arch x86_64" CXX="clang++ -arch x86_64" LDFLAGS="-arch x86_64"'
+          - target: macos-aarch64
+            os: macos-15
+            make_extra: 'CC="clang -arch arm64" CXX="clang++ -arch arm64" LDFLAGS="-arch arm64"'
+
+    steps:
+      - name: Install build dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config
+
+      - name: Download and compile Valkey from official source
+        run: |
+          VER="${{ inputs.valkey_version }}"
+          mkdir -p src dist stage/bin
+          curl -fsSL "https://github.com/valkey-io/valkey/archive/refs/tags/${VER}.tar.gz" -o valkey-src.tar.gz
+          tar -xzf valkey-src.tar.gz -C src --strip-components=1
+          JOBS="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)"
+          make -C src/src -j"${JOBS}" USE_TLS=no MALLOC=libc ${{ matrix.make_extra }} valkey-server valkey-cli
+          test -x src/src/valkey-server
+          test -x src/src/valkey-cli
+
+      - name: Package relocatable tarball with BSD-3-Clause license
+        run: |
+          VER="${{ inputs.valkey_version }}"
+          TARGET="${{ matrix.target }}"
+          ARCHIVE="valkey-${VER}-${TARGET}.tar.gz"
+          cp src/src/valkey-server stage/bin/valkey-server
+          cp src/src/valkey-cli stage/bin/valkey-cli
+          chmod 755 stage/bin/valkey-server stage/bin/valkey-cli
+          cp src/COPYING stage/COPYING
+          tar -C stage -czf "dist/${ARCHIVE}" bin/valkey-server bin/valkey-cli COPYING
+          (
+            cd dist
+            shasum -a 256 "${ARCHIVE}" > "${ARCHIVE}.sha256"
+            cp "${ARCHIVE}.sha256" "checksums-${TARGET}.sha256"
+          )
+          cat "dist/${ARCHIVE}.sha256"
+
+      - name: Verify archive layout
+        run: |
+          VER="${{ inputs.valkey_version }}"
+          TARGET="${{ matrix.target }}"
+          ARCHIVE="dist/valkey-${VER}-${TARGET}.tar.gz"
+          tar -tzf "${ARCHIVE}"
+          mkdir -p verify
+          tar -xzf "${ARCHIVE}" -C verify
+          test -f verify/COPYING
+          test -x verify/bin/valkey-server
+          test -x verify/bin/valkey-cli
+          if [ "${TARGET}" != "macos-x86_64" ]; then
+            ./verify/bin/valkey-server --version
+            ./verify/bin/valkey-cli --version
+          else
+            file verify/bin/valkey-server verify/bin/valkey-cli
+          fi
+
+      - name: Upload target archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: valkey-${{ inputs.valkey_version }}-${{ matrix.target }}
+          path: dist/*
+
+  publish:
+    name: Aggregate checksums and publish release
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download all target archives
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Summarize SHA-256 checksums
+        run: |
+          VER="${{ inputs.valkey_version }}"
+          REPO="${{ github.repository }}"
+          TAG="valkey-${VER}"
+          echo "### Valkey ${VER} SHA-256 Checksums" >> "$GITHUB_STEP_SUMMARY"
+          cat artifacts/checksums-*.sha256 | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "Release base URL: https://github.com/${REPO}/releases/download/${TAG}" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish GitHub Release
+        if: ${{ inputs.publish_release }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="valkey-${{ inputs.valkey_version }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" artifacts/*.tar.gz artifacts/*.tar.gz.sha256 artifacts/checksums-*.sha256 --clobber
+          else
+            gh release create "$TAG" artifacts/*.tar.gz artifacts/*.tar.gz.sha256 artifacts/checksums-*.sha256 \
+              --title "Valkey ${{ inputs.valkey_version }}" \
+              --notes "Relocatable Valkey ${{ inputs.valkey_version }} (valkey-server and valkey-cli) builds with BSD-3-Clause COPYING notice for Phlox."
+          fi

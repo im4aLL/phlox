@@ -156,6 +156,7 @@ mod tests {
             public_subfolder: Some("public".to_string()),
             php_version: "8.4.23".to_string(),
             composer_version: None,
+            web_server: phlox_core::WebServer::Apache,
             db_engine: db_engine.map(str::to_string),
             db_version: db_version.map(str::to_string),
             db_name: db_name.map(str::to_string),
