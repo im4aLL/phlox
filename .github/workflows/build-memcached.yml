@@ -61,7 +61,7 @@ jobs:
             arch_flags: "-arch x86_64"
           - target: macos-aarch64
             os: macos-15
-            host_flag: "--host=arm64-apple-darwin"
+            host_flag: ""
             arch_flags: "-arch arm64"
 
     steps:
@@ -123,8 +123,7 @@ jobs:
             ${{ matrix.host_flag }} \
             --with-libevent="${PREFIX}" \
             --disable-docs \
-            --disable-dtrace \
-            --enable-64bit
+            --disable-dtrace
           make -j"${JOBS}"
           test -x memcached
 
