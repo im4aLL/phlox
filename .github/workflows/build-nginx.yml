@@ -69,14 +69,14 @@ jobs:
             ld_opt: ""
           - target: macos-x86_64
             os: macos-15-intel
-            cc: "clang -arch x86_64"
-            cc_opt: "-O2"
+            cc: "clang"
+            cc_opt: "-arch x86_64 -O2"
             ld_opt: "-arch x86_64"
             expected_arch: "x86_64"
           - target: macos-aarch64
             os: macos-15
-            cc: "clang -arch arm64"
-            cc_opt: "-O2"
+            cc: "clang"
+            cc_opt: "-arch arm64 -O2"
             ld_opt: "-arch arm64"
             expected_arch: "arm64"
 
@@ -129,7 +129,6 @@ jobs:
             --with-http_gzip_static_module \
             --with-http_stub_status_module \
             --with-pcre-jit \
-            --without-http_ssl_module \
             --without-mail_pop3_module \
             --without-mail_imap_module \
             --without-mail_smtp_module
