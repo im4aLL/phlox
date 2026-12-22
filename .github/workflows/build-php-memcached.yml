@@ -7,18 +7,43 @@ on:
         description: "PHP version to build (e.g. 8.4.23)"
         required: true
         default: "8.4.23"
+        type: string
       spc_version:
         description: "static-php-cli (spc) release version"
         required: true
         default: "2.8.6"
+        type: string
       extensions:
         description: "Comma-separated PHP extensions to compile (includes memcached, igbinary, msgpack)"
         required: true
         default: "bcmath,bz2,curl,exif,fileinfo,gd,gmp,igbinary,intl,mbstring,memcached,msgpack,mysqli,opcache,openssl,pcntl,pdo,pdo_mysql,pdo_pgsql,pdo_sqlite,pgsql,redis,soap,sodium,sqlite3,xml,xsl,zip"
+        type: string
       publish_release:
         description: "Publish tarballs and checksums to GitHub Release php-<version>-memcached"
         type: boolean
         required: true
+        default: false
+  workflow_call:
+    inputs:
+      php_version:
+        description: "PHP version to build (e.g. 8.4.23)"
+        required: false
+        default: "8.4.23"
+        type: string
+      spc_version:
+        description: "static-php-cli (spc) release version"
+        required: false
+        default: "2.8.6"
+        type: string
+      extensions:
+        description: "Comma-separated PHP extensions to compile (includes memcached, igbinary, msgpack)"
+        required: false
+        default: "bcmath,bz2,curl,exif,fileinfo,gd,gmp,igbinary,intl,mbstring,memcached,msgpack,mysqli,opcache,openssl,pcntl,pdo,pdo_mysql,pdo_pgsql,pdo_sqlite,pgsql,redis,soap,sodium,sqlite3,xml,xsl,zip"
+        type: string
+      publish_release:
+        description: "Publish tarballs and checksums to GitHub Release php-<version>-memcached"
+        type: boolean
+        required: false
         default: false
 
 permissions:
@@ -106,6 +131,7 @@ jobs:
       - name: Download all target archives
         uses: actions/download-artifact@v4
         with:
+          pattern: php-${{ inputs.php_version }}-memcached-*
           path: artifacts
           merge-multiple: true
 
@@ -164,5 +190,6 @@ jobs:
           else
             gh release create "$TAG" artifacts/*.tar.gz artifacts/*.tar.gz.sha256 artifacts/checksums-*.sha256 \
               --title "PHP ${PHP_VERSION} + memcached" \
-              --notes "Relocatable static PHP ${PHP_VERSION} CLI and PHP-FPM builds with ext-memcached, ext-igbinary, and ext-msgpack for Phlox."
+              --notes "Relocatable static PHP ${PHP_VERSION} CLI and PHP-FPM builds with ext-memcached, ext-igbinary, and ext-msgpack for Phlox." \
+              --latest=false
           fi

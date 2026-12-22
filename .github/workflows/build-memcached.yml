@@ -7,14 +7,33 @@ on:
         description: "Memcached version to build from memcached.org (e.g. 1.6.38)"
         required: true
         default: "1.6.38"
+        type: string
       libevent_version:
         description: "libevent version to statically link (e.g. 2.1.12-stable)"
         required: true
         default: "2.1.12-stable"
+        type: string
       publish_release:
         description: "Publish tarballs and checksums to GitHub Release memcached-<version>"
         type: boolean
         required: true
+        default: false
+  workflow_call:
+    inputs:
+      memcached_version:
+        description: "Memcached version to build from memcached.org (e.g. 1.6.38)"
+        required: false
+        default: "1.6.38"
+        type: string
+      libevent_version:
+        description: "libevent version to statically link (e.g. 2.1.12-stable)"
+        required: false
+        default: "2.1.12-stable"
+        type: string
+      publish_release:
+        description: "Publish tarballs and checksums to GitHub Release memcached-<version>"
+        type: boolean
+        required: false
         default: false
 
 permissions:
@@ -172,6 +191,7 @@ jobs:
       - name: Download all target archives
         uses: actions/download-artifact@v4
         with:
+          pattern: memcached-${{ inputs.memcached_version }}-*
           path: artifacts
           merge-multiple: true
 
@@ -196,5 +216,6 @@ jobs:
           else
             gh release create "$TAG" artifacts/*.tar.gz artifacts/*.tar.gz.sha256 artifacts/checksums-*.sha256 \
               --title "Memcached ${{ inputs.memcached_version }}" \
-              --notes "Relocatable Memcached ${{ inputs.memcached_version }} builds (statically linked libevent) with BSD-3-Clause COPYING notice for Phlox."
+              --notes "Relocatable Memcached ${{ inputs.memcached_version }} builds (statically linked libevent) with BSD-3-Clause COPYING notice for Phlox." \
+              --latest=false
           fi

@@ -37,6 +37,12 @@ jobs:
       version: ${{ steps.meta.outputs.version }}
       publish: ${{ steps.meta.outputs.publish }}
       draft: ${{ steps.meta.outputs.draft }}
+      valkey_version: ${{ steps.runtimes.outputs.valkey_version }}
+      need_valkey: ${{ steps.runtimes.outputs.need_valkey }}
+      memcached_version: ${{ steps.runtimes.outputs.memcached_version }}
+      need_memcached: ${{ steps.runtimes.outputs.need_memcached }}
+      nginx_version: ${{ steps.runtimes.outputs.nginx_version }}
+      need_nginx: ${{ steps.runtimes.outputs.need_nginx }}
 
     steps:
       - name: Checkout repository
@@ -66,9 +72,72 @@ jobs:
           echo "publish=${PUBLISH}" >> "$GITHUB_OUTPUT"
           echo "draft=${DRAFT}" >> "$GITHUB_OUTPUT"
 
+      - name: Check missing runtime releases
+        id: runtimes
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VALKEY_VER="$(jq -r '.runtimes.valkey.versions | keys | sort_by(split(".") | map(tonumber? // 0)) | last // empty' feeds/catalog.json)"
+          MEMCACHED_VER="$(jq -r '.runtimes.memcached.versions | keys | sort_by(split(".") | map(tonumber? // 0)) | last // empty' feeds/catalog.json)"
+          NGINX_VER="$(jq -r '.runtimes.nginx.versions | keys | sort_by(split(".") | map(tonumber? // 0)) | last // empty' feeds/catalog.json)"
+
+          check_needed() {
+            local prefix="$1"
+            local ver="$2"
+            if [ "${{ steps.meta.outputs.publish }}" != "true" ] || [ -z "$ver" ]; then
+              echo "false"
+            elif gh release view "${prefix}-${ver}" >/dev/null 2>&1; then
+              echo "false"
+            else
+              echo "true"
+            fi
+          }
+
+          NEED_VALKEY="$(check_needed valkey "$VALKEY_VER")"
+          NEED_MEMCACHED="$(check_needed memcached "$MEMCACHED_VER")"
+          NEED_NGINX="$(check_needed nginx "$NGINX_VER")"
+
+          echo "valkey_version=${VALKEY_VER}" >> "$GITHUB_OUTPUT"
+          echo "need_valkey=${NEED_VALKEY}" >> "$GITHUB_OUTPUT"
+          echo "memcached_version=${MEMCACHED_VER}" >> "$GITHUB_OUTPUT"
+          echo "need_memcached=${NEED_MEMCACHED}" >> "$GITHUB_OUTPUT"
+          echo "nginx_version=${NGINX_VER}" >> "$GITHUB_OUTPUT"
+          echo "need_nginx=${NEED_NGINX}" >> "$GITHUB_OUTPUT"
+
+          echo "Runtime release check: valkey-${VALKEY_VER} (need=${NEED_VALKEY}), memcached-${MEMCACHED_VER} (need=${NEED_MEMCACHED}), nginx-${NGINX_VER} (need=${NEED_NGINX})"
+
+  runtime-valkey:
+    name: Runtime - Valkey
+    needs: [prepare]
+    if: ${{ needs.prepare.outputs.need_valkey == 'true' }}
+    uses: ./.github/workflows/build-valkey.yml
+    with:
+      valkey_version: ${{ needs.prepare.outputs.valkey_version }}
+      publish_release: true
+
+  runtime-memcached:
+    name: Runtime - Memcached
+    needs: [prepare, runtime-valkey]
+    if: ${{ always() && needs.prepare.result == 'success' && (needs.runtime-valkey.result == 'success' || needs.runtime-valkey.result == 'skipped') && needs.prepare.outputs.need_memcached == 'true' }}
+    uses: ./.github/workflows/build-memcached.yml
+    with:
+      memcached_version: ${{ needs.prepare.outputs.memcached_version }}
+      publish_release: true
+
+  runtime-nginx:
+    name: Runtime - Nginx
+    needs: [prepare, runtime-valkey, runtime-memcached]
+    if: ${{ always() && needs.prepare.result == 'success' && (needs.runtime-valkey.result == 'success' || needs.runtime-valkey.result == 'skipped') && (needs.runtime-memcached.result == 'success' || needs.runtime-memcached.result == 'skipped') && needs.prepare.outputs.need_nginx == 'true' }}
+    uses: ./.github/workflows/build-nginx.yml
+    with:
+      nginx_version: ${{ needs.prepare.outputs.nginx_version }}
+      publish_release: true
+
   build-macos:
     name: macOS (${{ matrix.arch }})
-    needs: [prepare]
+    needs: [prepare, runtime-valkey, runtime-memcached, runtime-nginx]
+    if: ${{ always() && needs.prepare.result == 'success' && (needs.runtime-valkey.result == 'success' || needs.runtime-valkey.result == 'skipped') && (needs.runtime-memcached.result == 'success' || needs.runtime-memcached.result == 'skipped') && (needs.runtime-nginx.result == 'success' || needs.runtime-nginx.result == 'skipped') }}
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -162,7 +231,8 @@ jobs:
 
   build-linux:
     name: Linux (${{ matrix.arch }})
-    needs: [prepare]
+    needs: [prepare, runtime-valkey, runtime-memcached, runtime-nginx]
+    if: ${{ always() && needs.prepare.result == 'success' && (needs.runtime-valkey.result == 'success' || needs.runtime-valkey.result == 'skipped') && (needs.runtime-memcached.result == 'success' || needs.runtime-memcached.result == 'skipped') && (needs.runtime-nginx.result == 'success' || needs.runtime-nginx.result == 'skipped') }}
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -278,6 +348,7 @@ jobs:
       - name: Download all release artifacts
         uses: actions/download-artifact@v8
         with:
+          pattern: phlox-*
           path: release-assets
           merge-multiple: true
 

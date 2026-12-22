@@ -7,10 +7,23 @@ on:
         description: "Valkey version tag to build from valkey-io/valkey (e.g. 8.1.1)"
         required: true
         default: "8.1.1"
+        type: string
       publish_release:
         description: "Publish tarballs and checksums to GitHub Release valkey-<version>"
         type: boolean
         required: true
+        default: false
+  workflow_call:
+    inputs:
+      valkey_version:
+        description: "Valkey version tag to build from valkey-io/valkey (e.g. 8.1.1)"
+        required: false
+        default: "8.1.1"
+        type: string
+      publish_release:
+        description: "Publish tarballs and checksums to GitHub Release valkey-<version>"
+        type: boolean
+        required: false
         default: false
 
 permissions:
@@ -104,6 +117,7 @@ jobs:
       - name: Download all target archives
         uses: actions/download-artifact@v4
         with:
+          pattern: valkey-${{ inputs.valkey_version }}-*
           path: artifacts
           merge-multiple: true
 
@@ -128,5 +142,6 @@ jobs:
           else
             gh release create "$TAG" artifacts/*.tar.gz artifacts/*.tar.gz.sha256 artifacts/checksums-*.sha256 \
               --title "Valkey ${{ inputs.valkey_version }}" \
-              --notes "Relocatable Valkey ${{ inputs.valkey_version }} (valkey-server and valkey-cli) builds with BSD-3-Clause COPYING notice for Phlox."
+              --notes "Relocatable Valkey ${{ inputs.valkey_version }} (valkey-server and valkey-cli) builds with BSD-3-Clause COPYING notice for Phlox." \
+              --latest=false
           fi
