@@ -339,6 +339,7 @@ jobs:
   publish-release:
     name: Checksums & GitHub Release
     needs: [prepare, build-macos, build-linux]
+    if: ${{ always() && needs.prepare.result == 'success' && needs.build-macos.result == 'success' && needs.build-linux.result == 'success' }}
     runs-on: ubuntu-24.04
 
     steps:
