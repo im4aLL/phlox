@@ -334,6 +334,7 @@ mod tests {
                 public_subfolder: None,
                 php_version: registry.available_php_versions()[0].clone(),
                 composer_version: None,
+                web_server: None,
                 db_engine: Some("mysql".to_string()),
                 db_version: Some(mysql_ver.clone()),
                 db_name: None,

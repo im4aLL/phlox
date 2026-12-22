@@ -57,6 +57,7 @@ fn daemon_config(root: &Path) -> DaemonConfig {
         http_port: 0,
         https_port: 0,
         apache_port: 0,
+        nginx_port: 0,
         caddy_admin_addr: "127.0.0.1:0".to_string(),
     }
 }
@@ -267,6 +268,7 @@ fn valkey_autostart_survives_stop_project_and_recovers_orphan() {
             db_version: None,
             db_name: None,
             composer_version: None,
+            web_server: None,
             domain: None,
             protocol: None,
             group_id: None,

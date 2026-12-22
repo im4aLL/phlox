@@ -373,6 +373,7 @@ fn project_references_runtime(project: &Project, runtime: RuntimeKind, version: 
         }
         RuntimeKind::Caddy
         | RuntimeKind::Httpd
+        | RuntimeKind::Nginx
         | RuntimeKind::PhpMyAdmin
         | RuntimeKind::Adminer
         | RuntimeKind::Mailpit

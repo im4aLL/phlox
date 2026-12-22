@@ -98,6 +98,7 @@ impl TestHarness {
                 public_subfolder: subfolder.map(str::to_string),
                 php_version: php_version.to_string(),
                 composer_version: None,
+                web_server: None,
                 db_engine: None,
                 db_version: None,
                 db_name: None,
@@ -119,6 +120,7 @@ impl TestHarness {
             https_port: Some(self.https_port),
             caddy_admin_addr: Some(format!("127.0.0.1:{}", self.caddy_admin_port)),
             apache_port: Some(self.apache_port),
+            nginx_port: Some(0),
             dns_addr: Some("127.0.0.1:0".to_string()),
         })
         .expect("resolve daemon config")
@@ -764,6 +766,7 @@ fn editing_running_project_domain_updates_caddy_routes_with_zero_downtime() {
                 public_subfolder: existing.public_subfolder,
                 php_version: existing.php_version,
                 composer_version: None,
+                web_server: phlox_core::WebServer::Apache,
                 db_engine: existing.db_engine,
                 db_version: existing.db_version,
                 db_name: existing.db_name,

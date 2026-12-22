@@ -11,6 +11,7 @@ All URLs, checksums, archive layouts, and execution checks were verified live on
 | PHP (CLI + FPM) | `dl.static-php.dev/static-php-cli/bulk/` | Yes (`8.0`-`8.5`) | Yes (`8.0`-`8.5`) | Yes (`8.0`-`8.5`) | Yes (`8.0`-`8.5`) | None upstream (pin SHA-256) |
 | Caddy | `caddyserver/caddy` GitHub Releases | Yes (`2.11.9`) | Yes (`2.11.9`) | Yes (`2.11.9`) | Yes (`2.11.9`) | SHA-512 file + GitHub SHA-256 |
 | Apache `httpd` | LocalWP Lightning Services (`cdn.localwp.com`) | Yes (`2.4.43`) | No (see caveats) | Yes (`2.4.43`) | Yes (`2.4.43`) | None upstream (pin SHA-256) |
+| Nginx | `im4aLL/phlox` GitHub Releases (from `nginx.org`) | Yes (`1.28.0`, CI build) | Yes (`1.28.0`, CI build) | Yes (`1.28.0`, CI build) | Yes (`1.28.0`, CI build) | `.sha256` sidecar (pin SHA-256 after release) |
 | MySQL 8.4 LTS | `cdn.mysql.com/Downloads/MySQL-8.4/` | Yes (`8.4.13.1`) | Yes (`8.4.13.1`) | No (see caveats) | Yes (`8.4.13.1`) | `.md5` + `.asc` (pin SHA-256) |
 | MySQL 8.0 LTS | `cdn.mysql.com/Downloads/MySQL-8.0/` | Yes (`8.0.46`) | Yes (`8.0.46`) | Yes (`8.0.46`) | Yes (`8.0.46`) | `.md5` + `.asc` (pin SHA-256) |
 | MariaDB | `downloads.mariadb.org/rest-api/mariadb/` | Yes (`11.8.10`, `11.4.14`) | No (see caveats) | No (see caveats) | No (see caveats) | Upstream SHA-256 (REST API) |
@@ -183,6 +184,13 @@ All URLs, checksums, archive layouts, and execution checks were verified live on
 - **Tag & Archive Naming:** Uses `-memcached` in release tags and filenames (`php-<version>-memcached`, `php-<version>-memcached-cli-<target>.tar.gz`, `php-<version>-memcached-fpm-<target>.tar.gz`) to avoid `+` URL encoding issues; the workflow summary outputs a ready-to-paste `feeds/catalog.json` snippet keyed as `<version>+memcached`.
 - **How to Trigger:** Run **Actions -> Build PHP Runtimes with Memcached** with the desired `php_version`, `spc_version`, and `extensions` (set `publish_release: true` to publish the GitHub Release and `.sha256` sidecars).
 - **Catalog Pinning Policy:** Only add `<version>+memcached` entries to `feeds/catalog.json` after the GitHub Release is published and all four targets have verified pinned SHA-256 digests.
+
+## 8. Nginx (Per-Project Web Server Behind Caddy)
+
+- **CI Build Workflow:** `.github/workflows/build-nginx.yml` (`workflow_dispatch`) compiles relocatable Nginx (`1.28.0`) from official `nginx.org` source tarballs with statically linked PCRE2 (`10.45`) and zlib (`1.3.1`), HTTP, FastCGI, gzip, and rewrite modules across all 4 targets (`linux-x86_64`, `linux-aarch64`, `macos-x86_64`, `macos-aarch64`).
+- **Release Tag & Archive Naming:** `nginx-<version>` with assets `nginx-<version>-<target>.tar.gz` and matching `.tar.gz.sha256` sidecars containing `bin/nginx` and BSD-2-Clause `LICENSE`.
+- **Checksum Strategy:** Pinned `sha256` digests in `feeds/catalog.json` are pending the first `nginx-1.28.0` CI release publication.
+- **Runtime Isolation:** Phlox runs Nginx with `-p ~/.phlox/run/nginx -c ~/.phlox/config/nginx.conf -g "daemon off;"` on internal loopback port `18081` behind Caddy, keeping all PID, lock, temp, and log files isolated under `~/.phlox/` so it coexists cleanly with any system-installed Nginx.
 
 ---
 

@@ -263,7 +263,7 @@ impl UninstallPlan {
                 step_number: 1,
                 title: "Stop running services".to_string(),
                 summary: if socket_detected {
-                    "Send clean shutdown to phloxd and stop all child services (Caddy, httpd, php-fpm, databases, Mailpit, Valkey, Memcached and other auxiliary services, DNS)."
+                    "Send clean shutdown to phloxd and stop all child services (Caddy, httpd, nginx, php-fpm, databases, Mailpit, Valkey, Memcached and other auxiliary services, DNS)."
                         .to_string()
                 } else {
                     "Ensure phloxd and all managed child processes (including Mailpit, Valkey, Memcached and other auxiliary services) are stopped.".to_string()
@@ -382,7 +382,7 @@ impl UninstallPlan {
         let _ = writeln!(guide, "## 1. Stop running Phlox services");
         let _ = writeln!(
             guide,
-            "Quit the Phlox desktop application cleanly so `phloxd` stops Caddy, Apache `httpd`, `php-fpm`, databases, Mailpit, Valkey, Memcached, other auxiliary services, and the local DNS responder."
+            "Quit the Phlox desktop application cleanly so `phloxd` stops Caddy, Apache `httpd`, Nginx, `php-fpm`, databases, Mailpit, Valkey, Memcached, other auxiliary services, and the local DNS responder."
         );
         let _ = writeln!(guide);
 

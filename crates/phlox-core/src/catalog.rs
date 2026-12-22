@@ -23,6 +23,8 @@ pub enum RuntimeKind {
     Caddy,
     /// Relocatable Apache `httpd` binary and modules.
     Httpd,
+    /// Relocatable Nginx binary compiled with HTTP, FastCGI, gzip, and rewrite modules.
+    Nginx,
     /// MySQL Community Server (`mysqld` + `mysql`).
     Mysql,
     /// MariaDB Server (`mariadbd` + `mariadb`).
@@ -51,7 +53,7 @@ pub enum RuntimeKind {
 
 impl RuntimeKind {
     /// All runtime kinds managed by Phlox in display order.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Php,
         Self::Mysql,
         Self::Mariadb,
@@ -59,6 +61,7 @@ impl RuntimeKind {
         Self::Composer,
         Self::Caddy,
         Self::Httpd,
+        Self::Nginx,
         Self::PhpMyAdmin,
         Self::Adminer,
         Self::Mailpit,
@@ -72,6 +75,7 @@ impl RuntimeKind {
             Self::Php => "php",
             Self::Caddy => "caddy",
             Self::Httpd => "httpd",
+            Self::Nginx => "nginx",
             Self::Mysql => "mysql",
             Self::Mariadb => "mariadb",
             Self::Postgres => "postgres",
@@ -90,6 +94,7 @@ impl RuntimeKind {
             Self::Php => "PHP",
             Self::Caddy => "Caddy",
             Self::Httpd => "Apache httpd",
+            Self::Nginx => "Nginx",
             Self::Mysql => "MySQL",
             Self::Mariadb => "MariaDB",
             Self::Postgres => "PostgreSQL",
@@ -219,6 +224,9 @@ pub struct CatalogRuntimes {
     pub caddy: StandardRuntimeCatalog,
     /// Relocatable Apache `httpd` feed metadata and version matrix.
     pub httpd: StandardRuntimeCatalog,
+    /// Relocatable Nginx feed metadata and version matrix.
+    #[serde(default)]
+    pub nginx: StandardRuntimeCatalog,
     /// MySQL Community Server feed metadata and version matrix.
     #[serde(default)]
     pub mysql: StandardRuntimeCatalog,
@@ -552,6 +560,14 @@ impl RuntimeCatalog {
                 .filter(|(_version, entry)| entry.targets.contains_key(target))
                 .map(|(version, _entry)| version.clone())
                 .collect(),
+            RuntimeKind::Nginx => self
+                .runtimes
+                .nginx
+                .versions
+                .iter()
+                .filter(|(_version, entry)| entry.targets.contains_key(target))
+                .map(|(version, _entry)| version.clone())
+                .collect(),
             RuntimeKind::Mysql => self
                 .runtimes
                 .mysql
@@ -809,6 +825,17 @@ impl RuntimeCatalog {
                     artifact,
                     self.runtimes.httpd.archive_format,
                     self.runtimes.httpd.strip_components,
+                )]
+            }
+            RuntimeKind::Nginx => {
+                let artifact =
+                    resolve_standard_artifact(&self.runtimes.nginx, runtime, version, target)?;
+
+                vec![build_download_artifact(
+                    "nginx",
+                    artifact,
+                    self.runtimes.nginx.archive_format,
+                    self.runtimes.nginx.strip_components,
                 )]
             }
             RuntimeKind::Mysql => {

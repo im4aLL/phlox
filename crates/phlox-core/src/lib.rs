@@ -51,10 +51,11 @@ pub use catalog::{
 pub use config::{
     apply_sendmail_path_to_ini, build_caddy_bootstrap_config,
     build_caddy_bootstrap_config_with_storage, build_caddy_config, ensure_php_ini,
-    ensure_php_ini_at, project_url, render_default_php_ini, render_httpd_conf, render_php_fpm_conf,
-    render_valkey_conf, sync_php_ini_sendmail, ApacheHttpdConfig, ApacheVhostConfig, CaddyConfig,
-    CaddyRouteConfig, PhpFpmConfig, ValkeyConfig, DEFAULT_APACHE_PORT, DEFAULT_CADDY_ADMIN_ADDR,
-    DEFAULT_HTTPS_PORT, DEFAULT_HTTP_PORT,
+    ensure_php_ini_at, project_url, render_default_php_ini, render_httpd_conf, render_nginx_conf,
+    render_php_fpm_conf, render_valkey_conf, sync_php_ini_sendmail, ApacheHttpdConfig,
+    ApacheVhostConfig, CaddyConfig, CaddyRouteConfig, NginxConfig, NginxServerConfig, PhpFpmConfig,
+    ValkeyConfig, DEFAULT_APACHE_PORT, DEFAULT_CADDY_ADMIN_ADDR, DEFAULT_HTTPS_PORT,
+    DEFAULT_HTTP_PORT, DEFAULT_NGINX_PORT,
 };
 pub use db_webui::{
     build_adminer_url, build_phpmyadmin_url, discover_installed_php_fpm_versions,
@@ -101,6 +102,7 @@ pub use paths::{
     data_dir_from_phlox_dir, db_data_dir, db_pid_path, db_service_log_path, db_socket_path,
     default_bin_dir, default_db_path, default_phlox_dir, default_runtimes_dir, default_socket_path,
     ensure_parent_dir, httpd_log_path, httpd_pid_path, logs_dir_from_phlox_dir, mailpit_log_path,
+    nginx_conf_path, nginx_log_path, nginx_pid_path, nginx_run_dir,
     onboarding_state_path, phloxd_log_path, php_fpm_log_path, php_fpm_pid_path,
     php_fpm_socket_path, php_ini_path, php_ini_path_from_phlox_dir, phpmyadmin_config_path,
     phpmyadmin_temp_dir, postgres_data_dir, postgres_socket_dir, postgres_socket_file,
@@ -116,16 +118,16 @@ pub use paths::{
     UI_STATE_FILE_NAME,
 };
 pub use ports::{
-    check_caddy_ports, check_mailpit_ports, check_memcached_ports, check_valkey_ports,
-    probe_port_conflict, PortCheckOptions, PortConflict,
+    check_caddy_ports, check_mailpit_ports, check_memcached_ports, check_nginx_port,
+    check_valkey_ports, probe_port_conflict, PortCheckOptions, PortConflict,
 };
 pub use process_memory::{current_process_rss_bytes, ProcessMemorySnapshot};
 pub use project::{
     default_domain_for_slug, default_project_name, derive_db_name, detect_public_subfolder,
     is_reserved_domain, is_test_tld, normalize_db_engine, normalize_db_name, normalize_domain,
-    normalize_protocol, normalize_public_subfolder, requires_hosts_fallback, slugify,
-    DatabaseInstance, DbEngine, NewProject, Project, ProjectGroup, ProjectPathHealth,
-    RegistryError, UpdateProject, DEFAULT_PROTOCOL, PROTOCOL_HTTP, PROTOCOL_HTTPS,
+    normalize_protocol, normalize_public_subfolder, normalize_web_server, requires_hosts_fallback,
+    slugify, DatabaseInstance, DbEngine, NewProject, Project, ProjectGroup, ProjectPathHealth,
+    RegistryError, UpdateProject, WebServer, DEFAULT_PROTOCOL, PROTOCOL_HTTP, PROTOCOL_HTTPS,
     RESERVED_DOMAINS,
 };
 pub use registry::ProjectRegistry;

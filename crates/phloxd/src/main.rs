@@ -63,6 +63,11 @@ where
                 let port = parse_port("--apache-port", &value).map_err(|err| err.to_string())?;
                 parsed.overrides.apache_port = Some(port);
             }
+            "--nginx-port" => {
+                let value = next_value(&mut iter, &arg)?;
+                let port = parse_port("--nginx-port", &value).map_err(|err| err.to_string())?;
+                parsed.overrides.nginx_port = Some(port);
+            }
             "--dns-addr" => {
                 let value = next_value(&mut iter, &arg)?;
                 parsed.overrides.dns_addr = Some(value);
@@ -95,7 +100,7 @@ where
 fn print_usage() {
     println!("phloxd {}", env!("CARGO_PKG_VERSION"));
     println!(
-        "Usage: phloxd [--socket <path>] [--data-dir <path>] [--db <path>] [--runtimes-dir <path>] [--http-port <port>] [--https-port <port>] [--caddy-admin <addr>] [--apache-port <port>] [--dns-addr <addr>]"
+        "Usage: phloxd [--socket <path>] [--data-dir <path>] [--db <path>] [--runtimes-dir <path>] [--http-port <port>] [--https-port <port>] [--caddy-admin <addr>] [--apache-port <port>] [--nginx-port <port>] [--dns-addr <addr>]"
     );
 }
 

@@ -44,6 +44,8 @@ pub struct ProjectFormState {
     pub domain_edited_manually: bool,
     /// Serving protocol (`http` or `https`).
     pub protocol: String,
+    /// Per-project web server backend (`Apache` or `Nginx`).
+    pub web_server: phlox_core::WebServer,
     /// Project root directory path.
     pub root_path: String,
     /// Optional document root subfolder (for example `public`).
@@ -79,6 +81,7 @@ impl ProjectFormState {
             domain: String::new(),
             domain_edited_manually: false,
             protocol: DEFAULT_PROTOCOL.to_string(),
+            web_server: phlox_core::WebServer::Apache,
             root_path: String::new(),
             public_subfolder: String::new(),
             php_version: default_php_version,
@@ -108,6 +111,7 @@ impl ProjectFormState {
             domain: project.domain.clone(),
             domain_edited_manually: true,
             protocol: project.protocol.clone(),
+            web_server: project.web_server,
             root_path: project.root_path.display().to_string(),
             public_subfolder: project.public_subfolder.clone().unwrap_or_default(),
             php_version: project.php_version.clone(),
@@ -1034,6 +1038,7 @@ impl ProjectsPanel {
                     name: normalize_optional_input(&form.name),
                     domain: explicit_domain,
                     protocol: Some(form.protocol.clone()),
+                    web_server: Some(form.web_server),
                     root_path,
                     public_subfolder,
                     php_version: form.php_version.clone(),
@@ -1050,6 +1055,7 @@ impl ProjectsPanel {
                     name: form.name.clone(),
                     domain: form.domain.clone(),
                     protocol: form.protocol.clone(),
+                    web_server: form.web_server,
                     root_path,
                     public_subfolder,
                     php_version: form.php_version.clone(),
@@ -1070,6 +1076,14 @@ impl ProjectsPanel {
                 };
 
                 downloads.ensure_installed(RuntimeKind::Php, &saved.php_version);
+
+                if saved.web_server == phlox_core::WebServer::Nginx {
+                    if let Some(nginx_version) =
+                        downloads.latest_available_version(RuntimeKind::Nginx)
+                    {
+                        downloads.ensure_installed(RuntimeKind::Nginx, &nginx_version);
+                    }
+                }
 
                 if let Some(composer_version) = saved.composer_version.as_deref() {
                     downloads.ensure_installed(RuntimeKind::Composer, composer_version);
@@ -1599,6 +1613,7 @@ mod tests {
                 public_subfolder: None,
                 php_version: php_ver.clone(),
                 composer_version: None,
+                web_server: None,
                 db_engine: Some("mysql".to_string()),
                 db_version: Some(mysql_ver.clone()),
                 db_name: Some("preserve_db".to_string()),
@@ -1614,6 +1629,7 @@ mod tests {
                 public_subfolder: None,
                 php_version: php_ver,
                 composer_version: None,
+                web_server: None,
                 db_engine: Some("mysql".to_string()),
                 db_version: Some(mysql_ver),
                 db_name: Some("drop_db".to_string()),
@@ -1687,6 +1703,7 @@ mod tests {
                 public_subfolder: Some("public".to_string()),
                 php_version: php_ver.clone(),
                 composer_version: None,
+                web_server: None,
                 db_engine: None,
                 db_version: None,
                 db_name: None,
@@ -1872,6 +1889,7 @@ mod tests {
                 public_subfolder: None,
                 php_version: php_ver.clone(),
                 composer_version: None,
+                web_server: None,
                 db_engine: None,
                 db_version: None,
                 db_name: None,
@@ -1887,6 +1905,7 @@ mod tests {
                 public_subfolder: None,
                 php_version: php_ver.clone(),
                 composer_version: None,
+                web_server: None,
                 db_engine: None,
                 db_version: None,
                 db_name: None,
@@ -1902,6 +1921,7 @@ mod tests {
                 public_subfolder: None,
                 php_version: php_ver,
                 composer_version: None,
+                web_server: None,
                 db_engine: None,
                 db_version: None,
                 db_name: None,
@@ -2005,6 +2025,7 @@ mod tests {
                 public_subfolder: None,
                 php_version: php_ver,
                 composer_version: None,
+                web_server: None,
                 db_engine: None,
                 db_version: None,
                 db_name: None,
@@ -2057,6 +2078,7 @@ mod tests {
                 public_subfolder: None,
                 php_version: php_ver.clone(),
                 composer_version: None,
+                web_server: None,
                 db_engine: None,
                 db_version: None,
                 db_name: None,
@@ -2072,6 +2094,7 @@ mod tests {
                 public_subfolder: None,
                 php_version: php_ver.clone(),
                 composer_version: None,
+                web_server: None,
                 db_engine: None,
                 db_version: None,
                 db_name: None,
@@ -2087,6 +2110,7 @@ mod tests {
                 public_subfolder: None,
                 php_version: php_ver,
                 composer_version: None,
+                web_server: None,
                 db_engine: None,
                 db_version: None,
                 db_name: None,

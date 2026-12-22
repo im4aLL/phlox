@@ -156,6 +156,7 @@ fn doctor_reports_all_pass_for_clean_linux_setup_with_real_registry_shims_and_ca
             public_subfolder: None,
             php_version: "8.4.23".to_string(),
             composer_version: None,
+            web_server: None,
             db_engine: None,
             db_version: None,
             db_name: None,

@@ -14,21 +14,21 @@ use crate::project::{
     canonicalize_root_path, default_domain_for_slug, default_project_name, derive_db_name,
     is_reserved_domain, normalize_db_engine, normalize_db_name, normalize_domain,
     normalize_protocol, normalize_public_subfolder, slugify, DatabaseInstance, DbEngine,
-    NewProject, Project, ProjectGroup, RegistryError, UpdateProject, DEFAULT_PROTOCOL,
+    NewProject, Project, ProjectGroup, RegistryError, UpdateProject, WebServer, DEFAULT_PROTOCOL,
     PROTOCOL_HTTP, PROTOCOL_HTTPS,
 };
 
 /// Current SQLite schema version stored in `PRAGMA user_version`.
-const SCHEMA_VERSION: u32 = 6;
+const SCHEMA_VERSION: u32 = 7;
 
 /// Busy timeout applied to SQLite connections so GUI, daemon, and CLI shims coexist safely.
 const SQLITE_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Well-known host and Phlox service ports that auto-allocated fallback database ports avoid.
-const RESERVED_DB_PORTS: &[u16] = &[80, 443, 1025, 2019, 3306, 5432, 6379, 8025, 11211, 18080, 33060, 53535];
+const RESERVED_DB_PORTS: &[u16] = &[80, 443, 1025, 2019, 3306, 5432, 6379, 8025, 11211, 18080, 18081, 33060, 53535];
 
 /// Core Phlox web/DNS/auxiliary infrastructure ports that even user-selected database ports must avoid.
-const RESERVED_INFRA_PORTS: &[u16] = &[80, 443, 1025, 2019, 6379, 8025, 11211, 18080, 53535];
+const RESERVED_INFRA_PORTS: &[u16] = &[80, 443, 1025, 2019, 6379, 8025, 11211, 18080, 18081, 53535];
 
 /// Maximum attempts when requesting a free non-reserved loopback port from the OS.
 const EPHEMERAL_PORT_MAX_ATTEMPTS: usize = 64;
@@ -150,7 +150,7 @@ impl ProjectRegistry {
         let mut stmt = self.conn.prepare(
             "SELECT id, name, slug, domain, protocol, root_path, public_subfolder,
                     php_version, composer_version, db_engine, db_version, db_name, group_id, sort_order,
-                    is_pinned, last_started_at, created_at, updated_at
+                    is_pinned, last_started_at, created_at, updated_at, web_server
              FROM projects
              ORDER BY is_pinned DESC, sort_order ASC, name COLLATE NOCASE ASC, id ASC",
         )?;
@@ -175,7 +175,7 @@ impl ProjectRegistry {
             .query_row(
                 "SELECT id, name, slug, domain, protocol, root_path, public_subfolder,
                         php_version, composer_version, db_engine, db_version, db_name, group_id, sort_order,
-                        is_pinned, last_started_at, created_at, updated_at
+                        is_pinned, last_started_at, created_at, updated_at, web_server
                  FROM projects
                  WHERE id = ?1",
                 params![id],
@@ -242,19 +242,21 @@ impl ProjectRegistry {
             &slug,
         )?;
         let sort_order = self.next_project_sort_order(input.group_id)?;
+        let web_server = input.web_server.unwrap_or_default();
         let now = current_unix_timestamp();
 
         self.conn.execute(
             "INSERT INTO projects (
-                name, slug, domain, protocol, root_path, public_subfolder,
+                name, slug, domain, protocol, web_server, root_path, public_subfolder,
                 php_version, composer_version, db_engine, db_version, db_name, group_id, sort_order,
                 created_at, updated_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
             params![
                 name,
                 slug,
                 domain,
                 protocol,
+                web_server.as_str(),
                 root_path_str,
                 public_subfolder,
                 input.php_version,
@@ -330,21 +332,23 @@ impl ProjectRegistry {
              SET name = ?1,
                  domain = ?2,
                  protocol = ?3,
-                 root_path = ?4,
-                 public_subfolder = ?5,
-                 php_version = ?6,
-                 composer_version = ?7,
-                 db_engine = ?8,
-                 db_version = ?9,
-                 db_name = ?10,
-                 group_id = ?11,
-                 sort_order = ?12,
-                 updated_at = ?13
-             WHERE id = ?14",
+                 web_server = ?4,
+                 root_path = ?5,
+                 public_subfolder = ?6,
+                 php_version = ?7,
+                 composer_version = ?8,
+                 db_engine = ?9,
+                 db_version = ?10,
+                 db_name = ?11,
+                 group_id = ?12,
+                 sort_order = ?13,
+                 updated_at = ?14
+             WHERE id = ?15",
             params![
                 name,
                 domain,
                 protocol,
+                input.web_server.as_str(),
                 root_path_str,
                 public_subfolder,
                 input.php_version,
@@ -1352,6 +1356,7 @@ fn initialize_schema(conn: &Connection) -> Result<(), RegistryError> {
             slug TEXT NOT NULL UNIQUE,
             domain TEXT NOT NULL UNIQUE,
             protocol TEXT NOT NULL DEFAULT 'http' CHECK (protocol IN ('http', 'https')),
+            web_server TEXT NOT NULL DEFAULT 'apache' CHECK (web_server IN ('apache', 'nginx')),
             root_path TEXT NOT NULL UNIQUE,
             public_subfolder TEXT,
             php_version TEXT NOT NULL,
@@ -1389,6 +1394,12 @@ fn initialize_schema(conn: &Connection) -> Result<(), RegistryError> {
         );",
     )?;
 
+    ensure_column_exists(
+        conn,
+        "projects",
+        "web_server",
+        "TEXT NOT NULL DEFAULT 'apache' CHECK (web_server IN ('apache', 'nginx'))",
+    )?;
     ensure_column_exists(conn, "projects", "composer_version", "TEXT")?;
     ensure_column_exists(conn, "projects", "db_name", "TEXT")?;
     ensure_column_exists(
@@ -1444,6 +1455,8 @@ fn ensure_column_exists(
 fn map_project_row(row: &Row<'_>) -> rusqlite::Result<Project> {
     let root_path_raw: String = row.get(5)?;
     let is_pinned_raw: i64 = row.get(14)?;
+    let web_server_raw: String = row.get(18)?;
+    let web_server = WebServer::parse(&web_server_raw).unwrap_or_default();
 
     Ok(Project {
         id: row.get(0)?,
@@ -1451,6 +1464,7 @@ fn map_project_row(row: &Row<'_>) -> rusqlite::Result<Project> {
         slug: row.get(2)?,
         domain: row.get(3)?,
         protocol: row.get(4)?,
+        web_server,
         root_path: PathBuf::from(root_path_raw),
         public_subfolder: row.get(6)?,
         php_version: row.get(7)?,

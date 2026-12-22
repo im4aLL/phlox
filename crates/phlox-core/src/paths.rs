@@ -207,6 +207,11 @@ pub fn httpd_log_path(phlox_dir: &Path) -> PathBuf {
     service_log_path(phlox_dir, "httpd")
 }
 
+/// Returns the Nginx service diagnostic log path (`<phlox_dir>/logs/services/nginx.log`).
+pub fn nginx_log_path(phlox_dir: &Path) -> PathBuf {
+    service_log_path(phlox_dir, "nginx")
+}
+
 /// Returns the `php-fpm` diagnostic log path (`<phlox_dir>/logs/services/php-fpm-<php_version>.log`).
 pub fn php_fpm_log_path(phlox_dir: &Path, php_version: &str) -> PathBuf {
     service_log_path(phlox_dir, &format!("php-fpm-{php_version}"))
@@ -335,6 +340,21 @@ pub fn php_fpm_pid_path(run_dir: &Path, php_version: &str) -> PathBuf {
 /// Returns the PID file path (`<run_dir>/httpd.pid`) for the managed Apache `httpd` process.
 pub fn httpd_pid_path(run_dir: &Path) -> PathBuf {
     run_dir.join("httpd.pid")
+}
+
+/// Returns the isolated runtime prefix directory (`<run_dir>/nginx`) for managed Nginx temp/pid/lock files.
+pub fn nginx_run_dir(run_dir: &Path) -> PathBuf {
+    run_dir.join("nginx")
+}
+
+/// Returns the PID file path (`<run_dir>/nginx/nginx.pid`) for the managed Nginx process.
+pub fn nginx_pid_path(run_dir: &Path) -> PathBuf {
+    nginx_run_dir(run_dir).join("nginx.pid")
+}
+
+/// Returns the generated Nginx configuration path (`<phlox_dir>/config/nginx.conf`).
+pub fn nginx_conf_path(phlox_dir: &Path) -> PathBuf {
+    config_dir_from_phlox_dir(phlox_dir).join("nginx.conf")
 }
 
 /// Returns the shared `php.ini` path (`<config_dir>/php/<php_version>/php.ini`) for a PHP version.

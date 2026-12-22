@@ -207,6 +207,7 @@ impl MailpitHarness {
             https_port: self.https_port,
             caddy_admin_addr: format!("127.0.0.1:{}", self.caddy_admin_port),
             apache_port: self.apache_port,
+            nginx_port: 18081,
             dns_addr: "127.0.0.1:0".to_string(),
         }
     }
@@ -266,6 +267,7 @@ impl MailpitHarness {
                 public_subfolder: None,
                 php_version: php_version.to_string(),
                 composer_version: None,
+                web_server: None,
                 db_engine: None,
                 db_version: None,
                 db_name: None,

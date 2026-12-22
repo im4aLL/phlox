@@ -153,6 +153,11 @@ pub fn check_memcached_ports(port: u16) -> Vec<PortConflict> {
     conflicts
 }
 
+/// Probes Nginx's internal loopback TCP port on `127.0.0.1`.
+pub fn check_nginx_port(port: u16) -> Option<PortConflict> {
+    probe_port_conflict("Nginx", "127.0.0.1", port, false)
+}
+
 /// Parses `caddy_admin_addr` (with optional `http://` prefix) into `(host, port)`.
 fn parse_admin_host_port(addr: &str) -> (String, u16) {
     let stripped = addr
@@ -187,6 +192,9 @@ fn build_conflict(service: &str, host: &str, port: u16, err: &std::io::Error) ->
         ),
         "Memcached" => format!(
             "Another process (such as a system or Homebrew Memcached instance) is occupying port {port}. Inspect it with `lsof -i :{port}`, stop the conflicting process, change Memcached's port in Services settings, or leave Phlox Memcached off."
+        ),
+        "Nginx" => format!(
+            "Another process is occupying Phlox's internal Nginx loopback port {port}. Inspect it with `lsof -i :{port}` and stop the conflicting process or override PHLOX_NGINX_PORT."
         ),
         _ => format!(
             "Another local web server (such as Apache, Nginx, Caddy, or Docker) is occupying port {port}. Inspect it with `lsof -i :{port}` and stop it before starting Phlox sites."

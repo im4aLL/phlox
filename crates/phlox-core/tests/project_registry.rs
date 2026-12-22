@@ -88,6 +88,7 @@ fn crud_persists_across_reopened_database() {
                 public_subfolder: detect_public_subfolder(&project_dir),
                 php_version: php_first.clone(),
                 composer_version: None,
+                web_server: None,
                 db_engine: None,
                 db_version: None,
                 db_name: None,
@@ -130,6 +131,7 @@ fn crud_persists_across_reopened_database() {
                     public_subfolder: Some("/web/".to_string()),
                     php_version: php_second.clone(),
                     composer_version: None,
+                    web_server: phlox_core::WebServer::Apache,
                     db_engine: None,
                     db_version: None,
                     db_name: None,
@@ -226,6 +228,7 @@ fn removing_project_never_deletes_files_on_disk() {
             public_subfolder: Some("public".to_string()),
             php_version,
             composer_version: None,
+            web_server: None,
             db_engine: None,
             db_version: None,
             db_name: None,
@@ -273,6 +276,7 @@ fn rejects_duplicate_and_invalid_paths_subfolders_and_php_versions() {
             public_subfolder: None,
             php_version: valid_php.clone(),
             composer_version: None,
+            web_server: None,
             db_engine: None,
             db_version: None,
             db_name: None,
@@ -291,6 +295,7 @@ fn rejects_duplicate_and_invalid_paths_subfolders_and_php_versions() {
             public_subfolder: None,
             php_version: valid_php.clone(),
             composer_version: None,
+            web_server: None,
             db_engine: None,
             db_version: None,
             db_name: None,
@@ -309,6 +314,7 @@ fn rejects_duplicate_and_invalid_paths_subfolders_and_php_versions() {
             public_subfolder: None,
             php_version: "5.6.40".to_string(),
             composer_version: None,
+            web_server: None,
             db_engine: None,
             db_version: None,
             db_name: None,
@@ -327,6 +333,7 @@ fn rejects_duplicate_and_invalid_paths_subfolders_and_php_versions() {
             public_subfolder: Some("../etc".to_string()),
             php_version: valid_php.clone(),
             composer_version: None,
+            web_server: None,
             db_engine: None,
             db_version: None,
             db_name: None,
@@ -345,6 +352,7 @@ fn rejects_duplicate_and_invalid_paths_subfolders_and_php_versions() {
             public_subfolder: None,
             php_version: valid_php.clone(),
             composer_version: None,
+            web_server: None,
             db_engine: None,
             db_version: None,
             db_name: None,
@@ -361,6 +369,7 @@ fn rejects_duplicate_and_invalid_paths_subfolders_and_php_versions() {
             public_subfolder: None,
             php_version: valid_php.clone(),
             composer_version: None,
+            web_server: None,
             db_engine: None,
             db_version: None,
             db_name: None,
@@ -378,6 +387,7 @@ fn rejects_duplicate_and_invalid_paths_subfolders_and_php_versions() {
             public_subfolder: None,
             php_version: valid_php.clone(),
             composer_version: None,
+            web_server: None,
             db_engine: None,
             db_version: None,
             db_name: None,
@@ -398,6 +408,7 @@ fn rejects_duplicate_and_invalid_paths_subfolders_and_php_versions() {
                 public_subfolder: None,
                 php_version: valid_php.clone(),
                 composer_version: None,
+                web_server: phlox_core::WebServer::Apache,
                 db_engine: None,
                 db_version: None,
                 db_name: None,
@@ -419,6 +430,7 @@ fn rejects_duplicate_and_invalid_paths_subfolders_and_php_versions() {
                 public_subfolder: None,
                 php_version: valid_php.clone(),
                 composer_version: None,
+                web_server: phlox_core::WebServer::Apache,
                 db_engine: None,
                 db_version: None,
                 db_name: None,
@@ -440,6 +452,7 @@ fn rejects_duplicate_and_invalid_paths_subfolders_and_php_versions() {
                 public_subfolder: None,
                 php_version: valid_php,
                 composer_version: None,
+                web_server: phlox_core::WebServer::Apache,
                 db_engine: None,
                 db_version: None,
                 db_name: None,
@@ -471,6 +484,7 @@ fn disambiguates_slug_and_domain_for_same_folder_name() {
             public_subfolder: None,
             php_version: valid_php.clone(),
             composer_version: None,
+            web_server: None,
             db_engine: None,
             db_version: None,
             db_name: None,
@@ -487,6 +501,7 @@ fn disambiguates_slug_and_domain_for_same_folder_name() {
             public_subfolder: None,
             php_version: valid_php,
             composer_version: None,
+            web_server: None,
             db_engine: None,
             db_version: None,
             db_name: None,
@@ -524,6 +539,7 @@ fn validates_custom_domains_prevents_duplicates_and_rejects_reserved_domains() {
             public_subfolder: None,
             php_version: valid_php.clone(),
             composer_version: None,
+            web_server: None,
             db_engine: None,
             db_version: None,
             db_name: None,
@@ -541,6 +557,7 @@ fn validates_custom_domains_prevents_duplicates_and_rejects_reserved_domains() {
             public_subfolder: None,
             php_version: valid_php.clone(),
             composer_version: None,
+            web_server: None,
             db_engine: None,
             db_version: None,
             db_name: None,
@@ -559,6 +576,7 @@ fn validates_custom_domains_prevents_duplicates_and_rejects_reserved_domains() {
             public_subfolder: None,
             php_version: valid_php.clone(),
             composer_version: None,
+            web_server: None,
             db_engine: None,
             db_version: None,
             db_name: None,
@@ -577,6 +595,7 @@ fn validates_custom_domains_prevents_duplicates_and_rejects_reserved_domains() {
             public_subfolder: None,
             php_version: valid_php.clone(),
             composer_version: None,
+            web_server: None,
             db_engine: None,
             db_version: None,
             db_name: None,
@@ -595,6 +614,7 @@ fn validates_custom_domains_prevents_duplicates_and_rejects_reserved_domains() {
             public_subfolder: None,
             php_version: valid_php.clone(),
             composer_version: None,
+            web_server: None,
             db_engine: None,
             db_version: None,
             db_name: None,
@@ -615,6 +635,7 @@ fn validates_custom_domains_prevents_duplicates_and_rejects_reserved_domains() {
                 public_subfolder: None,
                 php_version: valid_php.clone(),
                 composer_version: None,
+                web_server: phlox_core::WebServer::Apache,
                 db_engine: None,
                 db_version: None,
                 db_name: None,
@@ -636,6 +657,7 @@ fn validates_custom_domains_prevents_duplicates_and_rejects_reserved_domains() {
                 public_subfolder: None,
                 php_version: valid_php.clone(),
                 composer_version: None,
+                web_server: phlox_core::WebServer::Apache,
                 db_engine: None,
                 db_version: None,
                 db_name: None,
@@ -655,6 +677,7 @@ fn validates_custom_domains_prevents_duplicates_and_rejects_reserved_domains() {
             public_subfolder: None,
             php_version: valid_php,
             composer_version: None,
+            web_server: None,
             db_engine: None,
             db_version: None,
             db_name: None,
@@ -689,6 +712,7 @@ fn persists_and_toggles_project_protocol_across_reopened_database() {
                 public_subfolder: None,
                 php_version: valid_php.clone(),
                 composer_version: None,
+                web_server: None,
                 db_engine: None,
                 db_version: None,
                 db_name: None,
@@ -708,6 +732,7 @@ fn persists_and_toggles_project_protocol_across_reopened_database() {
                 public_subfolder: None,
                 php_version: valid_php.clone(),
                 composer_version: None,
+                web_server: None,
                 db_engine: None,
                 db_version: None,
                 db_name: None,
@@ -726,6 +751,7 @@ fn persists_and_toggles_project_protocol_across_reopened_database() {
                 public_subfolder: None,
                 php_version: valid_php,
                 composer_version: None,
+                web_server: None,
                 db_engine: None,
                 db_version: None,
                 db_name: None,
@@ -797,6 +823,7 @@ fn persists_project_db_config_and_validates_versions_across_reopen() {
                 public_subfolder: None,
                 php_version: valid_php.clone(),
                 composer_version: None,
+                web_server: None,
                 db_engine: Some("mysql".to_string()),
                 db_version: Some("8.4.13.1".to_string()),
                 db_name: None,
@@ -818,6 +845,7 @@ fn persists_project_db_config_and_validates_versions_across_reopen() {
                 public_subfolder: None,
                 php_version: valid_php.clone(),
                 composer_version: None,
+                web_server: None,
                 db_engine: Some("MariaDB".to_string()),
                 db_version: Some("11.8.10".to_string()),
                 db_name: Some("custom_maria_db".to_string()),
@@ -839,6 +867,7 @@ fn persists_project_db_config_and_validates_versions_across_reopen() {
                 public_subfolder: None,
                 php_version: valid_php.clone(),
                 composer_version: None,
+                web_server: None,
                 db_engine: Some("sqlite".to_string()),
                 db_version: None,
                 db_name: None,
@@ -862,6 +891,7 @@ fn persists_project_db_config_and_validates_versions_across_reopen() {
                     public_subfolder: None,
                     php_version: valid_php.clone(),
                     composer_version: None,
+                    web_server: phlox_core::WebServer::Apache,
                     db_engine: Some("mysql".to_string()),
                     db_version: None,
                     db_name: None,
@@ -883,6 +913,7 @@ fn persists_project_db_config_and_validates_versions_across_reopen() {
                     public_subfolder: None,
                     php_version: valid_php,
                     composer_version: None,
+                    web_server: phlox_core::WebServer::Apache,
                     db_engine: Some("mysql".to_string()),
                     db_version: Some("5.5.0".to_string()),
                     db_name: None,
@@ -1105,6 +1136,7 @@ fn validates_postgres_versions_and_persists_ports_avoiding_5432() {
                 public_subfolder: None,
                 php_version: "8.4.23".to_string(),
                 composer_version: None,
+                web_server: None,
                 db_engine: Some("postgres".to_string()),
                 db_version: Some("18.7.0".to_string()),
                 db_name: None,
@@ -1124,6 +1156,7 @@ fn validates_postgres_versions_and_persists_ports_avoiding_5432() {
             public_subfolder: None,
             php_version: "8.4.23".to_string(),
             composer_version: None,
+            web_server: None,
             db_engine: Some("postgresql".to_string()),
             db_version: Some("12.0.0".to_string()),
             db_name: None,
@@ -1264,7 +1297,7 @@ fn migrates_v2_database_to_v3_with_groups_and_ordering_columns() {
     let version: u32 = conn
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .expect("read user_version");
-    assert_eq!(version, 6);
+    assert_eq!(version, 7);
 }
 
 #[test]
@@ -1336,6 +1369,7 @@ fn group_crud_validation_reordering_and_delete_ungroups_projects() {
                 public_subfolder: None,
                 php_version: php_ver,
                 composer_version: None,
+                web_server: None,
                 db_engine: None,
                 db_version: None,
                 db_name: None,
@@ -1385,6 +1419,7 @@ fn project_group_assignment_pinning_reordering_and_last_started() {
         public_subfolder: None,
         php_version: php_ver.clone(),
         composer_version: None,
+        web_server: None,
         db_engine: None,
         db_version: None,
         db_name: None,
@@ -1404,6 +1439,7 @@ fn project_group_assignment_pinning_reordering_and_last_started() {
             public_subfolder: None,
             php_version: php_ver.clone(),
             composer_version: None,
+            web_server: None,
             db_engine: None,
             db_version: None,
             db_name: None,
@@ -1419,6 +1455,7 @@ fn project_group_assignment_pinning_reordering_and_last_started() {
             public_subfolder: None,
             php_version: php_ver.clone(),
             composer_version: None,
+            web_server: None,
             db_engine: None,
             db_version: None,
             db_name: None,
@@ -1434,6 +1471,7 @@ fn project_group_assignment_pinning_reordering_and_last_started() {
             public_subfolder: None,
             php_version: php_ver,
             composer_version: None,
+            web_server: None,
             db_engine: None,
             db_version: None,
             db_name: None,
@@ -1569,6 +1607,7 @@ fn composer_version_persists_validates_and_tracks_runtime_usage() {
             public_subfolder: None,
             php_version: php_ver.clone(),
             composer_version: Some("9.9.9".to_string()),
+            web_server: None,
             db_engine: None,
             db_version: None,
             db_name: None,
@@ -1587,6 +1626,7 @@ fn composer_version_persists_validates_and_tracks_runtime_usage() {
             public_subfolder: None,
             php_version: php_ver.clone(),
             composer_version: Some("2.2.34".to_string()),
+            web_server: None,
             db_engine: None,
             db_version: None,
             db_name: None,
@@ -1615,6 +1655,7 @@ fn composer_version_persists_validates_and_tracks_runtime_usage() {
                 public_subfolder: added.public_subfolder.clone(),
                 php_version: added.php_version.clone(),
                 composer_version: None,
+                web_server: phlox_core::WebServer::Apache,
                 db_engine: None,
                 db_version: None,
                 db_name: None,
@@ -1668,5 +1709,91 @@ fn migrates_v5_auxiliary_services_table_to_v6_with_memory_mb() {
     let version: u32 = conn
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .expect("read user_version");
-    assert_eq!(version, 6);
+    assert_eq!(version, 7);
+}
+
+#[test]
+fn migrates_v6_projects_table_to_v7_defaulting_web_server_to_apache() {
+    let temp = TempDir::new("migrate-v6-to-v7");
+    let db_path = temp.path.join("phlox.db");
+    let site_dir = temp.path.join("legacy-site");
+    std::fs::create_dir_all(&site_dir).expect("create site dir");
+    let canonical_site = std::fs::canonicalize(&site_dir).expect("canonicalize site dir");
+
+    {
+        let conn = rusqlite::Connection::open(&db_path).expect("open raw v6 sqlite");
+        conn.execute_batch(
+            "CREATE TABLE project_groups (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                sort_order INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+            CREATE TABLE projects (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                slug TEXT NOT NULL UNIQUE,
+                domain TEXT NOT NULL UNIQUE,
+                protocol TEXT NOT NULL DEFAULT 'http' CHECK (protocol IN ('http', 'https')),
+                root_path TEXT NOT NULL UNIQUE,
+                public_subfolder TEXT,
+                php_version TEXT NOT NULL,
+                composer_version TEXT,
+                db_engine TEXT,
+                db_version TEXT,
+                db_name TEXT,
+                group_id INTEGER REFERENCES project_groups(id) ON DELETE SET NULL,
+                sort_order INTEGER NOT NULL DEFAULT 0,
+                is_pinned INTEGER NOT NULL DEFAULT 0,
+                last_started_at INTEGER,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+            PRAGMA user_version = 6;",
+        )
+        .expect("seed v6 schema");
+        conn.execute(
+            "INSERT INTO projects (
+                name, slug, domain, protocol, root_path, php_version, created_at, updated_at
+            ) VALUES ('Legacy', 'legacy', 'legacy.test', 'http', ?1, '8.4.23', 1000, 1000)",
+            rusqlite::params![canonical_site.to_str().expect("utf8 path")],
+        )
+        .expect("insert legacy project");
+    }
+
+    let registry = ProjectRegistry::open_with_target(&db_path, "macos-aarch64")
+        .expect("open and migrate to v7");
+    let projects = registry.list_projects().expect("list migrated projects");
+    assert_eq!(projects.len(), 1);
+    assert_eq!(projects[0].web_server, phlox_core::WebServer::Apache);
+
+    let updated = registry
+        .update_project(
+            projects[0].id,
+            UpdateProject {
+                name: projects[0].name.clone(),
+                domain: projects[0].domain.clone(),
+                protocol: projects[0].protocol.clone(),
+                web_server: phlox_core::WebServer::Nginx,
+                root_path: projects[0].root_path.clone(),
+                public_subfolder: projects[0].public_subfolder.clone(),
+                php_version: projects[0].php_version.clone(),
+                composer_version: None,
+                db_engine: None,
+                db_version: None,
+                db_name: None,
+                group_id: None,
+            },
+        )
+        .expect("switch project web_server to nginx");
+    assert_eq!(updated.web_server, phlox_core::WebServer::Nginx);
+
+    drop(registry);
+
+    let conn = rusqlite::Connection::open(&db_path).expect("reopen raw sqlite");
+    let version: u32 = conn
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .expect("read user_version");
+    assert_eq!(version, 7);
 }

@@ -52,6 +52,7 @@ impl RuntimeSection {
             Self::CoreAndTools => &[
                 RuntimeKind::Caddy,
                 RuntimeKind::Httpd,
+                RuntimeKind::Nginx,
                 RuntimeKind::PhpMyAdmin,
                 RuntimeKind::Adminer,
                 RuntimeKind::Mailpit,
@@ -241,7 +242,9 @@ impl RuntimesPanel {
             );
         }
 
-        if entry.runtime == RuntimeKind::Httpd && ctx.has_running_projects {
+        if matches!(entry.runtime, RuntimeKind::Httpd | RuntimeKind::Nginx)
+            && ctx.has_running_projects
+        {
             return Some("Stop running projects before uninstalling".to_string());
         }
 
@@ -269,7 +272,11 @@ impl RuntimesPanel {
             return false;
         }
 
-        if matches!(runtime, RuntimeKind::Caddy | RuntimeKind::Httpd) && has_running_projects {
+        if matches!(
+            runtime,
+            RuntimeKind::Caddy | RuntimeKind::Httpd | RuntimeKind::Nginx
+        ) && has_running_projects
+        {
             self.last_error = Some(format!(
                 "Cannot uninstall {} {version}: stop running projects first.",
                 runtime.display_name()
@@ -462,6 +469,7 @@ mod tests {
             public_subfolder: Some("public".to_string()),
             php_version: php_version.to_string(),
             composer_version: None,
+            web_server: phlox_core::WebServer::Apache,
             db_engine: db_engine.map(|engine| engine.as_str().to_string()),
             db_version: db_version.map(str::to_string),
             db_name: db_engine.map(|_| format!("db_{id}")),

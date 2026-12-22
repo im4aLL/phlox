@@ -583,8 +583,10 @@ fn render_runtime_row(
             format!("In use ({count}): {names}")
         };
         Some(theme::status_tag(text, StatusTone::Warning).into_any_element())
-    } else if matches!(runtime, RuntimeKind::Caddy | RuntimeKind::Httpd)
-        && has_running_projects
+    } else if matches!(
+        runtime,
+        RuntimeKind::Caddy | RuntimeKind::Httpd | RuntimeKind::Nginx
+    ) && has_running_projects
         && entry.installed
     {
         Some(theme::status_tag("In use by running sites", StatusTone::Warning).into_any_element())

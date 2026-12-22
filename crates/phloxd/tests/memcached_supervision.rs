@@ -55,6 +55,7 @@ fn daemon_config(root: &Path) -> DaemonConfig {
         http_port: 0,
         https_port: 0,
         apache_port: 0,
+        nginx_port: 18081,
         caddy_admin_addr: "127.0.0.1:0".to_string(),
     }
 }

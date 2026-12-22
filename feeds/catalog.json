@@ -844,6 +844,40 @@
           }
         }
       }
+    },
+    "nginx": {
+      "source": "im4aLL/phlox GitHub Releases (built from nginx.org with static PCRE2 and zlib)",
+      "releases_api_url": "https://api.github.com/repos/im4aLL/phlox/releases",
+      "checksum_policy": "pinned_sha256",
+      "archive_format": "tar.gz",
+      "strip_components": 0,
+      "notes": "Relocatable Nginx tarballs containing bin/nginx (HTTP, FastCGI, gzip, rewrite, statically linked PCRE2 and zlib) and BSD-2-Clause LICENSE built by .github/workflows/build-nginx.yml. SHA-256 digests are pinned once the CI release nginx-1.28.0 is published.",
+      "versions": {
+        "1.28.0": {
+          "targets": {
+            "linux-x86_64": {
+              "url": "https://github.com/im4aLL/phlox/releases/download/nginx-1.28.0/nginx-1.28.0-linux-x86_64.tar.gz",
+              "sha256_url": "https://github.com/im4aLL/phlox/releases/download/nginx-1.28.0/nginx-1.28.0-linux-x86_64.tar.gz.sha256",
+              "binary": "bin/nginx"
+            },
+            "linux-aarch64": {
+              "url": "https://github.com/im4aLL/phlox/releases/download/nginx-1.28.0/nginx-1.28.0-linux-aarch64.tar.gz",
+              "sha256_url": "https://github.com/im4aLL/phlox/releases/download/nginx-1.28.0/nginx-1.28.0-linux-aarch64.tar.gz.sha256",
+              "binary": "bin/nginx"
+            },
+            "macos-x86_64": {
+              "url": "https://github.com/im4aLL/phlox/releases/download/nginx-1.28.0/nginx-1.28.0-macos-x86_64.tar.gz",
+              "sha256_url": "https://github.com/im4aLL/phlox/releases/download/nginx-1.28.0/nginx-1.28.0-macos-x86_64.tar.gz.sha256",
+              "binary": "bin/nginx"
+            },
+            "macos-aarch64": {
+              "url": "https://github.com/im4aLL/phlox/releases/download/nginx-1.28.0/nginx-1.28.0-macos-aarch64.tar.gz",
+              "sha256_url": "https://github.com/im4aLL/phlox/releases/download/nginx-1.28.0/nginx-1.28.0-macos-aarch64.tar.gz.sha256",
+              "binary": "bin/nginx"
+            }
+          }
+        }
+      }
     }
   }
 }

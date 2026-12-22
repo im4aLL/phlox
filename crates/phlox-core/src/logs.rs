@@ -27,7 +27,7 @@ pub const DEFAULT_LOG_TAIL_MAX_BYTES: usize = 64 * 1024;
 pub const DEFAULT_LOG_TAIL_MAX_LINES: usize = 1000;
 
 /// Baseline service log identifiers always shown in the UI selector even before output exists.
-const BASELINE_SERVICE_LOGS: &[&str] = &["phloxd", "caddy", "httpd", "mailpit", "valkey", "memcached"];
+const BASELINE_SERVICE_LOGS: &[&str] = &["phloxd", "caddy", "httpd", "nginx", "mailpit", "valkey", "memcached"];
 
 /// Errors returned by log rotation, tail reading, or log clearing operations.
 #[derive(Debug, Error)]
@@ -515,6 +515,7 @@ fn format_service_log_label(stem: &str) -> String {
         "phloxd" => "phloxd (Daemon)".to_string(),
         "caddy" => "Caddy (Reverse Proxy)".to_string(),
         "httpd" => "Apache httpd".to_string(),
+        "nginx" => "Nginx".to_string(),
         other => other.to_string(),
     }
 }
@@ -811,6 +812,7 @@ mod tests {
             slug: "blog".to_string(),
             domain: "blog.test".to_string(),
             protocol: "http".to_string(),
+            web_server: crate::project::WebServer::Apache,
             root_path: root.join("sites/blog"),
             public_subfolder: None,
             php_version: "8.4.23".to_string(),

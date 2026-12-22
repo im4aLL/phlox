@@ -306,6 +306,45 @@ fn render_project_form(app: &PhloxApp, cx: &mut Context<PhloxApp>) -> AnyElement
         ))
     };
 
+    let nginx_latest = app
+        .runtime_downloads
+        .latest_available_version(phlox_core::RuntimeKind::Nginx);
+    let nginx_installed = nginx_latest
+        .as_deref()
+        .is_some_and(|v| app.runtime_downloads.is_installed(phlox_core::RuntimeKind::Nginx, v));
+
+    let web_server_btn = |id: &'static str, server: phlox_core::WebServer| {
+        option_chip(id, server.display_name(), form.web_server == server).on_click(cx.listener(
+            move |this, _, _, cx| {
+                if let Some(f) = this.projects.active_form_mut() {
+                    f.web_server = server;
+                }
+                cx.notify();
+            },
+        ))
+    };
+
+    let web_server_hint = if form.web_server == phlox_core::WebServer::Nginx && !nginx_installed {
+        "Note: .htaccess files are only evaluated by Apache. Nginx will be downloaded automatically when you save."
+    } else {
+        ".htaccess files are only evaluated by Apache."
+    };
+
+    let web_server_field = v_flex()
+        .gap_1()
+        .child(
+            h_flex()
+                .gap_1p5()
+                .child(web_server_btn("pf-ws-apache", phlox_core::WebServer::Apache))
+                .child(web_server_btn("pf-ws-nginx", phlox_core::WebServer::Nginx)),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(muted)
+                .child(web_server_hint),
+        );
+
     let mut engine_row = h_flex().flex_wrap().gap_1p5().child(
         option_chip("pf-db-none", "None / SQLite", form.db_engine.is_none()).on_click(
             cx.listener(|this, _, _, cx| {
@@ -479,6 +518,7 @@ fn render_project_form(app: &PhloxApp, cx: &mut Context<PhloxApp>) -> AnyElement
                 .child(proto_btn("pf-https", "HTTPS", PROTOCOL_HTTPS)),
             muted,
         ))
+        .child(form_row("Web server", web_server_field, muted))
         .child(form_row("PHP version", php_row, muted))
         .child(form_row("Composer", composer_field, muted))
         .child(form_row("Database", engine_row, muted))

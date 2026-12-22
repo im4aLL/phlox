@@ -106,11 +106,10 @@ fn caddy_config_uses_direct_upstream_for_mailpit_https() {
         admin_addr: "127.0.0.1:2019".to_string(),
         http_port: 80,
         https_port: 443,
-        apache_upstream: "127.0.0.1:18080".to_string(),
         routes: vec![CaddyRouteConfig {
             domain: MAILPIT_DOMAIN.to_string(),
             protocol: "https".to_string(),
-            upstream: Some("127.0.0.1:8025".to_string()),
+            upstream: "127.0.0.1:8025".to_string(),
         }],
         redirect_http_to_https: true,
         storage_dir: None,
